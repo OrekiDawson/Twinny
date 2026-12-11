@@ -207,21 +207,29 @@ impl 运行宿主 {
         let 任务 = 活动
             .as_ref()
             .filter(|任务| 任务.身份.对端 == 身份.对端 && 任务.身份.会话 == 身份.会话);
-        let 发送 = 任务.and_then(|任务| 任务.控制.try_reserve().ok());
+        let 发送 = 任务.map(|任务| &任务.控制);
+        let 允许入队 = 发送.is_some_and(|队列| !队列.is_closed() && 队列.capacity() > 0);
         let 所属任务 = 任务.map(|任务| 任务.身份.请求.clone());
-        match self.预留(&身份, 指纹, 类别, 发送.is_some(), 所属任务).await {
+        match self.预留(&身份, 指纹, 类别, 允许入队, 所属任务).await {
             Ok(None) => {}
             Ok(Some(回执)) => return Self::回送(回执, 活动.as_ref()),
             Err(错误) => return 错误,
         }
-        if let Some(发送) = 发送 {
-            发送.send(控制请求 {
-                身份: 身份.clone(),
-                轮次,
-                动作,
-            });
+        if 发送.is_some_and(|队列| {
+            队列
+                .try_send(控制请求 {
+                    身份: 身份.clone(),
+                    轮次,
+                    动作,
+                })
+                .is_ok()
+        }) {
+            状态回执(&身份, 状态::Accepted)
+        } else if self.更新(&身份, 状态::Rejected).await.is_ok() {
+            状态回执(&身份, 状态::Rejected)
+        } else {
+            QueryReply::RuntimeUnavailable
         }
-        状态回执(&身份, 状态::Accepted)
     }
 
     pub(crate) async fn 查询(&self, 身份: 操作身份) -> QueryReply {
@@ -405,6 +413,12 @@ impl 运行宿主 {
         .map_err(io::Error::other)?
     }
 
+    async fn 拒绝未派发控制(&self, 控制: &mut mpsc::Receiver<控制请求>) {
+        while let Some(项) = 控制.recv().await {
+            let _ = self.更新(&项.身份, 状态::Rejected).await;
+        }
+    }
+
     async fn 执行(
         &self,
         项目: Arc<RemoteProject>,
@@ -487,7 +501,7 @@ impl 运行宿主 {
         else {
             return 状态::Rejected;
         };
-        let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 5, 启动.方法, 启动.参数)).await
+        let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 6, 启动.方法, 启动.参数)).await
         else {
             return 状态::OutcomeUnknown;
         };
@@ -503,7 +517,7 @@ impl 运行宿主 {
         {
             return 状态::OutcomeUnknown;
         }
-        let mut 编号 = 6;
+        let mut 编号 = 7;
         let mut 待确认: Option<待确认控制> = None;
         let mut 待中断: Option<等待中断终态> = None;
         let mut 撤权截止 = None;
@@ -529,9 +543,7 @@ impl 运行宿主 {
                     let _ = self.更新(&项.身份, 状态).await;
                 }
                 控制.close();
-                while let Ok(项) = 控制.try_recv() {
-                    let _ = self.更新(&项.身份, 状态::Rejected).await;
-                }
+                self.拒绝未派发控制(&mut 控制).await;
                 return 状态::Completed(结果);
             }
             if 聚合.错误().is_some() || 聚合.工具配对已隔离() {
@@ -544,18 +556,24 @@ impl 运行宿主 {
                 _ = async { let _ = 停止.wait_for(|已停止| *已停止).await; } => return 状态::OutcomeUnknown,
                 _ = 等待截止(撤权截止) => return 状态::OutcomeUnknown,
                 _ = &mut 等待撤权, if 撤权截止.is_none() => {
-                    if 待中断.is_none() && !待确认.as_ref().is_some_and(|项| 项.中断) {
-                        let Ok(请求) = 构造轮次请求(
+                    控制.close();
+                    let 已提交 = if 待中断.is_none() && !待确认.as_ref().is_some_and(|项| 项.中断) {
+                        if let Ok(请求) = 构造轮次请求(
                             &身份.会话,
                             轮次动作::取消 { 轮次: 轮次.into() },
                             serde_json::Map::new(),
-                        ) else {
-                            return 状态::OutcomeUnknown;
-                        };
-                        let 帧 = json!({"id":编号, "method":请求.方法, "params":请求.参数});
-                        if !matches!(timeout(操作时限, 引擎.send(&帧)).await, Ok(Ok(()))) {
-                            return 状态::OutcomeUnknown;
+                        ) {
+                            let 帧 = json!({"id":编号, "method":请求.方法, "params":请求.参数});
+                            matches!(timeout(操作时限, 引擎.send(&帧)).await, Ok(Ok(())))
+                        } else {
+                            false
                         }
+                    } else {
+                        true
+                    };
+                    self.拒绝未派发控制(&mut 控制).await;
+                    if !已提交 {
+                        return 状态::OutcomeUnknown;
                     }
                     撤权截止 = Some(Instant::now() + 操作时限);
                 }
@@ -642,39 +660,50 @@ impl RemoteProject {
         .await
         .map_err(|_| 状态::Rejected)?;
         let 初始化 = timeout(操作时限, async {
-            self.scope.初始化并核对域(&mut 引擎).await.map_err(|_| ())?;
+            self.scope
+                .初始化并核对域(&mut 引擎)
+                .await
+                .map_err(|_| 状态::Rejected)?;
+            #[cfg(windows)]
+            if !matches!(
+                请求(&mut 引擎, 2, "windowsSandbox/readiness", Value::Null).await,
+                Ok(结果) if 结果["status"] == "ready"
+            ) {
+                return Err(状态::CommandSandboxUnavailable);
+            }
             let 元数据 = 请求(
                 &mut 引擎,
-                2,
+                3,
                 "thread/read",
                 json!({"threadId":身份.会话,"includeTurns":false}),
             )
             .await
-            .map_err(|_| ())?;
+            .map_err(|_| 状态::Rejected)?;
             if 元数据.pointer("/thread/id").and_then(Value::as_str) != Some(身份.会话.as_str())
                 || !匹配会话项目(&元数据["thread"]["cwd"], &self.scope.工作目录)
             {
-                return Err(());
+                return Err(状态::Rejected);
             }
             let mut 参数 = json!({"threadId":身份.会话,"cwd":self.scope.工作目录,
                 "sandbox":"workspace-write","approvalPolicy":"never"});
             运行组合.设置启动参数(&mut 参数);
-            let 响应 = 请求(&mut 引擎, 3, "thread/resume", 参数.clone())
+            let 响应 = 请求(&mut 引擎, 4, "thread/resume", 参数.clone())
                 .await
-                .map_err(|_| ())?;
+                .map_err(|_| 状态::Rejected)?;
             if 响应.pointer("/thread/id").and_then(Value::as_str) != Some(身份.会话.as_str())
                 || !匹配会话项目(&响应["thread"]["cwd"], &self.scope.工作目录)
                 || 响应["sandbox"]["type"] != "workspaceWrite"
                 || 响应["approvalPolicy"] != "never"
             {
-                return Err(());
+                return Err(状态::Rejected);
             }
-            核对新会话模型设置(参数.as_object().ok_or(())?, &身份.会话, &响应).map_err(|_| ())
+            核对新会话模型设置(参数.as_object().ok_or(状态::Rejected)?, &身份.会话, &响应)
+                .map_err(|_| 状态::Rejected)
         })
         .await;
-        if !matches!(初始化, Ok(Ok(()))) {
+        if let Err(失败) = 初始化.unwrap_or(Err(状态::Rejected)) {
             return Err(if 引擎.terminate_and_wait().await.is_ok() {
-                状态::Rejected
+                失败
             } else {
                 状态::OutcomeUnknown
             });
@@ -708,7 +737,7 @@ async fn 验证命令沙箱(引擎: &mut AppServerProcess, 工作目录: &Path) 
         "timeoutMs":3000,
     });
     matches!(
-        timeout(操作时限, 请求(引擎, 4, "command/exec", 参数)).await,
+        timeout(操作时限, 请求(引擎, 5, "command/exec", 参数)).await,
         Ok(Ok(结果)) if 结果["exitCode"] == 0
             && 结果["stdout"].as_str().is_some_and(|文本| 文本.trim() == 预期)
     )
@@ -799,7 +828,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn 回执接近容量时保留当前轮次的有效取消() {
+    async fn 回执接近容量时保留有效取消并结算未派发控制() {
         let mut 随机 = [0; 16];
         getrandom::fill(&mut 随机).unwrap();
         let 目录 = std::env::temp_dir().join(format!(
@@ -884,6 +913,22 @@ mod tests {
                 .await,
             Ok(Some(_))
         ));
+        let (发送, mut 接收) = mpsc::channel(1);
+        assert!(
+            发送
+                .try_send(控制请求 {
+                    身份: 控制.clone(),
+                    轮次: "active".into(),
+                    动作: 控制动作::中断,
+                })
+                .is_ok()
+        );
+        接收.close();
+        宿主.拒绝未派发控制(&mut 接收).await;
+        assert_eq!(
+            宿主.查询(控制.clone()).await,
+            状态回执(&控制, 状态::Rejected)
+        );
         drop(宿主);
         std::fs::remove_dir_all(目录).unwrap();
     }
