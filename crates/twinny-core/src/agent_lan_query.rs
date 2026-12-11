@@ -805,6 +805,14 @@ impl RemoteProject {
     }
 }
 
+fn 核对公布的任务权限(项目: &Value) -> bool {
+    match 项目.get("executionPermission") {
+        None | Some(Value::Null) => true,
+        Some(Value::String(权限)) => 权限 != "workspaceWrite" || 项目["canRun"] == true,
+        _ => false,
+    }
+}
+
 pub async fn query(
     peer: &VerifiedPeer,
     request: &RemoteQuery,
@@ -849,9 +857,8 @@ pub async fn query(
                     && result["canCreate"].is_boolean()
                     && result["canRun"].is_boolean()
                     && result.get("queueAvailable").is_none_or(Value::is_boolean)
-                    && result.get("executionPermission").is_none_or(|权限| {
-                        权限.is_null() || (result["canRun"] == true && 权限 == "workspaceWrite")
-                    }) {
+                    && 核对公布的任务权限(result)
+                {
                     Ok(reply)
                 } else {
                     Err(RemoteQueryError::InvalidRequest)
@@ -1046,6 +1053,25 @@ fn 计算目录指纹(工作区: &Handle, 配置域: &Handle) -> io::Result<[u8;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 未识别的预设权限不使项目目录不可用() {
+        assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "executionPermission": "futureMode"})
+        ));
+        assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "executionPermission": "workspaceWrite"})
+        ));
+        assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": false})
+        ));
+        assert!(!核对公布的任务权限(
+            &serde_json::json!({"canRun": false, "executionPermission": "workspaceWrite"})
+        ));
+        assert!(!核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "executionPermission": true})
+        ));
+    }
+
     use super::*;
 
     #[tokio::test]

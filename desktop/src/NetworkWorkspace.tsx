@@ -19,7 +19,7 @@ type Project = {
   activityAvailable?: boolean;
   queueAvailable?: boolean;
   executionOs?: string;
-  executionPermission?: "workspaceWrite" | null;
+  executionPermission?: string | null;
   runtimeSelection: { provider: string; model: string; reasoningEffort: string } | null;
 };
 type Session = { id: string; title?: string; observation: string };
