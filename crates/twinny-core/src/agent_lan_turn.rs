@@ -2,7 +2,7 @@
 
 use std::{
     fs::File,
-    io::{self, Read, Seek, SeekFrom},
+    io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::Arc,
     time::Duration,
@@ -252,14 +252,16 @@ impl 运行宿主 {
                 let _ = 控制终态.send((项.身份, 状态::Rejected));
             }
             drop(控制终态);
-            if let Err(错误) = 宿主.保存任务终态(&本次, 结果, 写入).await {
-                eprintln!(
-                    "Agent Link task receipt persistence failed: {:?}",
+            let 回执结果 = 宿主.保存任务终态(&本次, 结果, 写入).await;
+            *宿主.活动.lock().await = None;
+            完成.send_replace(true);
+            if let Err(错误) = 回执结果 {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Agent Link 任务回执持久化失败：{:?}",
                     错误.kind()
                 );
             }
-            *宿主.活动.lock().await = None;
-            完成.send_replace(true);
         });
         状态回执(&身份, 状态::Accepted)
     }
