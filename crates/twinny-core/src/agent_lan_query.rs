@@ -735,25 +735,24 @@ fn 核对任务历史(结果: &Value, 会话: Option<&str>, 游标: Option<&str>
     let Ok(页) = 任务历史页::deserialize(结果) else {
         return false;
     };
-    if Some(页.会话标识.as_str()) != 会话 || 页.tasks.len() > 任务页大小 {
+    if Some(页.会话标识.as_str()) != 会话 || 页.任务.len() > 任务页大小 {
         return false;
     }
     let mut 标识 = BTreeSet::new();
-    for 任务 in &页.tasks {
-        if !规范会话标识(&任务.request_id).is_ok_and(|标识| 标识 == 任务.request_id)
-            || 游标 == Some(任务.request_id.as_str())
-            || !标识.insert(任务.request_id.as_str())
-            || 任务.turn_id.as_deref().is_some_and(|轮次| !合法轮次(轮次))
-            || (任务.state == 任务摘要状态::Running && 任务.turn_id.is_none())
-            || (任务.output_available && 任务.turn_id.is_none())
-            || (任务.state != 任务摘要状态::Completed
-                && (任务.output_available || 任务.turn_status.is_some()))
+    for 任务 in &页.任务 {
+        if !规范会话标识(&任务.请求标识).is_ok_and(|标识| 标识 == 任务.请求标识)
+            || 游标 == Some(任务.请求标识.as_str())
+            || !标识.insert(任务.请求标识.as_str())
+            || 任务.轮次标识.as_deref().is_some_and(|轮次| !合法轮次(轮次))
+            || (任务.状态 == 任务摘要状态::Running && 任务.轮次标识.is_none())
+            || (任务.结果可用 && 任务.轮次标识.is_none())
+            || (任务.状态 != 任务摘要状态::Completed && (任务.结果可用 || 任务.轮次状态.is_some()))
         {
             return false;
         }
     }
-    页.next_cursor.as_ref().is_none_or(|下页| {
-        页.tasks.len() == 任务页大小 && 页.tasks.last().is_some_and(|项| &项.request_id == 下页)
+    页.下页游标.as_ref().is_none_or(|下页| {
+        页.任务.len() == 任务页大小 && 页.任务.last().is_some_and(|项| &项.请求标识 == 下页)
     })
 }
 

@@ -1,10 +1,11 @@
 //! 接收端持有官方 App Server 与任务回执，网络连接只递交和观察操作。
 
 use std::{
+    collections::HashMap,
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
-    sync::Arc,
+    sync::{Arc, Weak},
     time::Duration,
 };
 
@@ -72,18 +73,25 @@ enum 状态 {
 pub(crate) struct 任务历史页 {
     #[serde(rename = "sessionId")]
     pub(crate) 会话标识: String,
-    pub(crate) tasks: Vec<任务摘要>,
-    pub(crate) next_cursor: Option<String>,
+    #[serde(rename = "tasks")]
+    pub(crate) 任务: Vec<任务摘要>,
+    #[serde(rename = "nextCursor")]
+    pub(crate) 下页游标: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct 任务摘要 {
-    pub(crate) request_id: String,
-    pub(crate) state: 任务摘要状态,
-    pub(crate) turn_id: Option<String>,
-    pub(crate) turn_status: Option<轮次终态>,
-    pub(crate) output_available: bool,
+    #[serde(rename = "requestId")]
+    pub(crate) 请求标识: String,
+    #[serde(rename = "state")]
+    pub(crate) 状态: 任务摘要状态,
+    #[serde(rename = "turnId")]
+    pub(crate) 轮次标识: Option<String>,
+    #[serde(rename = "turnStatus")]
+    pub(crate) 轮次状态: Option<轮次终态>,
+    #[serde(rename = "outputAvailable")]
+    pub(crate) 结果可用: bool,
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -210,16 +218,49 @@ struct 活动任务 {
     结束: watch::Receiver<bool>,
 }
 
+type 历史范围 = (DeviceId, String);
+
 #[derive(Default)]
 struct 任务槽 {
-    版本: u64,
+    历史快照: HashMap<历史范围, Weak<()>>,
     任务: Option<活动任务>,
 }
 
 impl 任务槽 {
     fn 替换(&mut self, 任务: Option<活动任务>) {
-        self.任务 = 任务;
-        self.版本 = self.版本.wrapping_add(1);
+        let 旧任务 = std::mem::replace(&mut self.任务, 任务);
+        for 任务 in 旧任务.iter().chain(self.任务.iter()) {
+            self.历史快照
+                .remove(&(任务.身份.对端, 任务.身份.会话.clone()));
+        }
+    }
+
+    fn 标记历史快照(&mut self, 范围: &历史范围) -> Arc<()> {
+        if let Some(标记) = self.历史快照.get(范围).and_then(Weak::upgrade) {
+            return 标记;
+        }
+        // 并发查询共享同一标记。取消或结束的查询不保留永久版本记录。
+        self.历史快照.retain(|_, 标记| 标记.strong_count() > 0);
+        let 标记 = Arc::new(());
+        self.历史快照.insert(范围.clone(), Arc::downgrade(&标记));
+        标记
+    }
+
+    fn 核对历史快照(
+        &self, 范围: &历史范围, 标记: &Arc<()>
+    ) -> Result<Option<String>, ()> {
+        if !self
+            .历史快照
+            .get(范围)
+            .is_some_and(|当前| 当前.ptr_eq(&Arc::downgrade(标记)))
+        {
+            return Err(());
+        }
+        Ok(self
+            .任务
+            .as_ref()
+            .filter(|任务| 任务.身份.对端 == 范围.0 && 任务.身份.会话 == 范围.1)
+            .map(|任务| 任务.身份.请求.clone()))
     }
 }
 
@@ -388,10 +429,11 @@ impl 运行宿主 {
         会话: String,
         游标: Option<String>,
     ) -> QueryReply {
-        let mut 版本 = self.活动.lock().await.版本;
+        let 范围 = (对端, 会话);
         let mut 快照 = None;
-        // 槽位在读盘过程中改变时重读一次。避免将新任务或刚结算的任务误报为未知。
+        // 目标任务在读盘期间结束或启动时重读一次。
         for _ in 0..2 {
+            let 标记 = self.活动.lock().await.标记历史快照(&范围);
             let 文件 = self.文件.clone();
             let 记录 = tokio::task::spawn_blocking(move || -> io::Result<_> {
                 let (_锁, 记录) = 文件.加锁读取::<回执>()?;
@@ -401,21 +443,15 @@ impl 运行宿主 {
             let Ok(Ok(记录)) = 记录 else {
                 return QueryReply::RuntimeUnavailable;
             };
-            let 当前 = self.活动.lock().await;
-            if 当前.版本 == 版本 {
-                let 活动 = 当前
-                    .任务
-                    .as_ref()
-                    .filter(|任务| 任务.身份.对端 == 对端 && 任务.身份.会话 == 会话)
-                    .map(|任务| 任务.身份.请求.clone());
+            if let Ok(活动) = self.活动.lock().await.核对历史快照(&范围, &标记) {
                 快照 = Some((记录, 活动));
                 break;
             }
-            版本 = 当前.版本;
         }
         let Some((记录, 活动)) = 快照 else {
             return QueryReply::TimedOut;
         };
+        let (对端, 会话) = 范围;
         let mut 记录 = 记录
             .into_iter()
             .filter(|项| !项.控制 && 项.身份.对端 == 对端 && 项.身份.会话 == 会话);
@@ -434,11 +470,11 @@ impl 运行宿主 {
             .collect::<Vec<_>>();
         let 下页 = 记录
             .next()
-            .and_then(|_| 本页.last().map(|项| 项.request_id.clone()));
+            .and_then(|_| 本页.last().map(|项| 项.请求标识.clone()));
         match serde_json::to_value(任务历史页 {
             会话标识: 会话,
-            tasks: 本页,
-            next_cursor: 下页,
+            任务: 本页,
+            下页游标: 下页,
         }) {
             Ok(结果) => QueryReply::Completed(结果),
             Err(_) => QueryReply::RuntimeUnavailable,
@@ -930,16 +966,16 @@ impl 运行宿主 {
 fn 摘要任务(标识: String, 状态: 状态, 是否活动: bool) -> 任务摘要 {
     use 任务摘要状态 as 摘要;
     let mut 摘要 = 任务摘要 {
-        request_id: 标识,
-        state: 摘要::OutcomeUnknown,
-        turn_id: None,
-        turn_status: None,
-        output_available: false,
+        请求标识: 标识,
+        状态: 摘要::OutcomeUnknown,
+        轮次标识: None,
+        轮次状态: None,
+        结果可用: false,
     };
-    摘要.state = match 状态 {
+    摘要.状态 = match 状态 {
         状态::Accepted if 是否活动 => 摘要::Accepted,
         状态::Running(轮次) => {
-            摘要.turn_id = Some(轮次);
+            摘要.轮次标识 = Some(轮次);
             if 是否活动 {
                 摘要::Running
             } else {
@@ -947,17 +983,17 @@ fn 摘要任务(标识: String, 状态: 状态, 是否活动: bool) -> 任务摘
             }
         }
         状态::Completed(轮次) => {
-            摘要.turn_id = 轮次["turnId"]
+            摘要.轮次标识 = 轮次["turnId"]
                 .as_str()
                 .filter(|值| 合法轮次(值))
                 .map(str::to_owned);
-            摘要.turn_status = match 轮次["status"].as_str() {
+            摘要.轮次状态 = match 轮次["status"].as_str() {
                 Some("completed") => Some(轮次终态::Completed),
                 Some("interrupted") => Some(轮次终态::Interrupted),
                 Some("failed") => Some(轮次终态::Failed),
                 _ => None,
             };
-            摘要.output_available = 摘要.turn_id.is_some() && 轮次["outputAvailable"] == true;
+            摘要.结果可用 = 摘要.轮次标识.is_some() && 轮次["outputAvailable"] == true;
             摘要::Completed
         }
         状态::RuntimeUnsupported => 摘要::RuntimeUnsupported,
@@ -1500,6 +1536,47 @@ mod tests {
             panic!("缺少控制回执");
         };
         assert_eq!(结果["task"]["state"], "outcomeUnknown");
+    }
+
+    #[test]
+    fn 历史快照忽略其他会话和设备但检测目标任务启停() {
+        let mut 槽 = 任务槽::default();
+        let 对端 = [1; 32];
+        let 会话 = "目标会话";
+        let 范围 = (对端, 会话.into());
+        let 活动任务 = |设备, 会话: &str| {
+            let (控制, _) = mpsc::channel(1);
+            let (_, 结束) = watch::channel(false);
+            活动任务 {
+                身份: 操作身份 {
+                    对端: 设备,
+                    会话: 会话.into(),
+                    请求: "请求".into(),
+                },
+                控制,
+                结束,
+            }
+        };
+
+        let 标记 = 槽.标记历史快照(&范围);
+        槽.替换(Some(活动任务(对端, "其他会话")));
+        槽.替换(None);
+        槽.替换(Some(活动任务([2; 32], 会话)));
+        assert_eq!(槽.核对历史快照(&范围, &标记), Ok(None));
+        槽.替换(None);
+
+        槽.替换(Some(活动任务(对端, 会话)));
+        let 执行中 = 槽.标记历史快照(&范围);
+        assert_eq!(槽.核对历史快照(&范围, &执行中), Ok(Some("请求".into())));
+        槽.替换(None);
+        assert_eq!(槽.核对历史快照(&范围, &执行中), Err(()));
+
+        let 新标记 = 槽.标记历史快照(&范围);
+        assert_eq!(槽.核对历史快照(&范围, &标记), Err(()));
+        assert_eq!(槽.核对历史快照(&范围, &新标记), Ok(None));
+        drop(新标记);
+        槽.标记历史快照(&(对端, "下一会话".into()));
+        assert!(!槽.历史快照.contains_key(&范围));
     }
 
     #[test]
