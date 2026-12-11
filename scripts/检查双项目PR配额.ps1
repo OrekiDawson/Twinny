@@ -26,6 +26,7 @@ foreach ($名称 in $项目列表) {
             throw '无法确认开放 PR 数。'
         }
         $数量 = [int]$结果
+        if ($数量 -gt $硬上限) { $模式 = '强制收口' }
 
         $状态 = gh api "repos/$仓库/actions/variables" --hostname github.com --paginate --jq $状态筛选
         if ($LASTEXITCODE -ne 0 -or ($null -ne $状态 -and $状态 -cnotin @('active', 'clear'))) {
