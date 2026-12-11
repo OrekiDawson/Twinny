@@ -1028,7 +1028,7 @@ function App() {
       setModelProblem(null);
     }} />;
 
-  const permissionOptions = [
+  const 权限选项 = [
     { value: "readOnly", label: t.sessionPermission.readOnly },
     { value: "workspaceWrite", label: t.sessionPermission.workspaceWrite },
     { value: "fullAccess", label: t.sessionPermission.fullAccess },
@@ -1037,7 +1037,7 @@ function App() {
   const draftPermissionControl = scope?.mode !== "personalAssistant" && <SettingsSelect
     id="draft-session-permission" label={t.sessionPermission.title} value={draftPermission ?? appearance?.newChatPermission ?? ""}
     disabled={!canSend || busy}
-    options={permissionOptions}
+    options={权限选项}
     onChange={value => {
       if (value === "workspaceWrite" || value === "readOnly" || value === "fullAccess") setDraftPermission(value);
     }} />;
@@ -1267,7 +1267,7 @@ function App() {
                 <SettingsSelect id="active-session-permission" label={t.sessionPermission.title}
                   value={visiblePendingPermission ?? history.permission ?? ""}
                   disabled={visiblePermissionApplying}
-                  options={permissionOptions}
+                  options={权限选项}
                   onChange={value => {
                     if (value !== "workspaceWrite" && value !== "readOnly" && value !== "fullAccess") return;
                     if (runningTurns.current.has(history.id)) {

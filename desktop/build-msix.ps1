@@ -3,6 +3,9 @@ param(
     [Parameter(Mandatory)][string]$Output,
     [Parameter(Mandatory)][string]$Publisher,
     [Parameter(Mandatory)][string]$SemVer,
+    [Parameter(Mandatory)][string]$CodexPackage,
+    [Parameter(Mandatory)][string]$CodexLicense,
+    [Parameter(Mandatory)][string]$CodexNotice,
     [ValidateRange(0, 65534)][int]$PrereleaseSequence = 0,
     [version]$PreviousVersion,
     [string]$MakeAppx,
@@ -89,6 +92,28 @@ $relativeOutput = [IO.Path]::GetRelativePath($Stage, $Output)
 if (![IO.Path]::IsPathRooted($relativeOutput) -and !$relativeOutput.StartsWith('..\')) {
     throw '输出文件须位于暂存目录之外。'
 }
+
+# 原样保留官方安装布局和附带的第三方材料。校验固定版本后才解包。
+$codexPayload = @(
+    @{ Path = $CodexPackage; Sha256 = '046E192BF216EE99937A2FBFEC376446A1AA3FC4983099E5F7B2F037C76B7BEE' }
+    @{ Path = $CodexLicense; Sha256 = 'D17F227E4DF5DA1600391338865CE0F3055211760A36688F816941D58232D8DC' }
+    @{ Path = $CodexNotice; Sha256 = '9D71575ECFD9A843FC1677B0EFB08053C6BA9FD686A0DE1A6F5382FD3C220915' }
+)
+foreach ($inputFile in $codexPayload) {
+    if (!(Test-Path -LiteralPath $inputFile.Path -PathType Leaf) -or
+        (Get-FileHash -LiteralPath $inputFile.Path -Algorithm SHA256).Hash -cne $inputFile.Sha256) {
+        throw '官方 Codex 0.174.0 Windows x64 发行文件或许可材料的 SHA-256 不匹配。'
+    }
+}
+$runtime = Join-Path $Stage 'runtime'
+New-Item -Path $runtime -ItemType Directory | Out-Null
+$extractor = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
+& $extractor -xf (Resolve-Path -LiteralPath $CodexPackage).Path -C $runtime
+if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $runtime 'bin/codex.exe') -PathType Leaf)) {
+    throw '无法暂存官方 Codex 运行时。'
+}
+Copy-Item -LiteralPath $CodexLicense -Destination (Join-Path $runtime 'LICENSE')
+Copy-Item -LiteralPath $CodexNotice -Destination (Join-Path $runtime 'NOTICE')
 
 $graphics = Join-Path $PSScriptRoot 'src-tauri/icons'
 foreach ($name in @('32x32.png', '128x128.png')) {

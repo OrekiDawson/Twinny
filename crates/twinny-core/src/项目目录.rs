@@ -30,7 +30,7 @@ fn 系统文档目录() -> Option<PathBuf> {
     Some(PathBuf::from(路径.to_string()))
 }
 
-pub(crate) fn 待建绝对路径(路径: &Path) -> io::Result<PathBuf> {
+pub fn 待建绝对路径(路径: &Path) -> io::Result<PathBuf> {
     if !路径.is_absolute() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "目录须为绝对路径"));
     }

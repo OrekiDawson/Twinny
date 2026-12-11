@@ -4,55 +4,56 @@ use std::{
 };
 
 use tauri::Manager;
+use twinny_core::project_directory::待建绝对路径;
 
-pub(crate) struct RuntimeDomain {
-    pub data: PathBuf,
-    pub config: PathBuf,
-    pub profile: PathBuf,
-    pub legacy_appearance: Option<PathBuf>,
-    pub codex: PathBuf,
-    runtime: PathBuf,
-    bundled: PathBuf,
-    binary_override: Option<PathBuf>,
+pub(crate) struct 运行域 {
+    pub 数据目录: PathBuf,
+    pub 配置目录: PathBuf,
+    pub 配置域目录: PathBuf,
+    pub 旧数据目录: Option<PathBuf>,
+    pub 引擎配置目录: PathBuf,
+    受管运行时: PathBuf,
+    内嵌运行时: PathBuf,
+    指定引擎: Option<PathBuf>,
 }
 
-impl RuntimeDomain {
-    pub fn open(app: &tauri::AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
-        let paths = app.path();
-        let previous_data = paths.app_local_data_dir()?;
-        let custom = std::env::var_os("TWINNY_DATA_DIR").map(PathBuf::from);
-        let data = owned_dir(custom.clone().unwrap_or(product_directory(&previous_data)?))?;
-        let choose = |name: &str, platform_path: PathBuf| {
-            owned_dir(if custom.is_some() {
-                data.join(name)
+impl 运行域 {
+    pub fn 打开(应用: &tauri::AppHandle) -> Result<Self, Box<dyn std::error::Error>> {
+        let 系统路径 = 应用.path();
+        let 原应用数据 = 待建绝对路径(&系统路径.app_local_data_dir()?)?;
+        let 自定义数据 = std::env::var_os("TWINNY_DATA_DIR").map(PathBuf::from);
+        let 数据目录 = 准备独立目录(自定义数据.clone().unwrap_or(应用目录(&原应用数据)?))?;
+        let 选择目录 = |名称: &str, 平台目录: PathBuf| {
+            准备独立目录(if 自定义数据.is_some() {
+                数据目录.join(名称)
             } else {
-                platform_path
+                平台目录
             })
         };
-        let config = choose("config", product_directory(&paths.app_config_dir()?)?)?;
-        choose("cache", product_directory(&paths.app_cache_dir()?)?)?;
+        let 配置目录 = 选择目录("config", 应用目录(&系统路径.app_config_dir()?)?)?;
+        选择目录("cache", 应用目录(&系统路径.app_cache_dir()?)?)?;
         #[cfg(target_os = "macos")]
-        choose("logs", product_directory(&paths.app_log_dir()?)?)?;
+        选择目录("logs", 应用目录(&系统路径.app_log_dir()?)?)?;
         #[cfg(not(target_os = "macos"))]
-        child_dir(&data, "logs")?;
-        let profiles = child_dir(&data, "profiles")?;
-        let profile = std::env::var("TWINNY_PROFILE").unwrap_or_else(|_| "default".into());
-        if !valid_profile(&profile) {
+        准备子目录(&数据目录, "logs")?;
+        let 配置域根 = 准备子目录(&数据目录, "profiles")?;
+        let 配置域名称 = std::env::var("TWINNY_PROFILE").unwrap_or_else(|_| "default".into());
+        if !核验配置域名称(&配置域名称) {
             return Err(
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid Twinny profile").into(),
             );
         }
-        let legacy_appearance = (profile == "default" && custom.is_none()).then_some(previous_data);
-        let config = child_dir(&child_dir(&config, "profiles")?, &profile)?;
-        let profile = child_dir(&profiles, &profile)?;
-        let codex = child_dir(&profile, "codex")?;
-        let runtime = child_dir(&data, "runtime")?;
-        let bundled = paths.resource_dir()?.join("runtime");
-        let binary_override = std::env::var_os("TWINNY_CODEX_BINARY")
+        let 旧数据目录 = (配置域名称 == "default" && 自定义数据.is_none()).then_some(原应用数据);
+        let 配置目录 = 准备子目录(&准备子目录(&配置目录, "profiles")?, &配置域名称)?;
+        let 配置域目录 = 准备子目录(&配置域根, &配置域名称)?;
+        let 引擎配置目录 = 准备子目录(&配置域目录, "codex")?;
+        let 受管运行时 = 准备子目录(&数据目录, "runtime")?;
+        let 内嵌运行时 = 系统路径.resource_dir()?.join("runtime");
+        let 指定引擎 = std::env::var_os("TWINNY_CODEX_BINARY")
             .map(PathBuf::from)
-            .map(|path| {
-                if path.is_absolute() {
-                    Ok(path)
+            .map(|路径| {
+                if 路径.is_absolute() {
+                    Ok(路径)
                 } else {
                     Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
@@ -62,82 +63,111 @@ impl RuntimeDomain {
             })
             .transpose()?;
         Ok(Self {
-            data,
-            config,
-            profile,
-            legacy_appearance,
-            codex,
-            runtime,
-            bundled,
-            binary_override,
+            数据目录,
+            配置目录,
+            配置域目录,
+            旧数据目录,
+            引擎配置目录,
+            受管运行时,
+            内嵌运行时,
+            指定引擎,
         })
     }
 
-    pub fn codex_binary(&self) -> Result<PathBuf, &'static str> {
-        if let Some(override_path) = &self.binary_override {
-            return override_path
+    pub fn 设备信任目录(&self) -> PathBuf {
+        let 目标 = self.数据目录.join("agent-link");
+        if matches!(目标.symlink_metadata(), Err(错误) if 错误.kind() == io::ErrorKind::NotFound)
+            && let Some(旧数据) = &self.旧数据目录
+        {
+            let 旧目录 = 旧数据.join("agent-link");
+            if matches!(旧目录.symlink_metadata(), Ok(属性) if 属性.is_dir() && !属性.file_type().is_symlink())
+            {
+                // 配对私钥留在原 Twinny 路径，供现有后台服务继续使用。
+                return 旧目录;
+            }
+        }
+        目标
+    }
+
+    pub fn 引擎程序(&self) -> Result<PathBuf, &'static str> {
+        if let Some(指定路径) = &self.指定引擎 {
+            return 指定路径
                 .is_file()
-                .then(|| override_path.to_owned())
+                .then(|| 指定路径.to_owned())
                 .ok_or("engine_unavailable");
         }
-        let file = if cfg!(windows) { "codex.exe" } else { "codex" };
+        let 文件名 = if cfg!(windows) { "codex.exe" } else { "codex" };
         [
-            self.bundled.join("bin").join(file),
-            self.runtime.join("bin").join(file),
+            self.内嵌运行时.join("bin").join(文件名),
+            self.受管运行时.join("bin").join(文件名),
         ]
         .into_iter()
-        .find(|path| path.is_file())
+        .find(|路径| 路径.is_file())
         .ok_or("engine_unavailable")
     }
 }
 
-fn product_directory(tauri_path: &Path) -> io::Result<PathBuf> {
-    let name = if cfg!(target_os = "linux") {
+fn 应用目录(框架路径: &Path) -> io::Result<PathBuf> {
+    let 名称 = if cfg!(target_os = "linux") {
         "twinny"
     } else {
         "Twinny"
     };
-    Ok(tauri_path
+    let 系统目录 = 框架路径
         .parent()
-        .ok_or_else(|| io::Error::other("Twinny system directory unavailable"))?
-        .join(name))
+        .ok_or_else(|| io::Error::other("Twinny system directory unavailable"))?;
+    Ok(待建绝对路径(系统目录)?.join(名称))
 }
 
-fn owned_dir(path: PathBuf) -> io::Result<PathBuf> {
-    if !path.is_absolute() {
+fn 准备独立目录(路径: PathBuf) -> io::Result<PathBuf> {
+    if !路径.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected absolute Twinny directory",
         ));
     }
-    validate_owned_ancestors(&path)?;
-    if let Some(external) = std::env::var_os("CODEX_HOME")
-        && let Ok(external) = PathBuf::from(external).canonicalize()
-    {
-        for candidate in path.ancestors() {
-            if let Ok(ancestor) = candidate.canonicalize() {
-                if ancestor.starts_with(&external)
-                    || (candidate == path && external.starts_with(&ancestor))
-                {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "external Codex directory",
-                    ));
-                }
-                break;
-            }
-        }
+    核验目录祖先(&路径)?;
+    if let Some(外部路径) = std::env::var_os("CODEX_HOME").filter(|路径| !路径.is_empty()) {
+        核验外部域隔离(&路径, &std::path::absolute(外部路径)?)?;
     }
-    fs::create_dir_all(&path)?;
-    let canonical = path.canonicalize()?;
-    validate_owned_ancestors(&canonical)?;
-    Ok(canonical)
+    fs::create_dir_all(&路径)?;
+    let 规范路径 = 路径.canonicalize()?;
+    核验目录祖先(&规范路径)?;
+    Ok(规范路径)
 }
 
-fn validate_owned_ancestors(path: &Path) -> io::Result<()> {
-    if path.ancestors().any(|ancestor| {
-        ancestor.file_name().is_some_and(|name| {
-            name.eq_ignore_ascii_case(".codex") || name.eq_ignore_ascii_case(".codex-3rdparty")
+fn 核验外部域隔离(受管目录: &Path, 外部目录: &Path) -> io::Result<()> {
+    let 受管目录 = 待建绝对路径(受管目录)?;
+    let 外部目录 = 待建绝对路径(外部目录)?;
+    if 配置域包含(&受管目录, &外部目录) || 配置域包含(&外部目录, &受管目录)
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "external Codex directory",
+        ));
+    }
+    Ok(())
+}
+
+fn 配置域包含(目录: &Path, 根: &Path) -> bool {
+    if 目录.starts_with(根) {
+        return true;
+    }
+    if cfg!(windows) || cfg!(target_os = "macos") {
+        let mut 目录段 = 目录.components();
+        return 根.components().all(|根段| {
+            目录段
+                .next()
+                .is_some_and(|子段| 子段.as_os_str().eq_ignore_ascii_case(根段.as_os_str()))
+        });
+    }
+    false
+}
+
+fn 核验目录祖先(路径: &Path) -> io::Result<()> {
+    if 路径.ancestors().any(|祖先| {
+        祖先.file_name().is_some_and(|名称| {
+            名称.eq_ignore_ascii_case(".codex") || 名称.eq_ignore_ascii_case(".codex-3rdparty")
         })
     }) {
         return Err(io::Error::new(
@@ -145,44 +175,44 @@ fn validate_owned_ancestors(path: &Path) -> io::Result<()> {
             "external Codex directory",
         ));
     }
-    for ancestor in path.ancestors().filter(|ancestor| ancestor.has_root()) {
-        match fs::symlink_metadata(ancestor) {
-            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+    for 祖先 in 路径.ancestors().filter(|祖先| 祖先.has_root()) {
+        match fs::symlink_metadata(祖先) {
+            Ok(属性) if 属性.is_dir() && !属性.file_type().is_symlink() => {}
             Ok(_) => {
                 return Err(io::Error::new(
                     io::ErrorKind::PermissionDenied,
                     "redirected Twinny directory",
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
+            Err(错误) => return Err(错误),
         }
     }
     Ok(())
 }
 
-fn child_dir(parent: &Path, name: &str) -> io::Result<PathBuf> {
-    let path = owned_dir(parent.join(name))?;
-    if path.parent() != Some(parent) {
+fn 准备子目录(父目录: &Path, 名称: &str) -> io::Result<PathBuf> {
+    let 路径 = 准备独立目录(父目录.join(名称))?;
+    if 路径.parent() != Some(父目录) {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
             "redirected Twinny child directory",
         ));
     }
-    Ok(path)
+    Ok(路径)
 }
 
-fn valid_profile(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && name
+fn 核验配置域名称(名称: &str) -> bool {
+    !名称.is_empty()
+        && 名称.len() <= 32
+        && 名称
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && name.bytes().any(|byte| byte.is_ascii_lowercase())
-        && !matches!(name, "con" | "prn" | "aux" | "nul")
-        && !(name.len() == 4
-            && (name.starts_with("com") || name.starts_with("lpt"))
-            && name.as_bytes()[3].is_ascii_digit())
+        && 名称.bytes().any(|byte| byte.is_ascii_lowercase())
+        && !matches!(名称, "con" | "prn" | "aux" | "nul")
+        && !(名称.len() == 4
+            && (名称.starts_with("com") || 名称.starts_with("lpt"))
+            && 名称.as_bytes()[3].is_ascii_digit())
 }
 
 #[cfg(test)]
@@ -190,10 +220,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn profiles_are_single_portable_components() {
-        assert!(valid_profile("default"));
-        assert!(valid_profile("wowtype-01"));
-        for invalid in [
+    fn 配置域名称只包含可移植的单个路径片段() {
+        assert!(核验配置域名称("default"));
+        assert!(核验配置域名称("wowtype-01"));
+        for 无效名称 in [
             "..",
             "upperCase",
             "foo/bar",
@@ -203,14 +233,26 @@ mod tests {
             "123",
             "",
         ] {
-            assert!(!valid_profile(invalid));
+            assert!(!核验配置域名称(无效名称));
         }
     }
 
     #[test]
-    fn external_codex_paths_are_rejected_before_creating_directories() {
-        let external = std::env::temp_dir().join(".codex").join("twinny-test");
-        let error = owned_dir(external).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+    fn 未创建外部域仍检查重叠() {
+        let 外部目录 = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("external-{}", std::process::id()));
+        let 受管目录 = 外部目录.join("twinny");
+        let 阻断 = 核验外部域隔离(&受管目录, &外部目录).unwrap_err();
+        assert_eq!(阻断.kind(), io::ErrorKind::PermissionDenied);
+        assert!(!外部目录.exists());
+    }
+
+    #[test]
+    fn 禁止在外部默认目录创建受管子目录() {
+        let 外部目录 = std::env::temp_dir().join(".codex").join("twinny-test");
+        let 错误 = 准备独立目录(外部目录).unwrap_err();
+        assert_eq!(错误.kind(), io::ErrorKind::PermissionDenied);
     }
 }

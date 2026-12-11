@@ -21,8 +21,8 @@ pub struct SessionPage {
 }
 
 pub async fn 查询聊天列表(
-    program: &Path,
-    domain: &Path,
+    可执行文件路径: &Path,
+    配置域: &Path,
     cwd: Option<PathBuf>,
     cursor: Option<String>,
     search: Option<String>,
@@ -37,7 +37,7 @@ pub async fn 查询聊天列表(
     if search.as_ref().is_some_and(|v| v.len() > 2048) {
         return Err("invalid_input");
     }
-    let mut process = AppServerProcess::spawn(program, domain, Some(domain))
+    let mut process = AppServerProcess::spawn(可执行文件路径, 配置域, Some(配置域))
         .await
         .map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {

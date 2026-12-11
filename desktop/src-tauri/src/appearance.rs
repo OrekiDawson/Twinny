@@ -336,7 +336,7 @@ pub async fn set_project_root(
                 return Ok(());
             };
             let assistant =
-                个人助理目录::独立配置域(&app.state::<crate::RuntimeDomain>().profile).工作目录;
+                个人助理目录::独立配置域(&app.state::<crate::运行域>().配置域目录).工作目录;
             tokio::task::spawn_blocking(move || {
                 twinny_core::project_directory::核验项目根与助理隔离(
                     &directory, &assistant,

@@ -55,25 +55,25 @@ pub enum RetryOperation {
 #[tauri::command]
 pub async fn retry_settings(
     operation: RetryOperation,
-    domain: tauri::State<'_, crate::RuntimeDomain>,
+    domain: tauri::State<'_, crate::运行域>,
 ) -> Result<Value, &'static str> {
     execute_retry_settings(
         operation,
-        domain.codex.clone(),
-        domain.profile.clone(),
-        domain.codex_binary(),
+        domain.引擎配置目录.clone(),
+        domain.配置域目录.clone(),
+        domain.引擎程序(),
     )
     .await
 }
 
 #[tauri::command]
 pub async fn configured_providers(
-    domain: tauri::State<'_, crate::RuntimeDomain>,
+    domain: tauri::State<'_, crate::运行域>,
 ) -> Result<Vec<已配置供应商>, &'static str> {
     provider_catalog::读取已配置供应商(
-        domain.codex_binary()?,
-        &domain.profile,
-        &domain.codex,
+        domain.引擎程序()?,
+        &domain.配置域目录,
+        &domain.引擎配置目录,
     )
     .await
 }

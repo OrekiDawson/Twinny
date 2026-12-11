@@ -44,7 +44,7 @@ pub(crate) async fn reconnect_session(
     app: tauri::AppHandle,
     registry: tauri::State<'_, TurnRegistry>,
     running: tauri::State<'_, 活动聊天>,
-    domain: tauri::State<'_, crate::RuntimeDomain>,
+    domain: tauri::State<'_, crate::运行域>,
 ) -> Result<ReconnectResult, &'static str> {
     attachments::check_window(&window)?;
     if id.trim().is_empty() || id.len() > 256 {
@@ -58,8 +58,8 @@ pub(crate) async fn reconnect_session(
     }
 
     let (cwd, permission) = 准备聊天范围(scope, &domain).await?;
-    let program = domain.codex_binary()?;
-    let mut process = AppServerProcess::spawn(&program, &cwd, Some(&domain.codex))
+    let program = domain.引擎程序()?;
+    let mut process = AppServerProcess::spawn(&program, &cwd, Some(&domain.引擎配置目录))
         .await
         .map_err(|_| "engine_unavailable")?;
     let 分支名称后缀 = if locale == "zh-CN" {
@@ -97,7 +97,7 @@ pub(crate) async fn reconnect_session(
         已核实权限: history.permission,
         权限待核实: false,
         工作目录: cwd,
-        配置域: Some(domain.codex.clone()),
+        配置域: Some(domain.引擎配置目录.clone()),
         程序: program,
         模型: history.model_settings.clone(),
         计划模式: history.planning,

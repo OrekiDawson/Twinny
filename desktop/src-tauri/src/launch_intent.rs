@@ -58,7 +58,7 @@ pub async fn open_launch_target(
         return Ok(None);
     };
     let assistant = twinny_core::personal_workspace::个人助理目录::独立配置域(
-        &window.state::<crate::RuntimeDomain>().profile,
+        &window.state::<crate::运行域>().配置域目录,
     );
     tokio::task::spawn_blocking(move || {
         let 属性 = 目标.metadata().map_err(crate::directory_error)?;

@@ -16,9 +16,8 @@ fn device_directory(window: &tauri::WebviewWindow) -> Result<PathBuf, &'static s
             .ok_or("trust_unavailable");
     }
     Ok(window
-        .state::<crate::RuntimeDomain>()
-        .data
-        .join("agent-link"))
+        .state::<crate::运行域>()
+        .设备信任目录())
 }
 
 #[tauri::command]
