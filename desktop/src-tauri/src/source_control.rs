@@ -7,28 +7,20 @@ use twinny_core::source_control::{self as git, ChangeAction, GitHubState, Snapsh
 pub(crate) struct 工作树操作(Mutex<Vec<(工作树位置, bool)>>);
 
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) enum 工作树位置 {
-    根(PathBuf),
-    未核实目录(PathBuf),
-}
+pub(crate) struct 工作树位置(PathBuf);
 
 impl 工作树位置 {
     pub(crate) async fn 从目录(目录: PathBuf) -> Self {
         match tokio::time::timeout(std::time::Duration::from_secs(1), git::查询工作树根(&目录))
             .await
         {
-            Ok(Ok(根)) => Self::根(根),
-            _ => Self::未核实目录(目录),
+            Ok(Ok(根)) => Self(根),
+            _ => Self(目录),
         }
     }
 
     fn 重叠(&self, 另一位置: &Self) -> bool {
-        match (self, 另一位置) {
-            (Self::根(左), Self::根(右)) => 左 == 右,
-            (Self::根(左) | Self::未核实目录(左), Self::根(右) | Self::未核实目录(右)) => {
-                左.starts_with(右) || 右.starts_with(左)
-            }
-        }
+        self.0.starts_with(&另一位置.0) || 另一位置.0.starts_with(&self.0)
     }
 }
 
@@ -131,7 +123,7 @@ pub async fn source_change(
         ChangeAction::CreateBranch { .. } | ChangeAction::SwitchBranch { .. }
     ) {
         let 根 = 核验项目目录(&window, git::查询工作树根(&目录).await?).await?;
-        let _租约 = 工作树.进入(工作树位置::根(根.clone()), true)?;
+        let _租约 = 工作树.进入(工作树位置(根.clone()), true)?;
         git::change(&根, action).await
     } else {
         git::change(&目录, action).await
@@ -162,23 +154,26 @@ mod 测试 {
     use super::*;
 
     #[test]
-    fn 分支写入只排斥同工作树上的执行() {
+    fn 分支写入排斥同一工作树及嵌套目录上的执行() {
         let 操作 = 工作树操作::default();
         let 根 = PathBuf::from("workspace");
-        let 轮次一 = 操作.进入(工作树位置::根(根.clone()), false).unwrap();
-        let 轮次二 = 操作.进入(工作树位置::根(根.clone()), false).unwrap();
-        assert!(操作.进入(工作树位置::根(根.clone()), true).is_err());
-        assert!(操作.进入(工作树位置::根(根.join("linked")), true).is_ok());
+        let 同一工作树 = 工作树位置(根.clone());
+        let 嵌套工作树 = 工作树位置(根.join("nested"));
+        let 并列工作树 = 工作树位置(PathBuf::from("linked"));
+        let 轮次一 = 操作.进入(同一工作树.clone(), false).unwrap();
+        let 轮次二 = 操作.进入(同一工作树.clone(), false).unwrap();
+        assert!(操作.进入(同一工作树.clone(), true).is_err());
+        assert!(操作.进入(嵌套工作树.clone(), true).is_err());
+        assert!(操作.进入(并列工作树, true).is_ok());
         drop(轮次一);
-        assert!(操作.进入(工作树位置::根(根.clone()), true).is_err());
+        assert!(操作.进入(同一工作树.clone(), true).is_err());
         drop(轮次二);
-        let 分支操作 = 操作.进入(工作树位置::根(根.clone()), true).unwrap();
-        assert!(
-            操作
-                .进入(工作树位置::未核实目录(根.join("child")), false)
-                .is_err()
-        );
+        let 嵌套轮次 = 操作.进入(嵌套工作树.clone(), false).unwrap();
+        assert!(操作.进入(同一工作树.clone(), true).is_err());
+        drop(嵌套轮次);
+        let 分支操作 = 操作.进入(同一工作树.clone(), true).unwrap();
+        assert!(操作.进入(嵌套工作树, false).is_err());
         drop(分支操作);
-        assert!(操作.进入(工作树位置::根(根), false).is_ok());
+        assert!(操作.进入(同一工作树, false).is_ok());
     }
 }

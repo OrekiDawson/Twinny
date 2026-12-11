@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { SettingsSelect } from "./SettingsSelect";
 import { projectName } from "./ProjectPicker";
@@ -38,11 +38,11 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
   const [message, setMessage] = useState("");
   const [diff, setDiff] = useState<{ path: string; text: string } | null>(null);
   const pending = useRef(false);
-  const 工作台已挂载 = useRef(true);
-  useEffect(() => {
-    工作台已挂载.current = true;
-    return () => { 工作台已挂载.current = false; };
-  }, []);
+  const 工作台选择 = useRef<{ 目录: string | null } | null>(null);
+  useLayoutEffect(() => {
+    工作台选择.current = { 目录: directory };
+    return () => { 工作台选择.current = null; };
+  }, [directory]);
 
   useEffect(() => {
     if (!directory) return;
@@ -80,19 +80,22 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
   }, [directory, refresh, 显示本地导航]);
 
   async function 核验并打开工作树(目标目录: string) {
-    if (!directory || pending.current) return;
+    const 当前选择 = 工作台选择.current;
+    if (!当前选择?.目录 || pending.current) return;
     pending.current = true;
     setBusy(true);
     setFailure(null);
     try {
-      const 路径 = await invoke<string>("source_open_worktree", { directory, target: 目标目录 });
-      if (工作台已挂载.current) 打开工作树(路径);
+      const 路径 = await invoke<string>("source_open_worktree", { directory: 当前选择.目录, target: 目标目录 });
+      if (工作台选择.current === 当前选择) 打开工作树(路径);
     } catch {
-      setFailure("worktreeUnavailable");
-      setRefresh(版本 => 版本 + 1);
+      if (工作台选择.current === 当前选择) {
+        setFailure("worktreeUnavailable");
+        setRefresh(版本 => 版本 + 1);
+      }
     } finally {
       pending.current = false;
-      setBusy(false);
+      if (工作台选择.current) setBusy(false);
     }
   }
 
