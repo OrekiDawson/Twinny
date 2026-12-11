@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { updateLive, 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝,
+import { 合并子Agent状态, updateLive, 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝,
   type LiveEvent, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
 
 test("renders incremental output and preserves failed and approval states", () => {
@@ -180,4 +180,19 @@ test("分段刷新远端会话时保留未复核历史和手动分页游标", ()
   const 确认新末页 = 合并远端会话页(刷新历史, 页(["7"], null), "5");
   assert.deepEqual(确认新末页, 页(["0", "2", "3", "5", "7"], null));
   assert.deepEqual(合并远端会话页(确认新末页, 页([], null), null), 页([], null));
+});
+
+test("子 Agent 重复回执不刷新，后续状态保留已有任务且不添加未知会话", () => {
+  const 生成 = { id: "sub-1", spawn: true, name: "Verifier", task: "Check packaging", status: "running", progress: null };
+  const 未知更新 = { ...生成, id: "unknown", spawn: false };
+  const 已派发 = 合并子Agent状态(new Map(), [生成, 未知更新]);
+  assert.equal(已派发.size, 1);
+  assert.equal(合并子Agent状态(已派发, [生成, 未知更新]), 已派发);
+  const 更新 = { ...生成, spawn: false, name: null, task: null, status: "completed", progress: "Done" };
+  const 已完成 = 合并子Agent状态(已派发, [更新, 更新]);
+  assert.equal(已完成.size, 1);
+  assert.equal(已完成.get(生成.id)?.task, 生成.task);
+  assert.equal(已完成.get(生成.id)?.status, "completed");
+  assert.equal(已派发.get(生成.id)?.status, "running");
+  assert.equal(合并子Agent状态(已完成, [更新]), 已完成);
 });

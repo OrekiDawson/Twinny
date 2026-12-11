@@ -4,7 +4,7 @@ import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } fr
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
-import { updateLive, type LiveEvent, type LiveApproval, type LiveState, type SubagentEvent } from "./live";
+import { 合并子Agent状态, updateLive, type LiveEvent, type LiveApproval, type LiveState, type SubagentEvent } from "./live";
 import { reviewField } from "./review";
 import { SettingsPage, settingsPages, type SettingsPage as SettingsCategory } from "./SettingsPage";
 import { settingsPaint, settingsTiming } from "./settingsTiming";
@@ -50,7 +50,7 @@ type RunningTurn = {
   started: boolean;
   live: LiveState;
   planProgress: PlanProgress | null;
-  subagents: SubagentEvent[];
+  subagents: ReadonlyMap<string, SubagentEvent>;
   stopRequested: boolean;
   stopFailed: boolean;
   stopUnavailable: boolean;
@@ -496,7 +496,9 @@ function App() {
   function updateRunningTurn(id: string, update: (turn: RunningTurn) => RunningTurn) {
     const turn = runningTurns.current.get(id);
     if (!turn) return;
-    runningTurns.current.set(id, update(turn));
+    const 更新 = update(turn);
+    if (更新 === turn) return;
+    runningTurns.current.set(id, 更新);
     setRunningVersion(version => version + 1);
   }
 
@@ -566,7 +568,7 @@ function App() {
     setLive({ status: "", items: {} });
     runningTurns.current.set(chat.id, {
       chat, scope: 新聊天范围 ?? scope, preview: text, turnId: null, started: false, live: { status: "", items: {} }, planProgress: null,
-      subagents: [], stopRequested: false, stopFailed: false, stopUnavailable: false,
+      subagents: 合并子Agent状态(new Map(), chat.subagent_events ?? []), stopRequested: false, stopFailed: false, stopUnavailable: false,
       approval: null, approvalSubmitting: false, approvalFailed: false,
     });
     setRunningVersion(version => version + 1);
@@ -583,6 +585,10 @@ function App() {
       }
       if (!activeTurn || event.turn_id !== activeTurn) return;
       updateRunningTurn(chat.id, current => {
+        if (event.kind === "subagents") {
+          const 状态 = 合并子Agent状态(current.subagents, event.subagents ?? []);
+          return 状态 === current.subagents ? current : { ...current, subagents: 状态 };
+        }
         const next = {
           ...current,
           live: updateLive(current.live, event, { running: "turnRunning", approval: "approvalPending", completed: "", failed: "turnExecutionFailed", interrupted: "turnInterrupted" }),
@@ -592,7 +598,6 @@ function App() {
           next.turnId = event.turn_id;
         }
         if (event.kind === "plan_progress" && event.plan) next.planProgress = event.plan;
-        if (event.subagents?.length) next.subagents = [...current.subagents, ...event.subagents];
         if (event.kind === "approval" && event.approval) {
           next.approval = event.approval;
           next.approvalFailed = false;
@@ -1373,7 +1378,7 @@ function App() {
         aria-label={t.subagentPanel.sidebar} tabIndex={-1} data-review-open={reviewVisible || undefined}>
         <div className="kody-panel-content">
           {history && <SubagentPanel key={history.id} labels={t.subagentPanel}
-            history={history.subagent_events ?? []} live={visibleTurn?.subagents ?? []} />}
+            history={history.subagent_events ?? []} live={visibleTurn?.subagents} />}
           {project && reviewVisible && (repositories?.length ? <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
             <ReviewPanel key={project + ":" + 仓库刷新} workspace={project} locale={locale} repositories={repositories} visible close={() => {
               setReviewVisible(false);

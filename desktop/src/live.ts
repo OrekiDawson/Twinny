@@ -5,6 +5,28 @@ export type SubagentEvent = { id: string; spawn: boolean; name: string | null; t
 export type LiveEvent = { thread_id: string; turn_id: string; kind: string; item_id: string | null; text: string | null; approval?: LiveApproval; plan?: PlanProgress; subagents?: SubagentEvent[] };
 export type LiveState = { status: string; items: Record<string, string> };
 
+export function 合并子Agent状态(
+  之前: ReadonlyMap<string, SubagentEvent>, 事件: readonly SubagentEvent[],
+): ReadonlyMap<string, SubagentEvent> {
+  let 更新: Map<string, SubagentEvent> | undefined;
+  for (const 本次 of 事件) {
+    const 已有 = (更新 ?? 之前).get(本次.id);
+    if (!已有 && !本次.spawn) continue;
+    const 最新 = {
+      ...本次,
+      name: 本次.name ?? 已有?.name ?? null,
+      task: 本次.task ?? 已有?.task ?? null,
+      status: 本次.status ?? 已有?.status ?? null,
+      progress: 本次.progress ?? 已有?.progress ?? null,
+    };
+    if (已有 && 已有.name === 最新.name && 已有.task === 最新.task
+      && 已有.status === 最新.status && 已有.progress === 最新.progress) continue;
+    更新 ??= new Map(之前);
+    更新.set(本次.id, 最新);
+  }
+  return 更新 ?? 之前;
+}
+
 export type 远端任务 = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
 export type 远端任务页 = { sessionId: string; tasks: 远端任务[]; nextCursor: string | null };
 export type 远端任务操作 = "run" | "steer" | "queue";

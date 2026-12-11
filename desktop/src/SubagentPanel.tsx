@@ -1,27 +1,16 @@
 import { useMemo } from "react";
 import type messages from "./messages.json";
-import type { SubagentEvent } from "./live";
+import { 合并子Agent状态, type SubagentEvent } from "./live";
 
 type Labels = typeof messages["en-US"]["subagentPanel"];
 
 export function SubagentPanel({ labels, history, live }: {
-  labels: Labels; history: SubagentEvent[]; live: SubagentEvent[];
+  labels: Labels; history: SubagentEvent[]; live?: ReadonlyMap<string, SubagentEvent>;
 }) {
-  const agents = useMemo(() => {
-    const result = new Map<string, SubagentEvent>();
-    for (const event of [...history, ...live]) {
-      const previous = result.get(event.id);
-      if (!event.spawn && !previous) continue;
-      result.set(event.id, {
-        ...event,
-        name: event.name ?? previous?.name ?? null,
-        task: event.task ?? previous?.task ?? null,
-        status: event.status ?? previous?.status ?? null,
-        progress: event.progress ?? previous?.progress ?? null,
-      });
-    }
-    return [...result.values()];
-  }, [history, live]);
+  const agents = useMemo(
+    () => [...(live ?? 合并子Agent状态(new Map(), history)).values()],
+    [history, live],
+  );
 
   return <section className="subagent-panel" aria-label={labels.title}>
     <h2>{labels.title}</h2>
