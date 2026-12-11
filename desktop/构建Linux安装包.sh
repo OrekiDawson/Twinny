@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-if [[ $# -lt 5 || $# -gt 6 || ( $1 != deb && $1 != appimage ) || ( $# -eq 6 && $6 != --debug ) ]]; then
-  printf '%s\n' '用法：bash desktop/构建Linux安装包.sh <deb|appimage> <Codex 归档> <Codex LICENSE> <Codex NOTICE> <Tauri GStreamer LICENSE-MIT> [--debug]' >&2
+if [[ $# -lt 6 || $# -gt 7 || ( $1 != deb && $1 != appimage ) || ( $# -eq 7 && $7 != --debug ) ]]; then
+  printf '%s\n' '用法：bash desktop/构建Linux安装包.sh <deb|appimage> <Codex 归档> <Codex LICENSE> <Codex NOTICE> <Tauri GStreamer LICENSE-MIT> <twinny-agent-link 可执行文件> [--debug]' >&2
   exit 2
 fi
 if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
@@ -11,6 +11,10 @@ if [[ $(uname -s) != Linux || $(uname -m) != x86_64 ]]; then
 fi
 
 bundle_target=$1
+if [[ ! -f $6 || ! -x $6 ]]; then
+  printf '%s\n' '缺少可执行的 Twinny 局域网接收程序。' >&2
+  exit 2
+fi
 desktop_dir=$(cd -- "$(dirname -- "$0")" && pwd -P)
 stage_dir=$(mktemp -d -t twinny-linux-bundle.XXXXXXXX)
 trap 'rm -rf -- "$stage_dir"' EXIT
@@ -22,6 +26,8 @@ cp --reflink=auto -- "$2" "$archive"
 cp -- "$3" "$license"
 cp -- "$4" "$notice"
 cp -- "$5" "$plugin_license"
+receiver="$stage_dir/twinny-agent-link"
+install -m 0755 -- "$6" "$receiver"
 (
   cd -- "$stage_dir"
   sha256sum --check --status <<'SHA256'
@@ -46,14 +52,15 @@ done
 
 bundle_config="$stage_dir/bundle.json"
 node -e '
-  const [runtime, twinnyLicense, pluginLicense] = process.argv.slice(1);
+  const [runtime, receiver, twinnyLicense, pluginLicense] = process.argv.slice(1);
   process.stdout.write(JSON.stringify({bundle:{active:true,resources:{
     [runtime]:"runtime/",
+    [receiver]:"host-tools/twinny-agent-link",
     [twinnyLicense]:"licenses/Twinny-LICENSE",
     [pluginLicense]:"licenses/Tauri-GStreamer-LICENSE-MIT",
   }}}));
-' "$runtime" "$desktop_dir/../LICENSE" "$plugin_license" > "$bundle_config"
+' "$runtime" "$receiver" "$desktop_dir/../LICENSE" "$plugin_license" > "$bundle_config"
 cd -- "$desktop_dir"
 options=()
-if [[ $# -eq 6 ]]; then options+=("$6"); fi
+if [[ $# -eq 7 ]]; then options+=("$7"); fi
 npm run tauri -- bundle --ci --config "$bundle_config" --bundles "$bundle_target" "${options[@]}"

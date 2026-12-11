@@ -244,7 +244,7 @@ Windows 使用 [MSIX、ZIP／7z 安装及便携路线](../windows-installation.m
 
 AppImage 安装版支持用户级安装、桌面集成、升级卸载；便携版直接运行、数据独立、默认不注册服务或自启。
 
-构建 Linux x86_64 桌面候选时，先在 desktop 执行 npm ci 及 npm run tauri -- build --no-bundle，再使用 desktop/构建Linux安装包.sh 生成 DEB 或 AppImage。向脚本提供官方 Codex 0.174.0 的 Linux x86_64 原生归档、同标签的 LICENSE 与 NOTICE，以及 Tauri GStreamer 插件 v0.0.2 的 LICENSE-MIT。归档及第三方许可摘要固定校验，包内保留 CLI、App Server 所需的程序与许可，运行时由 Twinny 从 Tauri 资源目录加载。DEB 的桌面入口适用系统的软件包管理流程。AppImage 的渠道安装和便携集成单独实测。
+构建 Linux x86_64 桌面候选时，先在 desktop 执行 npm ci 及 npm run tauri -- build --no-bundle，再使用 desktop/构建Linux安装包.sh 生成 DEB 或 AppImage。向脚本提供官方 Codex 0.174.0 的 Linux x86_64 原生归档、同标签的 LICENSE 与 NOTICE，以及 Tauri GStreamer 插件 v0.0.2 的 LICENSE-MIT。归档及第三方许可摘要固定校验，包内保留 CLI、App Server 所需的程序与许可，运行时由 Twinny 从 Tauri 资源目录加载。打包须同时提供按同一源码提交及目标架构构建的 `twinny-agent-link`（`cargo build --locked -p twinny-core --features agent-link-lan --bin twinny-agent-link`，正式候选使用 `--release`）。DEB 解包后检查同构建接收程序位于 `/usr/lib/Twinny/host-tools/twinny-agent-link`、具备执行权限且显示真实的局域网监听子命令。设备发现、配对及服务生命周期继续按目标实机验收。DEB 的桌面入口适用系统的软件包管理流程。AppImage 的渠道安装和便携集成单独实测。
 
 所有可发现安装渠道按 AGENTS.md 双向检查重复安装，便携版首次及后续启动检测冲突，不扫描任意目录；跨渠道迁移经用户确认并保留数据、包管理器归属及防降级。
 

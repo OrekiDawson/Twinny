@@ -8,7 +8,7 @@ Windows AMD64 为主验收环境。保留 Rust 与 Tauri，采用 MSIX Full Trus
 
 ## 构建与签名
 
-使用 Windows SDK MakeAppx、SignTool 或经验证的兼容工具。构建 MSIX、MSIXBundle、AppInstaller 及两种便携包，检查架构、包内容、身份、签名和 SHA-256。统一项目 SemVer，构建时映射为合法的四段版本。比较实际发行通道版本及升级顺序，拒绝映射碰撞、回退和溢出。同一身份使用稳定 Publisher 与可信签名，保护密钥。签名缺席的测试包隔离身份，只用于构建和包内容校验。可执行 Full Trust 候选的实际安装使用受信任签名。暂存局域网接收服务时，用受控构建产物的 SHA-256 与 Twinny 可执行文件资源校验后入包。使用 desktop/build-msix.ps1 创建候选时，传入官方 Codex 0.174.0 Windows x64 原生归档和同标签的 LICENSE、NOTICE。构建器校验固定 SHA-256，保留官方运行时目录和随包声明，供 Twinny 从包内加载。
+使用 Windows SDK MakeAppx、SignTool 或经验证的兼容工具。构建 MSIX、MSIXBundle、AppInstaller 及两种便携包，检查架构、包内容、身份、签名和 SHA-256。统一项目 SemVer，构建时映射为合法的四段版本。比较实际发行通道版本及升级顺序，拒绝映射碰撞、回退和溢出。同一身份使用稳定 Publisher 与可信签名，保护密钥。签名缺席的测试包隔离身份，只用于构建和包内容校验。可执行 Full Trust 候选的实际安装使用受信任签名。签名 MSIX 必须在同一暂存目录包含当前构建的 twinny-agent-link.exe，并通过 -LanReceiverSha256 校验其 SHA-256 和 Twinny 版本资源。未签名结构测试包可以省略该文件。使用 desktop/build-msix.ps1 创建候选时，传入官方 Codex 0.174.0 Windows x64 原生归档和同标签的 LICENSE、NOTICE。构建器校验固定 SHA-256，保留官方运行时目录和随包声明，供 Twinny 从包内加载。
 
 GitHub Actions、README、下载页、安装文档及发行脚本共用真实资产与版本。GitHub Releases 发布安装包和校验文件，稳定 HTTPS AppInstaller 地址服务自动更新。保留一条命令安装，按系统与已验证资产选择合适方式。保持系统签名验证、权限和网络边界。
 

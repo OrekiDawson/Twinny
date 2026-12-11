@@ -44,6 +44,7 @@ if ($UnsignedCandidate -and ($Publisher -notlike "*$testOid" -or $SigningThumbpr
     throw 'Windows 11 未签名候选需要微软规定的独立发布者 OID。'
 }
 if (!$UnsignedCandidate) {
+    if (!$LanReceiverSha256) { throw '签名 MSIX 必须包含已校验的 Twinny 局域网接收服务。' }
     if ($Publisher -like "*$testOid" -or $SigningThumbprint -notmatch '^[0-9a-fA-F]{40}$') {
         throw '签名候选须提供发布者和当前用户证书指纹。'
     }

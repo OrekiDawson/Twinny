@@ -185,7 +185,9 @@ jobs:
           curl --fail --location --silent --show-error --retry 2 --max-time 60 \
             --output "$plugin_license" "https://raw.githubusercontent.com/tauri-apps/tauri-gstreamer-plugin/gst-plugin-tauri-v0.0.2/LICENSE-MIT"
           touch "$stage/bundle-start"
-          bash desktop/构建Linux安装包.sh deb "$stage/$archive" "$stage/LICENSE" "$stage/NOTICE" "$plugin_license" --debug
+          cargo build --locked --target-dir desktop/src-tauri/target -p twinny-core --features agent-link-lan --bin twinny-agent-link
+          receiver="$PWD/desktop/src-tauri/target/debug/twinny-agent-link"
+          bash desktop/构建Linux安装包.sh deb "$stage/$archive" "$stage/LICENSE" "$stage/NOTICE" "$plugin_license" "$receiver" --debug
           mapfile -d '' -t packages < <(find desktop/src-tauri/target/debug/bundle/deb \
             -maxdepth 1 -type f -name '*.deb' -newer "$stage/bundle-start" -print0)
           test "${#packages[@]}" -eq 1
@@ -200,6 +202,10 @@ jobs:
             test -f "$binary"
             test -x "$binary"
           done
+          bundled_receiver="$stage/root/usr/lib/Twinny/host-tools/twinny-agent-link"
+          test -x "$bundled_receiver"
+          cmp "$receiver" "$bundled_receiver"
+          "$bundled_receiver" --help | grep -F 'twinny-agent-link lan serve ['
           cmp "$runtime/LICENSE" "$stage/LICENSE"
           cmp "$runtime/NOTICE" "$stage/NOTICE"
           cmp "$stage/root/usr/lib/Twinny/licenses/Twinny-LICENSE" LICENSE
