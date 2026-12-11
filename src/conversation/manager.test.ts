@@ -18910,6 +18910,47 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCleared).not.toHaveBeenCalled();
   });
 
+  it("附件授权在关停清理队列时返回仍保留待恢复卡片", async () => {
+    const { repository: 仓库 } = createRepository();
+    const codex = createCodex();
+    const lark = createLarkResponder();
+    const 句柄 = { 发送: vi.fn(), 关闭: vi.fn() };
+    const 待授权 = deferred<typeof 句柄>();
+    const 清理队列 = deferred<void>();
+    vi.mocked(lark.removeReaction).mockImplementation(async (反应) => {
+      if (反应.reactionId === "queued_shutdown_queue") await 清理队列.promise;
+    });
+    const manager = createManager({
+      repository: 仓库, codex, lark, config: cardModeConfig(),
+      附件授权: () => 待授权.promise,
+      larkFiles: { downloadMessageResource: vi.fn() }
+    });
+
+    manager.submitIncoming(message("shutdown_active", "检查工作区"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledOnce());
+    manager.submitIncoming(message("shutdown_queue", "/queue 随后运行"));
+    await waitForExpect(() => expect(manager.getRuntimeStats().queuedMessageCount).toBe(1));
+
+    const 关停 = manager.shutdown();
+    try {
+      await waitForExpect(() => expect(lark.removeReaction).toHaveBeenCalledWith(
+        expect.objectContaining({ reactionId: "queued_shutdown_queue" })
+      ));
+      待授权.resolve(句柄);
+      await waitForExpect(() => expect(句柄.关闭).toHaveBeenCalledOnce());
+      await waitForDelay();
+    } finally {
+      清理队列.resolve();
+      await 关停;
+    }
+
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(仓库.markLarkMessagesFailed).not.toHaveBeenCalled();
+    expect(lark.patchCard).toHaveBeenCalledWith("card_shutdown_active_1", expect.objectContaining({
+      header: expect.objectContaining({ title: { tag: "plain_text", content: "工作中断" } })
+    }));
+  });
+
   it("suspends active turns for an exited app-server profile without interrupting or failing messages", async () => {
     const { codex } = createDeferredCodex();
     const lark = createLarkResponder();

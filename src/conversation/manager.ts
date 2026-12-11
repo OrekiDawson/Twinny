@@ -10698,6 +10698,7 @@ export class ConversationManager {
       this.stopAgentCardTimer(active);
       return;
     }
+    if (this.shuttingDown && !active.turnId && active.completedStatus === undefined) return;
     if (active.stopPending && (!active.stopTargetTurnId || active.turnId !== active.stopTargetTurnId || active.completedTurnId !== active.stopTargetTurnId || !active.completedStatus)) {
       this.关闭附件授权(active);
       this.log.warn({ threadId: active.threadId, turnId: active.turnId, completedTurnId: active.completedTurnId }, "stop outcome remains unconfirmed");
@@ -10824,6 +10825,7 @@ export class ConversationManager {
       await this.unsubscribeSideThreadBestEffort(active);
       return;
     }
+    if (this.shuttingDown && !active.turnId && active.completedStatus === undefined) return;
     if (active.stopPending && (!active.stopTargetTurnId || active.turnId !== active.stopTargetTurnId || active.completedTurnId !== active.stopTargetTurnId || !active.completedStatus)) {
       this.关闭附件授权(active);
       this.log.warn({ threadId: active.threadId, turnId: active.turnId, completedTurnId: active.completedTurnId }, "side stop outcome remains unconfirmed");
