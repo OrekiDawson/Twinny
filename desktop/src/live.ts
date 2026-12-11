@@ -51,6 +51,10 @@ export function 远端任务进行中(任务: 远端任务) {
   return 任务.state === "accepted" || 任务.state === "running";
 }
 
+export function 远端访问被拒绝(错误: unknown) {
+  return 错误 === "accessDenied" || 错误 === "device_not_paired";
+}
+
 function 远端任务待更新(任务: 远端任务) {
   return 远端任务进行中(任务) || 任务.state === "queued";
 }

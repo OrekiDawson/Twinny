@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
-import { 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键,
+import { 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝,
   type 远端活动页, type 远端活动记录, type 远端任务, type 远端任务页, type 远端任务操作 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
@@ -41,10 +41,22 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const [projects, setProjects] = useState<Project[]>([]);
   const [connections, setConnections] = useState({ pending: true, paired: 0, unavailable: 0, failed: false });
   const [selection, setSelection] = useState<Project | null>(null);
+  const [目录拒绝, 设置目录拒绝] = useState(false);
+  const [已确认配对, 更新已确认配对] = useState<Set<string> | null>(null);
+  const [拒绝共享的设备, 更新拒绝共享的设备] = useState<Set<string>>(new Set());
+  const 所选设备 = selection?.device.deviceId;
+  const 当前项目 = projects.find(项目 => 项目.device.deviceId === selection?.device.deviceId && 项目.project === selection?.project);
+  const 目录不可读 = 目录拒绝 || (!!所选设备 && (
+    已确认配对?.has(所选设备) === false || 拒绝共享的设备.has(所选设备)
+    || (!当前项目 && projects.some(项目 => 项目.device.deviceId === 所选设备))
+  ));
+  const 当前可运行 = 当前项目?.canRun === true && !目录不可读 && !connections.failed;
+  const 项目仅共享 = 当前项目?.canRun === false;
+  const 当前可读取活动 = 当前项目?.activityAvailable === true && 当前可运行;
   const [sessions, setSessions] = useState<SessionPage | null>(null);
   const [session, setSession] = useState<Session | null>(null);
   const [提权说明, 显示提权说明] = useState<Session | null>(null);
-  const 提权界面 = elevationPresentation(selection?.executionOs, elevation);
+  const 提权界面 = elevationPresentation(当前项目?.executionOs, elevation);
   const [tasks, setTasks] = useState<远端任务[] | null>(null);
   const [output, setOutput] = useState<{ requestId: string; text: string; nextOffset: number | null } | null>(null);
   const [title, setTitle] = useState("");
@@ -52,7 +64,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const [busy, setBusy] = useState(false);
   const actionBusy = useRef(false);
   const [problem, setProblem] = useState<keyof Labels["errors"] | null>(null);
-  const [taskRefreshFailed, setTaskRefreshFailed] = useState(false);
+  const [任务读取状态, 设置任务读取状态] = useState<"访问被拒绝" | "暂不可用" | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [sessionRefresh, setSessionRefresh] = useState(0);
   const [pendingTurn, setPendingTurn] = useState<{
@@ -64,10 +76,12 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   }>>>({});
   const sessionLoad = useRef(0);
   const taskLoad = useRef(0);
+  const 任务展示版本 = useRef(0);
   const 任务记录 = useRef<Awaited<ReturnType<typeof 读取远端任务记录>>>(null);
   const 已读活动 = useRef<远端活动记录 | null>(null);
   const [timeline, setTimeline] = useState<远端活动记录 | null>(null);
   const [activityUnavailable, setActivityUnavailable] = useState(false);
+  const 任务不可读 = 目录不可读 || 项目仅共享 || 任务读取状态 === "访问被拒绝";
   const task = tasks?.find(远端任务进行中);
   const activityRequest = task?.requestId ?? tasks?.filter(item => item.state === "completed" && !!item.turnId).at(-1)?.requestId;
   const isExecuting = !!task;
@@ -79,6 +93,42 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
       ? error as keyof Labels["errors"] : "unexpected");
   }
 
+  function 清除任务展示() {
+    ++任务展示版本.current;
+    任务记录.current = null;
+    已读活动.current = null;
+    setTasks(null);
+    setTimeline(null);
+    setActivityUnavailable(false);
+    setOutput(null);
+  }
+
+  useLayoutEffect(() => {
+    if (目录不可读 || 项目仅共享) {
+      ++taskLoad.current;
+      清除任务展示();
+    }
+    if (目录不可读) {
+      ++sessionLoad.current;
+      setSessions(null);
+      setSession(null);
+      设置任务读取状态(null);
+    }
+  }, [目录不可读, 项目仅共享]);
+
+  useLayoutEffect(() => {
+    if (session && !当前可运行) 设置任务读取状态(之前 => 之前 ?? "暂不可用");
+  }, [session, 当前可运行]);
+
+  const 活动能力关闭 = !!当前项目 && 当前项目.activityAvailable !== true;
+  useLayoutEffect(() => {
+    if (活动能力关闭) {
+      已读活动.current = null;
+      setTimeline(null);
+      setActivityUnavailable(false);
+    }
+  }, [活动能力关闭]);
+
   useEffect(() => {
     let active = true;
     let timer: number | undefined;
@@ -86,15 +136,29 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     async function discover() {
       try {
         const peers = await invoke<Peer[]>("paired_devices");
+        if (!active) return;
+        const 已配对 = new Set(peers.map(设备 => 设备.deviceId));
+        更新已确认配对(已配对);
         const results = await Promise.allSettled(peers.map(async device => ({
           ...await query<Omit<Project, "device">>(device, { operation: "projects" }), device,
         })));
         if (!active) return;
+        更新拒绝共享的设备(之前 => {
+          const 目前 = new Set([...之前].filter(设备 => 已配对.has(设备)));
+          results.forEach((结果, 位置) => {
+            const 设备 = peers[位置].deviceId;
+            if (结果.status === "fulfilled") 目前.delete(设备);
+            else if (远端访问被拒绝(结果.reason)) 目前.add(设备);
+          });
+          return 目前;
+        });
         setProjects(results.flatMap(result => result.status === "fulfilled" ? [result.value] : []));
         setConnections({ pending: false, paired: peers.length,
           unavailable: results.filter(result => result.status === "rejected").length, failed: false });
       } catch {
-        if (active) setConnections({ pending: false, paired: 0, unavailable: 0, failed: true });
+        if (active) {
+          setConnections({ pending: false, paired: 0, unavailable: 0, failed: true });
+        }
       } finally {
         if (active) timer = window.setTimeout(() => void discover(), 15000);
       }
@@ -108,11 +172,18 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     try {
       const page = await query<SessionPage>(project.device, { operation: "sessions", project: project.project, cursor });
       if (generation !== sessionLoad.current) return;
+      设置目录拒绝(false);
       setSessions(current => cursor && current
         ? { ...page, sessions: [...current.sessions, ...page.sessions.filter(item => !current.sessions.some(before => before.id === item.id))] }
         : page);
     } catch (error) {
-      if (generation === sessionLoad.current) showError(error);
+      if (generation !== sessionLoad.current) return;
+      if (远端访问被拒绝(error)) {
+        设置目录拒绝(true);
+        setSessions(null);
+      } else {
+        showError(error);
+      }
     }
   }
 
@@ -129,7 +200,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   }, [selection, sessionRefresh]);
 
   useEffect(() => {
-    if (!session || !selection || !selection.canRun) return;
+    if (!session || !selection || !当前可运行) return;
     let active = true;
     let timer: number | undefined;
     async function poll(project: Project, id: string) {
@@ -143,12 +214,17 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
         任务记录.current = 本次记录;
         const { 任务: 本次任务 } = 本次记录;
         setTasks(本次任务);
-        setTaskRefreshFailed(false);
+        设置任务读取状态(null);
         setPendingTurn(value => value?.sessionId === id && 本次任务.some(task => task.requestId === value.requestId) ? null : value);
-      } catch {
+      } catch (错误) {
         if (仍在观察()) {
-          任务记录.current = null;
-          setTaskRefreshFailed(true);
+          if (远端访问被拒绝(错误)) {
+            清除任务展示();
+            设置任务读取状态("访问被拒绝");
+          } else {
+            任务记录.current = null;
+            设置任务读取状态("暂不可用");
+          }
         }
       } finally {
         if (仍在观察()) timer = window.setTimeout(() => void poll(project, id), 2500);
@@ -156,10 +232,10 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     }
     void poll(selection, session.id);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [selection, session, sessionRefresh]);
+  }, [selection, session, sessionRefresh, 当前可运行]);
 
   useLayoutEffect(() => {
-    if (!visible || !selection?.activityAvailable || !session || !activityRequest || !活动范围) return;
+    if (!visible || !当前可读取活动 || 任务不可读 || !selection || !session || !activityRequest || !活动范围) return;
     const project = selection;
     const sessionId = session.id;
     const requestId = activityRequest;
@@ -186,7 +262,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
       } catch (错误) {
         if (!active) return;
         setActivityUnavailable(true);
-        if (错误 === "accessDenied" || 错误 === "device_not_paired") {
+        if (远端访问被拒绝(错误)) {
           current = 空记录;
           已读活动.current = null;
           setTimeline(null);
@@ -198,19 +274,14 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     }
     void readActivity();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [visible, selection, session, activityRequest, 活动范围, isExecuting]);
+  }, [visible, selection, session, activityRequest, 活动范围, isExecuting, 当前可读取活动, 任务不可读]);
 
   function selectSession(value: Session | null) {
     if (session === value) return;
     ++taskLoad.current;
-    任务记录.current = null;
-    已读活动.current = null;
+    清除任务展示();
     setSession(value);
-    setTimeline(null);
-    setActivityUnavailable(false);
-    setTasks(null);
-    setOutput(null);
-    setTaskRefreshFailed(false);
+    设置任务读取状态(null);
     setProblem(null);
   }
 
@@ -284,39 +355,48 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   }
 
   async function loadOutput(project: Project, selected: Session, requestId: string, offset = 0) {
+    const 展示版本 = 任务展示版本.current;
     const result = await query<Output>(project.device, {
       operation: "result", project: project.project, sessionId: selected.id, requestId, offset,
     });
+    if (展示版本 !== 任务展示版本.current) return;
     setOutput(previous => ({ requestId, text: (offset && previous?.requestId === requestId ? previous.text : "") + result.output.text,
       nextOffset: result.output.nextOffset }));
   }
 
   const 活动轮次 = task?.turnId ?? null;
-  const canSteer = !!活动轮次 && !taskRefreshFailed;
+  const 操作可用 = 当前可运行 && !任务读取状态;
+  const canSteer = !!活动轮次 && 操作可用;
   const 等待回执 = pendingTurn?.sessionId === session?.id ? pendingTurn : null;
-  const 当前项目 = projects.find(项目 => 项目.device.deviceId === selection?.device.deviceId && 项目.project === selection?.project);
-  const 支持排队 = 当前项目?.canRun === true && 当前项目.queueAvailable === true;
+  const 支持排队 = 当前可运行 && 当前项目?.queueAvailable === true;
   const 已有排队 = tasks?.some(任务 => 任务.state === "queued");
   const 主要操作: 远端任务操作 | null = 支持排队 && (task || 已有排队) ? "queue"
     : canSteer ? "steer" : task ? null : "run";
-  const 可提交 = 当前项目?.canRun === true && !busy && !!prompt.trim() && !!tasks && !taskRefreshFailed && !等待回执;
-  const runtime = selection?.runtimeSelection;
+  const 可提交 = 操作可用 && !busy && !!prompt.trim() && !!tasks && !等待回执;
+  const runtime = 目录不可读 || connections.failed ? null : 当前项目?.runtimeSelection;
   return <>
     {sidebar && createPortal(<div className="chat-navigation">
       {projects.length > 0 && <ul className="project-list">{projects.map(project =>
         <li key={project.device.deviceId}>
           <button type="button" className="project-row" disabled={busy}
-            aria-pressed={selection?.device.deviceId === project.device.deviceId}
-            onClick={() => { setSelection(project); setSessions(null); selectSession(null); }}>
+            aria-pressed={当前项目 === project}
+            onClick={() => {
+              if (当前项目 === project) return;
+              ++sessionLoad.current;
+              setSelection(project);
+              设置目录拒绝(false);
+              setSessions(null);
+              selectSession(null);
+            }}>
             {projectName(project)} · {project.device.name}
           </button>
         </li>)}</ul>}
-      {sessions && <ul className="chat-list">{sessions.sessions.map(item =>
+      {!目录不可读 && sessions && <ul className="chat-list">{sessions.sessions.map(item =>
         <li key={item.id}><button type="button" className="session" disabled={busy} title={item.id}
           aria-current={item.id === session?.id ? "true" : undefined}
           onClick={() => selectSession(item)}>{item.title || item.id}</button></li>)}</ul>}
-      {selection && sessions?.nextCursor && <button type="button" className="quiet-button"
-        disabled={busy} onClick={() => void loadSessions(selection, sessions.nextCursor)}>{t.more}</button>}
+      {当前项目 && !目录不可读 && sessions?.nextCursor && <button type="button" className="quiet-button"
+        disabled={busy} onClick={() => void loadSessions(当前项目, sessions.nextCursor)}>{t.more}</button>}
     </div>, sidebar)}
     <section className="conversation network-workspace" aria-label={t.title} hidden={!visible}>
     <div className="conversation-content">
@@ -330,44 +410,47 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
         {connections.failed && <p role="alert">{t.errors.trust_unavailable}</p>}
         {!connections.pending && !connections.failed && !connections.paired && <p>{t.noDevices}</p>}
         {connections.unavailable > 0 && <p role="status">{t.unavailable}</p>}
-        {selection && <>
+        {目录不可读 && <p role="status">{t.sessionAccessDenied}</p>}
+        {selection && !目录不可读 && <>
           <h2>{projectName(selection)} · {selection.device.name}</h2>
+          {!当前项目 && <p role="status">{t.statusUnavailable}</p>}
           {runtime && <p>{runtime.provider} · {runtime.model} · {runtime.reasoningEffort}</p>}
-          {selection.canCreate && <form className="network-actions" onSubmit={event => {
+          {当前项目?.canCreate && !connections.failed && <form className="network-actions" onSubmit={event => {
             event.preventDefault();
-            if (!containsComposingInput(event.currentTarget) && title.trim()) void act(() => create(selection, title.trim()));
+            if (!containsComposingInput(event.currentTarget) && title.trim()) void act(() => create(当前项目, title.trim()));
           }}>
             <label>{t.sessionName} <input value={title} maxLength={80} onChange={event => setTitle(event.target.value)} disabled={busy} /></label>
             <button className="primary-button" disabled={busy || !title.trim()}>{t.create}</button>
           </form>}
           {sessions?.sessions.length === 0 && !session && <p>{t.noSessions}</p>}
         </>}
-        {session && selection && <>
+        {session && selection && !目录不可读 && <>
           <div className="workspace-heading">
             <h2 title={session.id}>{session.title || session.id}</h2>
-            {selection.canRun && <button type="button" className="quiet-button"
+            {当前可运行 && !任务不可读 && <button type="button" className="quiet-button"
               aria-expanded={提权说明 === session}
               onClick={() => 显示提权说明(提权说明 === session ? null : session)}>{提权界面.label}</button>}
           </div>
-          {提权说明 === session && <p role="status">
+          {提权说明 === session && 当前可运行 && !任务不可读 && <p role="status">
             {提权界面.setup === "unknown" ? elevation.unknownHost + " " : ""}{elevation.remoteSetup}
           </p>}
-          {taskRefreshFailed && <p role="status">{t.statusUnavailable}</p>}
-          {!taskRefreshFailed && 等待回执 && <p role="status">{t.states[等待回执.状态]}</p>}
-          {!taskRefreshFailed && tasks && tasks.length === 0 && !等待回执 && <p>{t.noTasks}</p>}
-          {tasks && <ul className="network-tasks">{tasks.map(item => {
+          {任务不可读 && <p role="status">{t.taskAccessDenied}</p>}
+          {当前项目 && !任务不可读 && 任务读取状态 === "暂不可用" && <p role="status">{t.statusUnavailable}</p>}
+          {操作可用 && 等待回执 && <p role="status">{t.states[等待回执.状态]}</p>}
+          {操作可用 && tasks?.length === 0 && !等待回执 && <p>{t.noTasks}</p>}
+          {!任务不可读 && tasks && <ul className="network-tasks">{tasks.map(item => {
             const state = item.turnStatus ?? item.state;
             return <li key={item.requestId}>
               <span>{t.states[state as keyof Labels["states"]] ?? t.states.outcomeUnknown}</span>
-              {item.state === "queued" && 当前项目?.canRun && <button className="quiet-button" type="button"
-                disabled={busy || taskRefreshFailed}
+              {item.state === "queued" && 当前可运行 && <button className="quiet-button" type="button"
+                disabled={busy || !操作可用}
                 onClick={() => void act(() => 撤回任务(selection, session, item))}>{t.cancelQueued}</button>}
-              {item.outputAvailable && <button className="quiet-button" type="button" disabled={busy}
+              {item.outputAvailable && <button className="quiet-button" type="button" disabled={busy || !当前可运行}
                 onClick={() => void act(() => loadOutput(selection, session, item.requestId))}>{t.result}</button>}
             </li>;
           })}</ul>}
-          {activityUnavailable && <p role="status">{isExecuting ? t.activityUnavailable : t.activityReplayUnavailable}</p>}
-          {timeline && timeline.范围 === 活动范围 && timeline.条目.size > 0 && <section aria-label={t.activityTitle}>
+          {activityUnavailable && 当前可读取活动 && !任务不可读 && <p role="status">{isExecuting ? t.activityUnavailable : t.activityReplayUnavailable}</p>}
+          {当前可读取活动 && !任务不可读 && timeline && timeline.范围 === 活动范围 && timeline.条目.size > 0 && <section aria-label={t.activityTitle}>
             <h3>{t.activityTitle}</h3>
             {timeline.缺失 && <p role="status">{t.activityGap}</p>}
             <ol className="network-tasks">{[...timeline.条目.values()].map(event => <li key={event.kind === "diff" ? "diff" : event.itemId ?? event.cursor}>
@@ -378,15 +461,15 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
               {event.truncated && <p>{t.activityTruncated}</p>}
             </li>)}</ol>
           </section>}
-          {output && <>
+          {!任务不可读 && output && <>
             <pre className="network-output" dir="auto">{output.text}</pre>
-            {output.nextOffset !== null && <button type="button" className="quiet-button" disabled={busy}
+            {output.nextOffset !== null && <button type="button" className="quiet-button" disabled={busy || !当前可运行}
               onClick={() => void act(() => loadOutput(selection, session, output.requestId, output.nextOffset ?? 0))}>{t.more}</button>}
           </>}
         </>}
         {problem && <p role="alert">{t.errors[problem]}</p>}
       </div>
-      {selection?.canRun && session && <form className="composer" onSubmit={event => {
+      {selection && session && 当前可运行 && !任务不可读 && <form className="composer" onSubmit={event => {
         event.preventDefault();
         if (!可提交 || !主要操作 || containsComposingInput(event.currentTarget)) return;
         void act(() => send(selection, session, prompt.trim(), 主要操作, 活动轮次));

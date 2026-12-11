@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { updateLive, 合并远端活动, 读取远端任务记录, 远端任务重试键, type LiveEvent, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
+import { updateLive, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝,
+  type LiveEvent, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
 
 test("renders incremental output and preserves failed and approval states", () => {
   const labels = { running: "running", approval: "approval not handled", completed: "completed", failed: "failed", interrupted: "interrupted" };
@@ -89,6 +90,14 @@ test("远程普通任务重试不受活动轮次或提交按钮变化影响", ()
   assert.equal(远端任务重试键(目标, "queue", 内容, "原轮次"), 远端任务重试键(目标, "run", 内容, null));
   assert.notEqual(远端任务重试键(目标, "queue", 内容, "原轮次"), 远端任务重试键(目标, "steer", 内容, "原轮次"));
   assert.notEqual(远端任务重试键(目标, "steer", 内容, "原轮次"), 远端任务重试键(目标, "steer", 内容, "新轮次"));
+});
+
+test("只在真正的授权拒绝或解绑时视为无权访问", () => {
+  assert.equal(远端访问被拒绝("accessDenied"), true);
+  assert.equal(远端访问被拒绝("device_not_paired"), true);
+  for (const 状态 of ["peer_unavailable", "timedOut", "runtimeUnavailable", "resultUnavailable"]) {
+    assert.equal(远端访问被拒绝(状态), false);
+  }
 });
 
 test("远程活动重连忽略已读增量，保留此前内容并标记断档", () => {
