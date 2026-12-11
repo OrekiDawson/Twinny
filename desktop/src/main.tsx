@@ -531,9 +531,11 @@ function App() {
   async function applySessionPermission(id: string, permission: SessionPermission) {
     if (applyingPermissions.current.has(id)) return;
     applyingPermissions.current.add(id);
+    pendingPermissions.current.set(id, permission);
     setRunningVersion(version => version + 1);
     try {
       const actual = await invoke<SessionPermission>("update_session_permission", { id, permission });
+      pendingPermissions.current.delete(id);
       setHistory(chat => chat?.id === id ? { ...chat, permission: actual } : chat);
       setPermissionProblems(previous => {
         const next = { ...previous };
@@ -615,6 +617,11 @@ function App() {
     try {
       const updated = await invoke<History>("send_turn", { id: chat.id, draft, onEvent });
       canApplyPermission = updated.can_send;
+      const 当前 = 会话列表视图.current;
+      const 本轮范围 = 新聊天范围 ?? scope;
+      if (当前.scope && JSON.stringify(当前.scope) === JSON.stringify(本轮范围)) {
+        void refreshSessions(当前.scope, null, 当前.query, 当前.archived);
+      }
       if (selectedChat.current !== chat.id) return;
       setHistory(updated);
       setPlanMode(updated.planning);
@@ -628,11 +635,6 @@ function App() {
       }
       const status = runningTurns.current.get(chat.id)?.live.status ?? "";
       setLive({ items: {}, status: status === "turnExecutionFailed" && updated.entries.at(-1)?.problem ? "" : status });
-      const 当前 = 会话列表视图.current;
-      const 本轮范围 = 新聊天范围 ?? scope;
-      if (当前.scope && JSON.stringify(当前.scope) === JSON.stringify(本轮范围)) {
-        void refreshSessions(当前.scope, null, 当前.query, 当前.archived);
-      }
     } catch (error) {
       const 状态 = (error === "resume_guard_unavailable" || error === "project_in_use") ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
       if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current.set(chat.id, draft);
@@ -655,7 +657,6 @@ function App() {
       settled = true;
       runningTurns.current.delete(chat.id);
       const permission = pendingPermissions.current.get(chat.id);
-      pendingPermissions.current.delete(chat.id);
       if (permission) {
         if (canApplyPermission) void applySessionPermission(chat.id, permission);
         else setPermissionProblems(previous => ({ ...previous, [chat.id]: "unavailable" }));
@@ -796,9 +797,11 @@ function App() {
         try {
           const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor, search: term || null, archived: fromArchive });
           if (generation !== 会话列表请求.current) continue;
-          setSessions(previous => cursor
-            ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))]
-            : page.sessions);
+          setSessions(previous => {
+            if (!cursor || !previous) return page.sessions;
+            const 已加载 = new Set(previous.map(会话 => 会话.id));
+            return [...previous, ...page.sessions.filter(会话 => !已加载.has(会话.id))];
+          });
           setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
         } catch (error) {
           if (generation === 会话列表请求.current) setSessionError(chatError(error, "sessionFailed"));
@@ -833,6 +836,8 @@ function App() {
     setQuery("");
     setArchived(false);
     setScope(target);
+    setSessions(null);
+    setNextCursor(null);
     if (读取列表) void refreshSessions(target, null, "", false);
   }
 
@@ -1242,7 +1247,7 @@ function App() {
         </div>
       </aside>
       <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
-        visible={networkOpen} sidebar={networkSidebar} 换行名称={t.composerNewLine} />
+        visible={networkOpen && settingsPage === null} sidebar={networkSidebar} 换行名称={t.composerNewLine} />
       {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl}
         项目执行中={[...runningTurns.current.values()].some(turn => turn.scope?.mode === "project" && turn.scope.directory === project)}
         分支变更回调={() => 刷新仓库(版本 => 版本 + 1)}
@@ -1332,7 +1337,7 @@ function App() {
             } : undefined}
             goalMode={goalMode} selectGoal={goalState === "loaded" && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
             planMode={planMode} selectPlan={!turnError && goal?.status !== "active" ? choosePlanMode : undefined} cancelPlan={() => setPlanMode(false)}
-            发送受限={!!turnError || visiblePermissionProblem === "unconfirmed" || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
+            发送受限={!!turnError || !!visiblePendingPermission || visiblePermissionProblem === "unconfirmed" || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
             发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
             {scope?.mode === "project" && history.can_send && !archived && !turnError &&
@@ -1350,9 +1355,12 @@ function App() {
                       setRunningVersion(version => version + 1);
                     } else void applySessionPermission(history.id, value);
                   }} />
-                {(visiblePermissionApplying || visiblePendingPermission) &&
-                  <small role="status">{visiblePendingPermission ? t.sessionPermission.afterTurn : t.sessionPermission.applying}</small>}
+                {(visiblePermissionApplying || visiblePendingPermission && !visiblePermissionProblem) &&
+                  <small role="status">{visiblePermissionApplying ? t.sessionPermission.applying : t.sessionPermission.afterTurn}</small>}
                 {visiblePermissionProblem && <small role="alert">{t.sessionPermission[visiblePermissionProblem]}</small>}
+                {visiblePermissionProblem && visiblePendingPermission && !visiblePermissionApplying && !活动轮次 &&
+                  <button type="button" className="quiet-button"
+                    onClick={() => void applySessionPermission(history.id, visiblePendingPermission)}>{t.retry.retry}</button>}
               </div>}
             {scope?.mode === "personalAssistant" && history.permission &&
               <span className="composer-permission" aria-label={t.sessionPermission.title}>{t.sessionPermission[history.permission]}</span>}

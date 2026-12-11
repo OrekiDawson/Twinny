@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { SettingsSelect } from "./SettingsSelect";
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { containsComposingInput } from "./composition";
 import { Icon } from "./Icon";
 import messages from "./messages.json";
@@ -15,6 +15,23 @@ type ReviewStatus = { repository: string; coverage: string; historyTruncated: bo
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; type?: string; title?: string; summary?: string | null; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
 type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
 export type ProjectRepositories = [remote: string, repository: string][];
+
+const 审查正文 = memo(ReviewMarkdown);
+
+const 审查证据 = memo(function 审查证据({ item, labels }: { item: Finding; labels: Labels }) {
+  const [已展开, 设置已展开] = useState(false);
+  return <details onToggle={event => { if (event.currentTarget.open && !已展开) 设置已展开(true); }}>
+    <summary>{labels.reviewEvidence}</summary>
+    {已展开 && <>
+      {item.bodyOmitted ? <p>{labels.reviewBodyOmitted}</p> : item.body &&
+        <审查正文 body={item.body} source={item.url} failed={labels.reviewLinkFailed} />}
+      <p>{labels.reviewFindingId} · {item.id}</p>
+      {item.threadId && <p>{labels.reviewThreadId} · {item.threadId}</p>}
+      <p>{labels.reviewFindingCommit} · {item.commitSha || labels.reviewUnknown}</p>
+      {item.url && <p><ReviewLink href={item.url} failed={labels.reviewLinkFailed}>{labels.reviewOpenComment}</ReviewLink></p>}
+    </>}
+  </details>;
+});
 
 function coverageLabel(coverage: ReturnType<typeof coverageForResults>, t: Labels): string {
   switch (coverage) {
@@ -198,16 +215,8 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
               {item.type && <span className="review-chip">{reviewField(item.type, locale)}</span>}
               <small>{reviewField(item.status, locale)} · {item.author || t.reviewUnknown}</small>
             </div>
-            {item.summary && <ReviewMarkdown body={item.summary} source={item.url} failed={t.reviewLinkFailed} />}
-            <details>
-              <summary>{t.reviewEvidence}</summary>
-              {item.bodyOmitted ? <p>{t.reviewBodyOmitted}</p> : item.body &&
-                <ReviewMarkdown body={item.body} source={item.url} failed={t.reviewLinkFailed} />}
-              <p>{t.reviewFindingId} · {item.id}</p>
-              {item.threadId && <p>{t.reviewThreadId} · {item.threadId}</p>}
-              <p>{t.reviewFindingCommit} · {item.commitSha || t.reviewUnknown}</p>
-              {item.url && <p><ReviewLink href={item.url} failed={t.reviewLinkFailed}>{t.reviewOpenComment}</ReviewLink></p>}
-            </details>
+            {item.summary && <审查正文 body={item.summary} source={item.url} failed={t.reviewLinkFailed} />}
+            <审查证据 item={item} labels={t} />
           </li>;
         })}</ul>
       </details>)}

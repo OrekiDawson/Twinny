@@ -269,17 +269,20 @@ pub async fn diff(directory: &Path, path: &str, staged: bool) -> Result<String, 
     let root = repository_root(&git, directory)
         .await?
         .ok_or("not_a_repository")?;
+    let 预览参数 = 只读预览参数(&git, &root).await?;
     let mut arguments = vec![
         "--literal-pathspecs",
         "diff",
         "--no-ext-diff",
         "--no-textconv",
         "--no-color",
+        "--ignore-submodules=dirty",
+        "--submodule=short",
     ];
     if staged {
         arguments.push("--cached");
     }
-    let files = changes(&git, &root).await?.files;
+    let files = 读取变更(&git, &root, &预览参数).await?.files;
     let file = files
         .iter()
         .find(|file| file.path == path)
@@ -288,7 +291,7 @@ pub async fn diff(directory: &Path, path: &str, staged: bool) -> Result<String, 
         let (exit, bytes) = run(
             &git,
             &root,
-            [
+            预览参数.iter().map(String::as_str).chain([
                 "diff",
                 "--no-index",
                 "--no-ext-diff",
@@ -297,7 +300,7 @@ pub async fn diff(directory: &Path, path: &str, staged: bool) -> Result<String, 
                 "--",
                 "/dev/null",
                 path,
-            ],
+            ]),
             2 * 1024 * 1024,
         )
         .await?;
@@ -311,7 +314,13 @@ pub async fn diff(directory: &Path, path: &str, staged: bool) -> Result<String, 
     if let Some(old) = file.from.as_deref() {
         arguments.push(relative_path(old)?);
     }
-    text(&git, &root, arguments, 2 * 1024 * 1024).await
+    text(
+        &git,
+        &root,
+        预览参数.iter().map(String::as_str).chain(arguments),
+        2 * 1024 * 1024,
+    )
+    .await
 }
 
 pub async fn change(directory: &Path, action: ChangeAction) -> Result<(), &'static str> {
@@ -339,7 +348,9 @@ pub async fn change(directory: &Path, action: ChangeAction) -> Result<(), &'stat
                     vec!["--literal-pathspecs", "rm", "--cached", "--", path]
                 }
             };
-            if let Some(old) = file.from.as_deref() {
+            if let Some(old) = file.from.as_deref()
+                && (!matches!(action, ChangeAction::Stage { .. }) || file.worktree == 'R')
+            {
                 arguments.push(relative_path(old)?);
             }
             arguments
@@ -398,18 +409,63 @@ async fn repository(git: &Path, directory: &Path) -> Result<Option<Repository>, 
 }
 
 async fn changes(git: &Path, root: &Path) -> Result<Repository, &'static str> {
-    let status = text(
+    let 预览参数 = 只读预览参数(git, root).await?;
+    读取变更(git, root, &预览参数).await
+}
+
+async fn 只读预览参数(git: &Path, root: &Path) -> Result<Vec<String>, &'static str> {
+    let (状态, 输出) = run(
         git,
         root,
         [
-            "-c",
-            "core.fsmonitor=false",
-            "--no-optional-locks",
+            "config",
+            "--null",
+            "--name-only",
+            "--get-regexp",
+            "^filter[.].+[.](clean|smudge|process|required)$",
+        ],
+        128 * 1024,
+    )
+    .await?;
+    if !matches!(状态.code(), Some(0 | 1)) {
+        return Err("repository_unavailable");
+    }
+    let 配置项 = String::from_utf8(输出).map_err(|_| "invalid_status")?;
+    let mut 参数 = vec![
+        "--no-optional-locks".to_owned(),
+        "-c".to_owned(),
+        "core.fsmonitor=false".to_owned(),
+    ];
+    let mut 已处理 = std::collections::BTreeSet::new();
+    for 配置项 in 配置项.split_terminator('\0') {
+        let (过滤器, _) = 配置项.rsplit_once('.').ok_or("invalid_status")?;
+        if 过滤器.contains(['=', '\n', '\r']) {
+            return Err("invalid_status");
+        }
+        if 已处理.insert(过滤器) {
+            for 项 in ["clean=", "smudge=", "process=", "required=false"] {
+                参数.extend(["-c".to_owned(), format!("{过滤器}.{项}")]);
+            }
+        }
+    }
+    Ok(参数)
+}
+
+async fn 读取变更(
+    git: &Path,
+    root: &Path,
+    预览参数: &[String],
+) -> Result<Repository, &'static str> {
+    let status = text(
+        git,
+        root,
+        预览参数.iter().map(String::as_str).chain([
             "status",
             "--porcelain=v1",
+            "--ignore-submodules=dirty",
             "-z",
             "-b",
-        ],
+        ]),
         2 * 1024 * 1024,
     )
     .await?;
@@ -646,8 +702,8 @@ mod tests {
         change(&directory, ChangeAction::Unstage { path: path.into() })
             .await
             .unwrap();
-        let repository = repository(&git, &directory).await.unwrap().unwrap();
-        assert_eq!(repository.files[0].index, '?');
+        let 未暂存 = repository(&git, &directory).await.unwrap().unwrap();
+        assert_eq!(未暂存.files[0].index, '?');
         assert_eq!(
             std::fs::read_to_string(directory.join(path)).unwrap(),
             "working content\n"
@@ -669,6 +725,55 @@ mod tests {
                 .unwrap()
                 .trim(),
             "测试：保存工作区内容"
+        );
+        // 已暂存重命名时，后续编辑只更新新路径。
+        let 新路径 = "renamed file.txt";
+        text(&git, &directory, ["mv", "--", path, 新路径], 4096)
+            .await
+            .unwrap();
+        std::fs::write(directory.join(新路径), "changed after rename\n").unwrap();
+        change(
+            &directory,
+            ChangeAction::Stage {
+                path: 新路径.into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            diff(&directory, 新路径, true)
+                .await
+                .unwrap()
+                .contains("+changed after rename")
+        );
+
+        // 普通状态和 Diff 应从工作区读取文本，不依赖配置的外部过滤器。
+        std::fs::write(directory.join(".gitattributes"), "*.txt filter=preview\n").unwrap();
+        for (键, 值) in [
+            ("filter.preview.clean", "twinny-nonexistent-preview-filter"),
+            (
+                "filter.preview.process",
+                "twinny-nonexistent-preview-filter",
+            ),
+            ("filter.preview.required", "true"),
+        ] {
+            text(&git, &directory, ["config", "--local", 键, 值], 4096)
+                .await
+                .unwrap();
+        }
+        std::fs::write(directory.join(新路径), "visible raw text\n").unwrap();
+        let 状态 = repository(&git, &directory).await.unwrap().unwrap();
+        assert!(
+            状态
+                .files
+                .iter()
+                .any(|文件| 文件.path == 新路径 && 文件.worktree == 'M')
+        );
+        assert!(
+            diff(&directory, 新路径, false)
+                .await
+                .unwrap()
+                .contains("+visible raw text")
         );
         std::fs::remove_dir_all(directory).unwrap();
     }

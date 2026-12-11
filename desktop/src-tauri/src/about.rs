@@ -20,12 +20,28 @@ pub struct 构建信息 {
 #[tauri::command]
 pub async fn about_info(window: WebviewWindow) -> Result<构建信息, &'static str> {
     crate::attachments::check_window(&window)?;
-    let 引擎 = if cfg!(windows) { "codex.exe" } else { "codex" };
+    let 引擎 = window.state::<crate::运行域>().引擎程序().ok();
+    let codex = match 引擎 {
+        Some(引擎) => codex版本(引擎).await,
+        None => None,
+    };
+    Ok(构建信息 {
+        version: window.app_handle().package_info().version.to_string(),
+        commit: option_env!("TWINNY_EMBEDDED_COMMIT"),
+        profile: env!("TWINNY_BUILD_PROFILE"),
+        os: std::env::consts::OS,
+        arch: std::env::consts::ARCH,
+        tauri: tauri::VERSION,
+        codex,
+    })
+}
+
+async fn codex版本(引擎: std::path::PathBuf) -> Option<String> {
     let mut 命令 = tokio::process::Command::new(引擎);
     命令.arg("--version").kill_on_drop(true);
     #[cfg(windows)]
     命令.creation_flags(0x0800_0000);
-    let codex = tokio::time::timeout(Duration::from_secs(2), 命令.output())
+    tokio::time::timeout(Duration::from_secs(2), 命令.output())
         .await
         .ok()
         .and_then(Result::ok)
@@ -37,16 +53,7 @@ pub async fn about_info(window: WebviewWindow) -> Result<构建信息, &'static 
                 .strip_prefix("codex-cli ")
                 .and_then(|值| 值.parse::<Version>().ok())
         })
-        .map(|版本| 版本.to_string());
-    Ok(构建信息 {
-        version: window.app_handle().package_info().version.to_string(),
-        commit: option_env!("TWINNY_EMBEDDED_COMMIT"),
-        profile: env!("TWINNY_BUILD_PROFILE"),
-        os: std::env::consts::OS,
-        arch: std::env::consts::ARCH,
-        tauri: tauri::VERSION,
-        codex,
-    })
+        .map(|版本| 版本.to_string())
 }
 
 #[tauri::command]

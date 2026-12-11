@@ -27,7 +27,7 @@ test("repeated reconnect events update one status and preserve pending approval"
   assert.equal(updateLive(waiting, { ...event, kind: "terminal", text: "interrupted" }, labels).status, labels.interrupted);
 });
 
-test("远端任务第九轮可见，轮询复用已结束页但更新活动轮次", async () => {
+test("轮询重新读取远端任务首页并更新第九轮", async () => {
   const 请求: (string | null)[] = [];
   const 首批 = Array.from({ length: 8 }, (_, 索引) => ({
     requestId: String(索引 + 1), state: "completed", turnId: String(索引 + 1), turnStatus: "completed", outputAvailable: true,
@@ -48,7 +48,7 @@ test("远端任务第九轮可见，轮询复用已结束页但更新活动轮�
 
   已完成 = true;
   const 后续结果 = await 读取远端任务记录(首次结果, 读页, () => true);
-  assert.deepEqual(请求, [null, "8", "8"]);
+  assert.deepEqual(请求, [null, "8", null, "8"]);
   assert.equal(后续结果?.任务.length, 9);
   assert.equal(后续结果?.任务.at(-1)?.turnStatus, "completed");
 });
@@ -66,7 +66,7 @@ test("离开远端会话时停止分页，循环游标也会结束查询", async
   );
 });
 
-test("已排队的早期回执持续轮询，撤回后的历史可以复用", async () => {
+test("首页的排队和撤回结果始终重新读取", async () => {
   const 请求: (string | null)[] = [];
   let 状态 = "queued";
   async function 读页(游标: string | null): Promise<远端任务页> {
@@ -80,7 +80,7 @@ test("已排队的早期回执持续轮询，撤回后的历史可以复用", as
   状态 = "cancelled";
   const 撤回后 = await 读取远端任务记录(排队时, 读页, () => true);
   const 后续 = await 读取远端任务记录(撤回后, 读页, () => true);
-  assert.deepEqual(请求, [null, "排队任务", null, "排队任务", "排队任务"]);
+  assert.deepEqual(请求, [null, "排队任务", null, "排队任务", null, "排队任务"]);
   assert.equal(后续?.任务[0]?.state, "cancelled");
 });
 
@@ -144,7 +144,7 @@ test("轮流复核未知历史，每次仍查询末页的活动轮次", async ()
   旧任务一已结束 = true;
   const 后续结果 = await 读取远端任务记录(首次结果, 读页, () => true);
   const 第三次结果 = await 读取远端任务记录(后续结果, 读页, () => true);
-  assert.deepEqual(请求, [null, "旧任务一", "旧任务二", "旧任务三", "已完成", null, "已完成", "旧任务一", "已完成"]);
+  assert.deepEqual(请求, [null, "旧任务一", "旧任务二", "旧任务三", "已完成", null, "已完成", null, "旧任务一", "已完成"]);
   assert.equal(后续结果?.任务[0].state, "completed");
   assert.deepEqual(第三次结果?.任务, 后续结果?.任务);
 });

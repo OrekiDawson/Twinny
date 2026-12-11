@@ -103,7 +103,9 @@ impl 运行域 {
         let mut 沙箱初始化失败 = false;
         #[cfg(windows)]
         if 指定引擎.is_none()
-            && 内嵌运行时.join("bin/codex.exe").is_file()
+            && [内嵌运行时.as_path(), 受管运行时.as_path()]
+                .iter()
+                .any(|根| 根.join("bin/codex.exe").is_file())
             && let Err(错误) = 初始化受限沙箱配置(&引擎配置目录)
         {
             use std::io::Write;

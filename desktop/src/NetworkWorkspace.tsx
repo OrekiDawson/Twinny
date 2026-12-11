@@ -36,8 +36,10 @@ function projectName(project: Project) {
   return project.project.toLowerCase() === "wowtype" ? "WowType" : project.project;
 }
 
-function 项目范围键(项目: Project) {
-  return JSON.stringify([项目.device.deviceId, 项目.project]);
+function 项目范围键(项目: Project, 会话ID?: string) {
+  const 作用域 = [项目.device.deviceId, 项目.project];
+  if (会话ID !== undefined) 作用域.push(会话ID);
+  return JSON.stringify(作用域);
 }
 
 export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换行名称 }: {
@@ -72,14 +74,15 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   const [任务读取状态, 设置任务读取状态] = useState<"访问被拒绝" | "暂不可用" | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [sessionRefresh, setSessionRefresh] = useState(0);
-  const [pendingTurn, setPendingTurn] = useState<{
-    sessionId: string; requestId: string; 状态: "accepted" | "queued";
-  } | null>(null);
+  const [待确认请求, 设置待确认请求] = useState<Record<string, {
+    requestId: string; 状态: "accepted" | "queued";
+  }>>({});
   const createRetry = useRef<{ key: string; id: string } | null>(null);
   const 任务重试记录 = useRef<Partial<Record<"普通" | "插话", {
     重试键: string; 请求编号: string; 操作: 远端任务操作;
   }>>>({});
   const sessionLoad = useRef(0);
+  const 已展开页数 = useRef(1);
   const 目录请求 = useRef<Set<string>>(new Set());
   const [读取中的目录, 设置读取中的目录] = useState<Set<string>>(new Set());
   const taskLoad = useRef(0);
@@ -137,6 +140,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   }, [活动能力关闭]);
 
   useEffect(() => {
+    if (!visible) return;
     let active = true;
     let timer: number | undefined;
     setConnections(previous => ({ ...previous, pending: true }));
@@ -177,7 +181,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     }
     void discover();
     return () => { active = false; window.clearTimeout(timer); };
-  }, [refresh]);
+  }, [refresh, visible]);
 
   async function loadSessions(project: Project, cursor: string | null) {
     const 范围 = 项目范围键(project);
@@ -186,12 +190,31 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     设置读取中的目录(new Set(目录请求.current));
     const generation = ++sessionLoad.current;
     try {
-      const page = await query<SessionPage>(project.device, { operation: "sessions", project: project.project, cursor });
+      const 读页 = (下一页: string | null) =>
+        query<SessionPage>(project.device, { operation: "sessions", project: project.project, cursor: 下一页 });
+      let page = await 读页(cursor);
       if (generation !== sessionLoad.current) return;
+      const 读过游标 = new Set([cursor]);
+      const 会话目录 = new Map(page.sessions.map(会话 => [会话.id, 会话]));
+      if (!cursor) {
+        for (let 页序 = 1; 页序 < 已展开页数.current && page.nextCursor; 页序++) {
+          if (读过游标.has(page.nextCursor)) break;
+          读过游标.add(page.nextCursor);
+          page = await 读页(page.nextCursor);
+          if (generation !== sessionLoad.current) return;
+          for (const 会话 of page.sessions) 会话目录.set(会话.id, 会话);
+        }
+      } else {
+        已展开页数.current += 1;
+      }
+      const nextCursor = 读过游标.has(page.nextCursor) ? null : page.nextCursor;
       设置目录拒绝(false);
-      setSessions(current => cursor && current
-        ? { ...page, sessions: [...current.sessions, ...page.sessions.filter(item => !current.sessions.some(before => before.id === item.id))] }
-        : page);
+      setSessions(current => {
+        const 会话 = cursor && current
+          ? new Map([...current.sessions.map(条目 => [条目.id, 条目] as const), ...会话目录])
+          : 会话目录;
+        return { ...page, nextCursor, sessions: [...会话.values()] };
+      });
     } catch (error) {
       if (generation !== sessionLoad.current) return;
       if (远端访问被拒绝(error)) {
@@ -207,7 +230,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   }
 
   useEffect(() => {
-    if (!selection) return;
+    if (!visible || !selection) return;
     let active = true;
     let timer: number | undefined;
     async function refreshSessions(project: Project) {
@@ -216,7 +239,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     }
     void refreshSessions(selection);
     return () => { active = false; ++sessionLoad.current; window.clearTimeout(timer); };
-  }, [selection, sessionRefresh]);
+  }, [selection, sessionRefresh, visible]);
 
   useEffect(() => {
     if (!session || !selection || !当前可运行) return;
@@ -234,7 +257,14 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         const { 任务: 本次任务 } = 本次记录;
         setTasks(本次任务);
         设置任务读取状态(null);
-        setPendingTurn(value => value?.sessionId === id && 本次任务.some(task => task.requestId === value.requestId) ? null : value);
+        const 范围 = 项目范围键(project, id);
+        设置待确认请求(之前 => {
+          const 待确认 = 之前[范围];
+          if (!待确认 || !本次任务.some(task => task.requestId === 待确认.requestId)) return 之前;
+          const 结果 = { ...之前 };
+          delete 结果[范围];
+          return 结果;
+        });
       } catch (错误) {
         if (仍在观察()) {
           if (远端访问被拒绝(错误)) {
@@ -349,9 +379,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     if (!拒绝 && !["queued", "accepted", "running", "completed", "cancelled", "steered"].includes(状态)) throw "unexpected";
     if (任务重试记录.current[请求类型] === 原请求) delete 任务重试记录.current[请求类型];
     if (拒绝) throw 状态;
-    if (原请求.操作 !== "steer" && (状态 === "queued" || 状态 === "accepted")) setPendingTurn({
-      sessionId: selected.id, requestId, 状态,
-    });
+    if (原请求.操作 !== "steer" && (状态 === "queued" || 状态 === "accepted")) {
+      设置待确认请求(之前 => ({ ...之前, [项目范围键(project, selected.id)]: { requestId, 状态 } }));
+    }
     setPrompt("");
     setSessionRefresh(value => value + 1);
   }
@@ -386,7 +416,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   const 活动轮次 = task?.turnId ?? null;
   const 操作可用 = 当前可运行 && !任务读取状态;
   const canSteer = !!活动轮次 && 操作可用;
-  const 等待回执 = pendingTurn?.sessionId === session?.id ? pendingTurn : null;
+  const 等待回执 = selection && session ? 待确认请求[项目范围键(selection, session.id)] : undefined;
   const 支持排队 = 当前可运行 && 当前项目?.queueAvailable === true;
   const 已有排队 = tasks?.some(任务 => 任务.state === "queued");
   const 主要操作: 远端任务操作 | null = 支持排队 && (task || 已有排队) ? "queue"
@@ -410,6 +440,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
               }
               ++sessionLoad.current;
               setSelection(project);
+              已展开页数.current = 1;
               设置目录拒绝(false);
               setSessions(null);
               selectSession(null);

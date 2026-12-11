@@ -106,23 +106,37 @@ foreach ($发行文件 in $引擎载荷) {
         throw '官方 Codex 0.174.0 Windows x64 发行文件或许可材料的 SHA-256 不匹配。'
     }
 }
-$运行时目录 = Join-Path $Stage 'runtime'
-New-Item -Path $运行时目录 -ItemType Directory | Out-Null
-$解包程序 = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
-& $解包程序 -xf (Resolve-Path -LiteralPath $CodexPackage).Path -C $运行时目录
-if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $运行时目录 'bin/codex.exe') -PathType Leaf)) {
-    throw '无法暂存官方 Codex 运行时。'
-}
-Copy-Item -LiteralPath $CodexLicense -Destination (Join-Path $运行时目录 'LICENSE')
-Copy-Item -LiteralPath $CodexNotice -Destination (Join-Path $运行时目录 'NOTICE')
+$暂存输入 = $Stage
+$父目录 = (Resolve-Path -LiteralPath ([IO.Path]::GetDirectoryName($Output))).Path
+$临时根 = Join-Path $父目录 ('.twinny-msix-' + [guid]::NewGuid().ToString('N'))
+$Stage = [IO.Directory]::CreateDirectory((Join-Path $临时根 'payload')).FullName
+$候选包 = Join-Path $临时根 'candidate.msix'
+try {
+    foreach ($文件 in $allowedFiles) {
+        Copy-Item -LiteralPath (Join-Path $暂存输入 $文件) -Destination $Stage
+    }
 
-$graphics = Join-Path $PSScriptRoot 'src-tauri/icons'
-foreach ($name in @('32x32.png', '128x128.png')) {
-    if (Test-Path -LiteralPath (Join-Path $Stage $name)) { throw "暂存目录已包含 $name。" }
-    Copy-Item -LiteralPath (Join-Path $graphics $name) -Destination (Join-Path $Stage $name)
-}
-$safePublisher = [Security.SecurityElement]::Escape($Publisher)
-$manifest = @"
+    if ($LanReceiverSha256 -and
+        (Get-FileHash -LiteralPath (Join-Path $Stage 'twinny-agent-link.exe') -Algorithm SHA256).Hash -ine $LanReceiverSha256) {
+        throw '暂存副本中的局域网接收程序 SHA-256 不匹配。'
+    }
+    $运行时目录 = Join-Path $Stage 'runtime'
+    New-Item -Path $运行时目录 -ItemType Directory | Out-Null
+    $解包程序 = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
+    & $解包程序 -xf (Resolve-Path -LiteralPath $CodexPackage).Path -C $运行时目录
+    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $运行时目录 'bin/codex.exe') -PathType Leaf)) {
+        throw '无法暂存官方 Codex 运行时。'
+    }
+    Copy-Item -LiteralPath $CodexLicense -Destination (Join-Path $运行时目录 'LICENSE')
+    Copy-Item -LiteralPath $CodexNotice -Destination (Join-Path $运行时目录 'NOTICE')
+
+    $graphics = Join-Path $PSScriptRoot 'src-tauri/icons'
+    foreach ($name in @('32x32.png', '128x128.png')) {
+        if (Test-Path -LiteralPath (Join-Path $Stage $name)) { throw "暂存目录已包含 $name。" }
+        Copy-Item -LiteralPath (Join-Path $graphics $name) -Destination (Join-Path $Stage $name)
+    }
+    $safePublisher = [Security.SecurityElement]::Escape($Publisher)
+    $manifest = @"
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -148,16 +162,26 @@ $manifest = @"
   <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
 </Package>
 "@
-[IO.File]::WriteAllText((Join-Path $Stage 'AppxManifest.xml'), $manifest, [Text.UTF8Encoding]::new($false))
-& $MakeAppx pack /d $Stage /p $Output
-if ($LASTEXITCODE -ne 0) { throw "MakeAppx 失败 ($LASTEXITCODE)。" }
-if (!$UnsignedCandidate) {
-    & $signTool sign /fd SHA256 /sha1 $SigningThumbprint $Output
-    if ($LASTEXITCODE -ne 0) { throw "SignTool 失败 ($LASTEXITCODE)。产物不可发布。" }
-    $signature = Get-AuthenticodeSignature -LiteralPath $Output
-    if ($signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
-        throw '未核实到指定签名者。产物不可发布。'
+    [IO.File]::WriteAllText((Join-Path $Stage 'AppxManifest.xml'), $manifest, [Text.UTF8Encoding]::new($false))
+    & $MakeAppx pack /d $Stage /p $候选包
+    if ($LASTEXITCODE -ne 0) { throw "MakeAppx 失败 ($LASTEXITCODE)。" }
+    if (!$UnsignedCandidate) {
+        & $signTool sign /fd SHA256 /sha1 $SigningThumbprint $候选包
+        if ($LASTEXITCODE -ne 0) { throw "SignTool 失败 ($LASTEXITCODE)。产物不可发布。" }
+        $signature = Get-AuthenticodeSignature -LiteralPath $候选包
+        if ($signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+            throw '未核实到指定签名者。产物不可发布。'
+        }
+        if ($signature.Status -ne 'Valid') { throw "候选签名未通过信任验证：$($signature.StatusMessage)" }
     }
-    if ($signature.Status -ne 'Valid') { throw "候选签名未通过信任验证：$($signature.StatusMessage)" }
+    [IO.File]::Move($候选包, $Output)
+} finally {
+    if ([IO.Directory]::Exists($临时根)) {
+        $目录项 = Get-Item -LiteralPath $临时根 -Force
+        if ($目录项.FullName -ieq $临时根 -and $目录项.Parent.FullName -ieq $父目录 -and
+            !($目录项.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            [IO.Directory]::Delete($目录项.FullName, $true)
+        }
+    }
 }
 Get-FileHash -LiteralPath $Output -Algorithm SHA256

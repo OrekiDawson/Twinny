@@ -22,11 +22,17 @@ function RetryField({ label, description, value, inherited, limit, disabled, lab
 }) {
   const [input, setInput] = useState(inherited || value === null ? "" : String(value));
   const [invalid, setInvalid] = useState(false);
+  const 数值输入框 = useRef<HTMLInputElement>(null);
   const field = useId();
   const hint = useId();
   const initial = inherited || value === null ? "" : String(value);
   function commit() {
-    if (disabled || input === initial) return;
+    if (disabled) return;
+    if (数值输入框.current?.validity.badInput) {
+      setInvalid(true);
+      return;
+    }
+    if (input === initial) return;
     if (input === "") { save(null); return; }
     const count = Number(input);
     if (limit !== undefined && Number.isSafeInteger(count) && count >= 0 && count <= limit) {
@@ -43,7 +49,7 @@ function RetryField({ label, description, value, inherited, limit, disabled, lab
       {invalid ? labels.range.replace("{max}", String(limit)) : description}
     </small></label>
     <div className="setting-controls">
-      <input id={field} aria-describedby={hint} aria-invalid={invalid || undefined} type="number" min={0} max={limit} step={1}
+      <input ref={数值输入框} id={field} aria-describedby={hint} aria-invalid={invalid || undefined} type="number" min={0} max={limit} step={1}
         placeholder={labels.inherit} value={input} disabled={disabled}
         onChange={event => { setInput(event.target.value); setInvalid(false); }}
         onBlur={event => {

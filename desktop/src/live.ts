@@ -79,7 +79,7 @@ export async function 读取远端任务记录(
   while (仍在观察()) {
     if (页缓存.size >= 远端任务最多页数 || 页缓存.has(游标)) throw "unexpected";
     const 上次页 = 上次?.页.get(游标);
-    const 页: 远端任务页 = 上次页?.nextCursor && !上次页.tasks.some(远端任务待更新) && 游标 !== 历史游标
+    const 页: 远端任务页 = 游标 !== null && 上次页?.nextCursor && !上次页.tasks.some(远端任务待更新) && 游标 !== 历史游标
       ? 上次页 : await 读页(游标);
     if (!仍在观察()) return null;
     页缓存.set(游标, 页);
