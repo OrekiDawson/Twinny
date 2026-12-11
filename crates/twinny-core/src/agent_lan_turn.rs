@@ -37,6 +37,7 @@ const 操作时限: Duration = Duration::from_secs(10);
 const 正文上限: usize = 1536;
 const 分页字节: usize = 512;
 const 结果存储预算: u64 = 128 * 1024 * 1024;
+const 结果索引字节上限: u64 = 1024;
 const 回执数量: usize = 256;
 const 授权复查间隔: Duration = Duration::from_secs(1);
 
@@ -73,6 +74,61 @@ struct 回执 {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     所属任务: Option<String>,
     状态: 状态,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct 结果索引 {
+    轮次: String,
+    字节数: u64,
+}
+
+impl 结果索引 {
+    fn 读取或生成(
+        文件: &回执文件, 身份: &操作身份, 路径: &Path
+    ) -> Result<Self, QueryReply> {
+        // 已完成的同一请求不会再次执行，索引只在核验持久终态之后发布。
+        if let Ok(索引) = File::open(路径)
+            && 索引
+                .metadata()
+                .is_ok_and(|属性| 属性.len() <= 结果索引字节上限)
+            && let Ok(元数据) = serde_json::from_reader::<_, Self>(索引.take(结果索引字节上限))
+            && 合法轮次(&元数据.轮次)
+            && 元数据.字节数 <= 结果存储预算
+        {
+            return Ok(元数据);
+        }
+        let (锁, 记录) = 文件
+            .加锁读取::<回执>()
+            .map_err(|_| QueryReply::RuntimeUnavailable)?;
+        let Some(回执) = 记录.into_iter().find(|项| 项.身份 == *身份 && !项.控制)
+        else {
+            return Err(QueryReply::AccessDenied);
+        };
+        let 状态::Completed(终态) = 回执.状态 else {
+            return Err(QueryReply::ResultUnavailable);
+        };
+        let (Some(轮次), Some(字节数)) = (
+            终态["turnId"].as_str().filter(|值| 合法轮次(值)),
+            终态["outputBytes"]
+                .as_u64()
+                .filter(|值| *值 <= 结果存储预算),
+        ) else {
+            return Err(QueryReply::ResultUnavailable);
+        };
+        if 终态["outputAvailable"] != true {
+            return Err(QueryReply::ResultUnavailable);
+        }
+        drop(锁);
+        let 元数据 = Self {
+            轮次: 轮次.into(),
+            字节数,
+        };
+        if let Ok(字节) = serde_json::to_vec(&元数据) {
+            let _ = 文件.原子写入(路径, &字节);
+        }
+        Ok(元数据)
+    }
 }
 
 enum 控制动作 {
@@ -178,7 +234,12 @@ impl 运行宿主 {
         let 本次 = 身份.clone();
         let 停止 = self.停止.subscribe();
         tokio::spawn(async move {
-            let 结果 = 宿主.执行(项目, 信任, &本次, 文本, 接收, 停止).await;
+            let mut 接收 = 接收;
+            let mut 控制终态 = Vec::new();
+            let 结果 = 宿主
+                .执行(项目, 信任, &本次, 文本, &mut 接收, &mut 控制终态, 停止)
+                .await;
+            宿主.结算控制终态(&mut 接收, 控制终态).await;
             let _ = 宿主.更新(&本次, 结果).await;
             *宿主.活动.lock().await = None;
             完成.send_replace(true);
@@ -250,27 +311,15 @@ impl 运行宿主 {
     pub(crate) async fn 结果(&self, 身份: 操作身份, 偏移: u64) -> QueryReply {
         let 文件 = self.文件.clone();
         let 结果 = tokio::task::spawn_blocking(move || -> Result<_, QueryReply> {
-            let (锁, 记录) = 文件
-                .加锁读取::<回执>()
-                .map_err(|_| QueryReply::RuntimeUnavailable)?;
-            let Some(回执) = 记录.into_iter().find(|项| 项.身份 == 身份 && !项.控制)
-            else {
-                return Err(QueryReply::AccessDenied);
-            };
-            let 状态::Completed(终态) = 回执.状态 else {
-                return Err(QueryReply::ResultUnavailable);
-            };
-            let Some(长度) = 终态["outputBytes"].as_u64() else {
-                return Err(QueryReply::ResultUnavailable);
-            };
-            if 终态["outputAvailable"] != true {
-                return Err(QueryReply::ResultUnavailable);
-            }
             let 文件名 = serde_json::to_vec(&身份).map_err(|_| QueryReply::RuntimeUnavailable)?;
-            let 文件 =
-                File::open(文件.关联文件(&文件名)).map_err(|_| QueryReply::ResultUnavailable)?;
-            drop(锁);
-            let 分页 = 读取结果页(文件, 长度, 偏移).map_err(|错误| {
+            let 正文路径 = 文件.关联文件(&文件名);
+            let 索引 = 结果索引::读取或生成(
+                &文件,
+                &身份,
+                &正文路径.with_extension("output.json"),
+            )?;
+            let 正文 = File::open(正文路径).map_err(|_| QueryReply::ResultUnavailable)?;
+            let 分页 = 读取结果页(正文, 索引.字节数, 偏移).map_err(|错误| {
                 if 错误.kind() == io::ErrorKind::InvalidInput {
                     QueryReply::InvalidResultOffset
                 } else {
@@ -278,7 +327,7 @@ impl 运行宿主 {
                 }
             })?;
             Ok(QueryReply::Completed(json!({
-                "requestId":身份.请求, "sessionId":身份.会话, "turnId":终态["turnId"],
+                "requestId":身份.请求, "sessionId":身份.会话, "turnId":索引.轮次,
                 "output":分页
             })))
         })
@@ -413,19 +462,54 @@ impl 运行宿主 {
         .map_err(io::Error::other)?
     }
 
-    async fn 拒绝未派发控制(&self, 控制: &mut mpsc::Receiver<控制请求>) {
+    async fn 结算控制终态(
+        &self,
+        控制: &mut mpsc::Receiver<控制请求>,
+        mut 结算: Vec<(操作身份, 状态)>,
+    ) {
+        控制.close();
         while let Some(项) = 控制.recv().await {
-            let _ = self.更新(&项.身份, 状态::Rejected).await;
+            结算.push((项.身份, 状态::Rejected));
+        }
+        if 结算.is_empty() {
+            return;
+        }
+        let 文件 = self.文件.clone();
+        let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
+            let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
+            for (身份, 终态) in 结算 {
+                if let Some(项) = 记录.iter_mut().find(|项| 项.控制 && 项.身份 == 身份)
+                {
+                    项.状态 = 终态;
+                }
+            }
+            文件.保存(&记录)
+        })
+        .await;
+    }
+
+    async fn 记录控制结果(
+        &self,
+        身份: 操作身份,
+        结果: 状态,
+        待结算: Option<&mut Vec<(操作身份, 状态)>>,
+    ) {
+        if let Some(队列) = 待结算 {
+            队列.push((身份, 结果));
+        } else {
+            let _ = self.更新(&身份, 结果).await;
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn 执行(
         &self,
         项目: Arc<RemoteProject>,
         信任: Arc<DeviceTrustStore>,
         身份: &操作身份,
         文本: String,
-        控制: mpsc::Receiver<控制请求>,
+        控制: &mut mpsc::Receiver<控制请求>,
+        控制终态: &mut Vec<(操作身份, 状态)>,
         停止: watch::Receiver<bool>,
     ) -> 状态 {
         let Ok(守卫) = acquire_bounded(
@@ -454,10 +538,11 @@ impl 运行宿主 {
         let mut 失权 = 守卫.subscribe_loss();
         let 状态 = tokio::select! {
             结果 = self.运行轮次(
-                &项目, &信任, 身份, 文本, &mut 引擎, 控制, 停止,
+                &项目, &信任, 身份, 文本, &mut 引擎, 控制, 控制终态, 停止,
             ) => 结果,
             _ = 失权.wait_for(|已失权| *已失权) => 状态::OutcomeUnknown,
         };
+        控制.close();
         let 收尾 = 引擎.terminate_and_wait().await;
         if 收尾.is_err() || matches!(状态, 状态::OutcomeUnknown) {
             return 状态::OutcomeUnknown;
@@ -479,7 +564,8 @@ impl 运行宿主 {
         身份: &操作身份,
         文本: String,
         引擎: &mut AppServerProcess,
-        mut 控制: mpsc::Receiver<控制请求>,
+        控制: &mut mpsc::Receiver<控制请求>,
+        控制终态: &mut Vec<(操作身份, 状态)>,
         mut 停止: watch::Receiver<bool>,
     ) -> 状态 {
         if *停止.borrow() || !项目.任务仍获准(信任, 身份.对端).await {
@@ -540,10 +626,8 @@ impl 运行宿主 {
                     } else {
                         状态::Rejected
                     };
-                    let _ = self.更新(&项.身份, 状态).await;
+                    控制终态.push((项.身份, 状态));
                 }
-                控制.close();
-                self.拒绝未派发控制(&mut 控制).await;
                 return 状态::Completed(结果);
             }
             if 聚合.错误().is_some() || 聚合.工具配对已隔离() {
@@ -557,6 +641,8 @@ impl 运行宿主 {
                 _ = 等待截止(撤权截止) => return 状态::OutcomeUnknown,
                 _ = &mut 等待撤权, if 撤权截止.is_none() => {
                     控制.close();
+                    let 截止 = Instant::now() + 操作时限;
+                    撤权截止 = Some(截止);
                     let 已提交 = if 待中断.is_none() && !待确认.as_ref().is_some_and(|项| 项.中断) {
                         if let Ok(请求) = 构造轮次请求(
                             &身份.会话,
@@ -564,28 +650,28 @@ impl 运行宿主 {
                             serde_json::Map::new(),
                         ) {
                             let 帧 = json!({"id":编号, "method":请求.方法, "params":请求.参数});
-                            matches!(timeout(操作时限, 引擎.send(&帧)).await, Ok(Ok(())))
+                            matches!(tokio::time::timeout_at(截止, 引擎.send(&帧)).await, Ok(Ok(())))
                         } else {
                             false
                         }
                     } else {
                         true
                     };
-                    self.拒绝未派发控制(&mut 控制).await;
                     if !已提交 {
                         return 状态::OutcomeUnknown;
                     }
-                    撤权截止 = Some(Instant::now() + 操作时限);
                 }
                 _ = 等待截止(截止) => {
                     if let Some(项) = 待确认.take() {
-                        let _ = self.更新(&项.身份, 状态::OutcomeUnknown).await;
+                        self.记录控制结果(项.身份, 状态::OutcomeUnknown,
+                            撤权截止.is_some().then_some(&mut *控制终态)).await;
                     }
                 }
                 _ = 等待截止(中断截止) => {
                     if let Some(项) = &mut 待中断 {
                         项.截止 = None;
-                        let _ = self.更新(&项.身份, 状态::OutcomeUnknown).await;
+                        self.记录控制结果(项.身份.clone(), 状态::OutcomeUnknown,
+                            撤权截止.is_some().then_some(&mut *控制终态)).await;
                     }
                 }
                 请求项 = 控制.recv(), if 待确认.is_none() && 撤权截止.is_none() => {
@@ -634,7 +720,8 @@ impl 运行宿主 {
                                     截止: Some(Instant::now() + 操作时限),
                                 });
                             }
-                            let _ = self.更新(&项.身份, 状态).await;
+                            self.记录控制结果(项.身份, 状态,
+                                撤权截止.is_some().then_some(&mut *控制终态)).await;
                         }
                     }
                     Ok(AppServerEvent::ServerRequest(_) | AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) | Err(_) => {
@@ -659,18 +746,19 @@ impl RemoteProject {
         )
         .await
         .map_err(|_| 状态::Rejected)?;
-        let 初始化 = timeout(操作时限, async {
-            self.scope
-                .初始化并核对域(&mut 引擎)
+        let 启动 = async {
+            timeout(操作时限, self.scope.初始化并核对域(&mut 引擎))
                 .await
+                .map_err(|_| 状态::Rejected)?
                 .map_err(|_| 状态::Rejected)?;
             #[cfg(windows)]
             if !matches!(
-                请求(&mut 引擎, 2, "windowsSandbox/readiness", Value::Null).await,
-                Ok(结果) if 结果["status"] == "ready"
+                timeout(操作时限, 请求(&mut 引擎, 2, "windowsSandbox/readiness", Value::Null)).await,
+                Ok(Ok(结果)) if 结果["status"] == "ready"
             ) {
                 return Err(状态::CommandSandboxUnavailable);
             }
+            timeout(操作时限, async {
             let 元数据 = 请求(
                 &mut 引擎,
                 3,
@@ -699,19 +787,16 @@ impl RemoteProject {
             }
             核对新会话模型设置(参数.as_object().ok_or(状态::Rejected)?, &身份.会话, &响应)
                 .map_err(|_| 状态::Rejected)
-        })
-        .await;
-        if let Err(失败) = 初始化.unwrap_or(Err(状态::Rejected)) {
+            }).await.unwrap_or(Err(状态::Rejected))?;
+            #[cfg(windows)]
+            if !验证命令沙箱(&mut 引擎, &self.scope.工作目录).await {
+                return Err(状态::CommandSandboxUnavailable);
+            }
+            Ok(())
+        }.await;
+        if let Err(失败) = 启动 {
             return Err(if 引擎.terminate_and_wait().await.is_ok() {
                 失败
-            } else {
-                状态::OutcomeUnknown
-            });
-        }
-        #[cfg(windows)]
-        if !验证命令沙箱(&mut 引擎, &self.scope.工作目录).await {
-            return Err(if 引擎.terminate_and_wait().await.is_ok() {
-                状态::CommandSandboxUnavailable
             } else {
                 状态::OutcomeUnknown
             });
@@ -924,7 +1009,7 @@ mod tests {
                 .is_ok()
         );
         接收.close();
-        宿主.拒绝未派发控制(&mut 接收).await;
+        宿主.结算控制终态(&mut 接收, Vec::new()).await;
         assert_eq!(
             宿主.查询(控制.clone()).await,
             状态回执(&控制, 状态::Rejected)
@@ -1006,6 +1091,72 @@ mod tests {
         );
         assert_eq!(结果["truncated"], true);
         assert!(serde_json::to_vec(&结果).unwrap().len() < 4096);
+    }
+
+    #[tokio::test]
+    async fn 分页索引仅发布持久终态且重启后无需锁定回执库() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-lan-result-index-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 宿主 = 运行宿主::打开(&目录, b"result-index").unwrap();
+        let 任务 = 操作身份 {
+            对端: [1; 32],
+            会话: "session".into(),
+            请求: "task".into(),
+        };
+        let 正文路径 = 宿主.文件.关联文件(&serde_json::to_vec(&任务).unwrap());
+        let 索引路径 = 正文路径.with_extension("output.json");
+        let 正文 = format!("{}界", "a".repeat(分页字节));
+        std::fs::write(正文路径, &正文).unwrap();
+        assert!(matches!(
+            宿主.预留(&任务, [1; 32], 请求类别::运行, true, None).await,
+            Ok(None)
+        ));
+        assert_eq!(
+            宿主.结果(任务.clone(), 0).await,
+            QueryReply::ResultUnavailable
+        );
+        assert!(!索引路径.exists());
+        宿主
+            .更新(
+                &任务,
+                状态::Completed(json!({
+                    "turnId": "turn", "status": "completed", "text": 正文,
+                })),
+            )
+            .await
+            .unwrap();
+        let QueryReply::Completed(首页) = 宿主.结果(任务.clone(), 0).await else {
+            panic!("完成结果需要返回首页");
+        };
+        assert_eq!(首页["output"]["nextOffset"], 分页字节);
+        assert!(索引路径.is_file());
+        drop(宿主);
+
+        let 重启后 = 运行宿主::打开(&目录, b"result-index").unwrap();
+        let (锁, _) = 重启后.文件.加锁读取::<回执>().unwrap();
+        let 下一页 = timeout(
+            Duration::from_secs(2),
+            重启后.结果(任务.clone(), 分页字节 as u64),
+        )
+        .await;
+        drop(锁);
+        let Ok(QueryReply::Completed(下一页)) = 下一页 else {
+            panic!("有持久索引的分页不应等待回执锁");
+        };
+        assert_eq!(下一页["output"]["text"], "界");
+        assert!(下一页["output"]["nextOffset"].is_null());
+        let 其他设备 = 操作身份 {
+            对端: [2; 32],
+            ..任务
+        };
+        assert_eq!(重启后.结果(其他设备, 0).await, QueryReply::AccessDenied);
+        drop(重启后);
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[test]
