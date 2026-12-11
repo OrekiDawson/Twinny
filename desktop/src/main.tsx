@@ -68,13 +68,13 @@ function readSettingsRoute(): SettingsCategory | null {
   return path.startsWith("#/settings/") ? settingsPages.find(item => item === page) ?? null : null;
 }
 
-function projectStorageKey(配置域: string): string {
+function 项目存储键(配置域: string): string {
   return 配置域 === "default" ? "twinny.projects" : "twinny.projects." + 配置域;
 }
 
-function recentProjects(配置域: string): string[] {
+function 读取项目列表(配置域: string): string[] {
   try {
-    const value: unknown = JSON.parse(localStorage.getItem(projectStorageKey(配置域)) ?? "[]");
+    const value: unknown = JSON.parse(localStorage.getItem(项目存储键(配置域)) ?? "[]");
     return Array.isArray(value) ? value.filter(path => typeof path === "string" && path.length > 0) : [];
   } catch { return []; }
 }
@@ -249,7 +249,8 @@ function App() {
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "projectSandboxNotReady" | "projectPermissionUnavailable" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
-  const 当前配置域 = useRef("default");
+  const 当前配置域 = useRef<string | null>(null);
+  const 当前项目列表 = useRef<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
   const [picking, setPicking] = useState(false);
   const [等待打开启动目标, 设置等待打开启动目标] = useState(false);
@@ -788,9 +789,12 @@ function App() {
   }
 
   function rememberProject(directory: string) {
-    const next = [directory, ...projects.filter(path => path !== directory)];
-    setProjects(next);
-    try { localStorage.setItem(projectStorageKey(当前配置域.current), JSON.stringify(next)); } catch { /* 当前窗口仍保留项目。 */ }
+    const 配置域 = 当前配置域.current;
+    if (!配置域) return;
+    const 新项目列表 = [directory, ...当前项目列表.current.filter(path => path !== directory)];
+    当前项目列表.current = 新项目列表;
+    setProjects(新项目列表);
+    try { localStorage.setItem(项目存储键(配置域), JSON.stringify(新项目列表)); } catch { /* 当前窗口仍保留项目。 */ }
   }
 
   function showNewChat() {
@@ -892,7 +896,7 @@ function App() {
   }
 
   async function openLaunchTarget() {
-    if (busy || 活动轮次 || 启动目标正在打开.current) return;
+    if (!当前配置域.current || busy || 活动轮次 || 启动目标正在打开.current) return;
     启动目标正在打开.current = true;
     setPicking(true);
     try {
@@ -927,8 +931,8 @@ function App() {
   }, []);
 
   useEffect(() => {
-    if (等待打开启动目标 && !busy && !活动轮次 && !prompt && !draftAttachments.length) void openLaunchTarget();
-  }, [等待打开启动目标, busy, 活动轮次, prompt, draftAttachments.length]);
+    if (hostReady && 等待打开启动目标 && !busy && !活动轮次 && !prompt && !draftAttachments.length) void openLaunchTarget();
+  }, [hostReady, 等待打开启动目标, busy, 活动轮次, prompt, draftAttachments.length]);
 
   useEffect(() => {
     setReviewLookupFailed(null);
@@ -955,7 +959,8 @@ function App() {
         setWorkbenchMenu(value.workbench_menu);
         setPlatform(desktopPlatform(value.platform));
         当前配置域.current = value.profile;
-        setProjects([...new Set([...recentProjects(value.profile), ...value.imported_projects])]);
+        当前项目列表.current = [...new Set([...读取项目列表(value.profile), ...value.imported_projects])];
+        setProjects(当前项目列表.current);
       },
       () => { if (active) setMenuError("hostUnavailable"); },
     ).finally(() => { if (active) setHostReady(true); });

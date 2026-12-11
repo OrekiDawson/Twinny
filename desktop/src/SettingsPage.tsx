@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, type SymbolName } from "./Icon";
 import { ProviderPresets } from "./ProviderPresets";
@@ -29,12 +30,21 @@ function 会话导入设置({ labels }: { labels: Labels["sessionImport"] }) {
   const [错误, 设置错误] = useState<string | null>(null);
   useEffect(() => {
     let 当前 = true;
-    invoke<配置域列表>("native_profiles").then(
-      值 => { if (当前) 设置列表(值); },
-      () => { if (当前) 设置错误(labels.failed); },
-    );
-    return () => { 当前 = false; };
-  }, [labels.failed]);
+    let 序号 = 0;
+    function 更新列表(首次: boolean) {
+      const 查询 = ++序号;
+      void invoke<配置域列表>("native_profiles").then(
+        值 => { if (当前 && 查询 === 序号) 设置列表(值); },
+        () => { if (首次 && 当前 && 查询 === 序号) 设置错误(labels.profileLoadFailed); },
+      );
+    }
+    const 监听 = listen("twinny:profiles-changed", () => { if (当前) 更新列表(false); });
+    void 监听.then(() => { if (当前) 更新列表(true); }, () => { if (当前) 更新列表(true); });
+    return () => {
+      当前 = false;
+      void 监听.then(取消 => 取消(), () => undefined);
+    };
+  }, [labels.profileLoadFailed]);
 
   async function 导入() {
     设置操作("import");
@@ -291,7 +301,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
           </div>
         </div>
         {failed && <p role="alert">{labels.projectStorage.saveFailed}</p>}
-        {page === "projects" && <会话导入设置 labels={labels.sessionImport} />}
+        {(page === "projects" || 访问过.has("projects")) && <会话导入设置 labels={labels.sessionImport} />}
       </section>
       <section id="devices" aria-label={labels.lanFirewall.title} hidden={page !== "devices"}>
         {page === "devices" && <NetworkSettings labels={labels.lanFirewall} />}

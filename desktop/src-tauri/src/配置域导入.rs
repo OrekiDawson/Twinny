@@ -7,6 +7,7 @@ use std::{
 
 use serde::Serialize;
 use serde_json::json;
+use tauri::Emitter;
 use twinny_core::codex::{
     app_server::AppServerProcess,
     goal_management,
@@ -156,7 +157,7 @@ pub(crate) async fn import_native_sessions(
     crate::attachments::check_window(&window)?;
     let _占用 = gate.0.try_lock().map_err(|_| "profile_busy")?;
     let 引擎 = domain.引擎程序()?;
-    let Some(来源) = crate::select_directory(window, title).await? else {
+    let Some(来源) = crate::select_directory(window.clone(), title).await? else {
         return Ok(None);
     };
     let 根 = domain.配置域根.clone();
@@ -169,6 +170,7 @@ pub(crate) async fn import_native_sessions(
         .await
         .map_err(|_| "session_import_unavailable")?
         .map_err(导入错误)?;
+    let _ = window.emit("twinny:profiles-changed", ());
     Ok(Some(配置域条目 {
         id,
         created_at: Some(记录.created_at),
@@ -271,6 +273,10 @@ mod tests {
         assert!(记录.sessions > 0);
         let 配置域 = 目标.join(配置域).join("codex");
         assert!(!配置域.join("auth.json").exists());
+        let 历史 = crate::resume_session_inner(编号.clone(), Some((&引擎, &配置域)))
+            .await
+            .unwrap();
+        assert_eq!(历史.id, 编号);
         let 目标 = crate::read_goal_in(&编号, &引擎, &配置域)
             .await
             .unwrap()

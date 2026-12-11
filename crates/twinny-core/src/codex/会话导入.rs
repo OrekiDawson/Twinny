@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 const 导入概要文件: &str = "导入会话.json";
+const 暂存概要文件: &str = ".导入会话.json.tmp";
 const 导入项目文件: &str = "导入项目.json";
 const 目标数据库: &str = "goals_1.sqlite";
 const 目标日志: &str = "goals_1.sqlite-wal";
@@ -52,7 +53,7 @@ fn 读取导入文件<T: serde::de::DeserializeOwned>(
 
 pub struct 会话导入暂存 {
     配置域根: PathBuf,
-    暂存: PathBuf,
+    配置域: PathBuf,
     名称: String,
     编号: Vec<Uuid>,
     已发布: bool,
@@ -61,7 +62,7 @@ pub struct 会话导入暂存 {
 
 impl 会话导入暂存 {
     pub fn 引擎目录(&self) -> PathBuf {
-        self.暂存.join("codex")
+        self.配置域.join("codex")
     }
 
     pub fn 会话编号(&self) -> &[Uuid] {
@@ -69,7 +70,11 @@ impl 会话导入暂存 {
     }
 
     pub fn 发布(mut self) -> io::Result<(String, 导入记录)> {
-        renamest::rename_exclusive(&self.暂存, self.配置域根.join(&self.名称))?;
+        // 引擎索引使用绝对路径。从一开始就在最终目录核验，仅发布可见性标记。
+        renamest::rename_exclusive(
+            self.配置域.join(暂存概要文件),
+            self.配置域.join(导入概要文件),
+        )?;
         self.已发布 = true;
         Ok((self.名称.clone(), self.记录.clone()))
     }
@@ -77,10 +82,10 @@ impl 会话导入暂存 {
 
 impl Drop for 会话导入暂存 {
     fn drop(&mut self) {
-        // 只回收本次创建且仍在原暂存位置的目录。发布后的目标不属于此路径。
+        // 发布前失败时，只回收本次创建的配置域。
         if !self.已发布
             && let Ok(根) = Dir::open_ambient_dir(&self.配置域根, ambient_authority())
-            && let Some(名称) = self.暂存.file_name()
+            && let Some(名称) = self.配置域.file_name()
         {
             let _ = 根.remove_dir_all(名称);
         }
@@ -105,17 +110,17 @@ pub fn 暂存会话导入(来源: &Path, 配置域根: &Path) -> io::Result<会�
     getrandom::fill(&mut 随机).map_err(|错误| io::Error::other(错误.to_string()))?;
     let 随机 = Uuid::from_bytes(随机).simple().to_string();
     let 名称 = format!("import-{}", &随机[..20]);
-    let 暂存 = 配置域根.join(format!(".{名称}.tmp"));
+    let 配置域 = 配置域根.join(&名称);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
-        fs::DirBuilder::new().mode(0o700).create(&暂存)?;
+        fs::DirBuilder::new().mode(0o700).create(&配置域)?;
     }
     #[cfg(not(unix))]
-    fs::create_dir(&暂存)?;
+    fs::create_dir(&配置域)?;
     let mut 导入 = 会话导入暂存 {
         配置域根,
-        暂存,
+        配置域,
         名称,
         编号,
         已发布: false,
@@ -166,13 +171,13 @@ pub fn 暂存会话导入(来源: &Path, 配置域根: &Path) -> io::Result<会�
     }
     导入.记录.projects = 项目.into_iter().collect();
     写入导入文件(
-        &导入.暂存.join(导入概要文件),
+        &导入.配置域.join(暂存概要文件),
         &导入概要 {
             created_at: 导入.记录.created_at,
             sessions: 导入.记录.sessions,
         },
     )?;
-    写入导入文件(&导入.暂存.join(导入项目文件), &导入.记录.projects)?;
+    写入导入文件(&导入.配置域.join(导入项目文件), &导入.记录.projects)?;
     Ok(导入)
 }
 
@@ -387,6 +392,11 @@ mod tests {
         fs::write(来源.join("config.toml"), b"still here").unwrap();
         let 暂存 = 暂存会话导入(&来源, &目标).unwrap();
         assert_eq!(暂存.会话编号(), [编号]);
+        assert!(
+            读取导入概要(暂存.引擎目录().parent().unwrap())
+                .unwrap()
+                .is_none()
+        );
         let (配置域, 记录) = 暂存.发布().unwrap();
         let 配置域 = 目标.join(配置域);
         let 引擎目录 = 配置域.join("codex");
