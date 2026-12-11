@@ -284,6 +284,7 @@ function App() {
   const project = scope?.mode === "project" ? scope.directory : null;
   const [reviewTarget, setReviewTarget] = useState<{ project: string; repositories: ProjectRepositories } | null>(null);
   const repositories = reviewTarget && reviewTarget.project === project ? reviewTarget.repositories : null;
+  const [仓库刷新, 刷新仓库] = useState(0);
   const [reviewLookupFailed, setReviewLookupFailed] = useState<string | null>(null);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
   const [history, setHistory] = useState<History | null>(null);
@@ -631,7 +632,7 @@ function App() {
         void refreshSessions(当前.scope, null, 当前.query, 当前.archived);
       }
     } catch (error) {
-      const 状态 = error === "resume_guard_unavailable" ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
+      const 状态 = (error === "resume_guard_unavailable" || error === "project_in_use") ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
       if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current.set(chat.id, draft);
       if (selectedChat.current !== chat.id) return;
       if (error === "plan_unavailable" || error === "plan_changed") {
@@ -993,7 +994,7 @@ function App() {
       setReviewLookupFailed(project);
     });
     return () => { active = false; };
-  }, [project, reviewVisible, networkOpen]);
+  }, [project, reviewVisible, networkOpen, 仓库刷新]);
 
   useEffect(() => {
     let active = true;
@@ -1237,7 +1238,13 @@ function App() {
       </aside>
       <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
         visible={networkOpen} sidebar={networkSidebar} />
-      {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl} />}
+      {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl}
+        项目执行中={[...runningTurns.current.values()].some(turn => turn.scope?.mode === "project" && turn.scope.directory === project)}
+        分支变更回调={() => 刷新仓库(版本 => 版本 + 1)}
+        打开工作树={工作树目录 => {
+          rememberProject(工作树目录);
+          openScope({ mode: "project", directory: 工作树目录 });
+        }} />}
       <section className="conversation" hidden={networkOpen || sourceOpen} aria-label={t.sessions} inert={networkOpen || sourceOpen || 窄窗口 && navigationVisible}>
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
         {assistantHome ? <AssistantWorkspace labels={t} composer={firstComposer}
@@ -1354,7 +1361,7 @@ function App() {
           {history && <SubagentPanel key={history.id} labels={t.subagentPanel}
             history={history.subagent_events ?? []} live={visibleTurn?.subagents ?? []} />}
           {project && reviewVisible && (repositories?.length ? <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
-            <ReviewPanel key={project} workspace={project} locale={locale} repositories={repositories} visible close={() => {
+            <ReviewPanel key={project + ":" + 仓库刷新} workspace={project} locale={locale} repositories={repositories} visible close={() => {
               setReviewVisible(false);
               navigationTrigger.current?.focus();
             }} />

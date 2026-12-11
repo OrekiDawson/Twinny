@@ -88,6 +88,134 @@ pub enum ChangeAction {
     Stage { path: String },
     Unstage { path: String },
     Commit { message: String },
+    CreateBranch { name: String },
+    SwitchBranch { name: String },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct 本地仓库导航 {
+    branches: Vec<本地分支>,
+    worktrees: Vec<工作树>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct 本地分支 {
+    name: String,
+    current: bool,
+    worktree: Option<PathBuf>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct 工作树 {
+    directory: PathBuf,
+    branch: Option<String>,
+    current: bool,
+    unavailable: bool,
+}
+
+pub async fn 查询工作树根(目录: &Path) -> Result<PathBuf, &'static str> {
+    let git = resolve("git", 目录).await.ok_or("git_missing")?;
+    let 根 = repository_root(&git, 目录)
+        .await?
+        .ok_or("not_a_repository")?;
+    tokio::task::spawn_blocking(move || 根.canonicalize())
+        .await
+        .map_err(|_| "repository_unavailable")?
+        .map_err(|_| "repository_unavailable")
+}
+
+pub async fn 查询本地仓库导航(目录: &Path) -> Result<本地仓库导航, &'static str> {
+    let git = resolve("git", 目录).await.ok_or("git_missing")?;
+    let 工作树根 = repository_root(&git, 目录)
+        .await?
+        .ok_or("not_a_repository")?;
+    let (分支, 工作树列表) = tokio::try_join!(
+        text(
+            &git,
+            &工作树根,
+            [
+                "for-each-ref",
+                "--sort=refname",
+                "--format=%(refname)%00%(HEAD)%00%(worktreepath)%00",
+                "refs/heads"
+            ],
+            2 * 1024 * 1024
+        ),
+        text(
+            &git,
+            &工作树根,
+            ["worktree", "list", "--porcelain", "-z"],
+            2 * 1024 * 1024
+        ),
+    )?;
+    let branches = 分支
+        .split_terminator("\0\n")
+        .map(|记录| {
+            let mut 字段 = 记录.split('\0');
+            let 名称 = 字段
+                .next()
+                .and_then(|名称| 名称.strip_prefix("refs/heads/"))
+                .ok_or("invalid_status")?;
+            let 当前 = 字段.next().ok_or("invalid_status")? == "*";
+            let 检出位置 = 字段
+                .next()
+                .filter(|路径| !路径.is_empty())
+                .map(PathBuf::from);
+            Ok(本地分支 {
+                name: 名称.into(),
+                current: 当前,
+                worktree: 检出位置,
+            })
+        })
+        .collect::<Result<Vec<_>, &'static str>>()?;
+    let mut worktrees = 工作树列表
+        .split_terminator("\0\0")
+        .map(|记录| {
+            let mut 字段 = 记录.split_terminator('\0');
+            let directory = 字段
+                .next()
+                .and_then(|行| 行.strip_prefix("worktree "))
+                .map(PathBuf::from)
+                .filter(|路径| 路径.is_absolute())
+                .ok_or("invalid_status")?;
+            let mut branch = None;
+            let mut unavailable = false;
+            for 行 in 字段 {
+                if let Some(名称) = 行.strip_prefix("branch refs/heads/") {
+                    branch = Some(名称.to_owned());
+                } else if 行 == "bare" || 行 == "prunable" || 行.starts_with("prunable ") {
+                    unavailable = true;
+                }
+            }
+            let current = directory == 工作树根;
+            Ok(工作树 {
+                directory,
+                branch,
+                current,
+                unavailable,
+            })
+        })
+        .collect::<Result<Vec<_>, &'static str>>()?;
+    if !worktrees.iter().any(|项目| 项目.current) {
+        worktrees = tokio::task::spawn_blocking(move || {
+            if let Some(当前) = worktrees.iter_mut().find(|项目| {
+                !项目.unavailable
+                    && same_file::is_same_file(&项目.directory, &工作树根).unwrap_or(false)
+            }) {
+                当前.current = true;
+            }
+            worktrees
+        })
+        .await
+        .map_err(|_| "repository_unavailable")?;
+    }
+    Ok(本地仓库导航 {
+        branches,
+        worktrees,
+    })
 }
 
 pub async fn diff(directory: &Path, path: &str, staged: bool) -> Result<String, &'static str> {
@@ -177,6 +305,41 @@ pub async fn change(directory: &Path, action: ChangeAction) -> Result<(), &'stat
                 return Err("invalid_message");
             }
             vec!["commit", "-m", message]
+        }
+        ChangeAction::CreateBranch { name } | ChangeAction::SwitchBranch { name } => {
+            let 引用 = format!("refs/heads/{name}");
+            if name.is_empty()
+                || name.len() > 1024
+                || name.starts_with('-')
+                || name.contains('\0')
+                || text(&git, &root, ["check-ref-format", 引用.as_str()], 4096)
+                    .await
+                    .is_err()
+            {
+                return Err("invalid_branch");
+            }
+            if matches!(action, ChangeAction::CreateBranch { .. }) {
+                text(&git, &root, ["rev-parse", "--verify", "HEAD"], 4096)
+                    .await
+                    .map_err(|_| "branch_needs_commit")?;
+                vec!["switch", "--no-recurse-submodules", "--create", name]
+            } else {
+                text(
+                    &git,
+                    &root,
+                    ["show-ref", "--verify", "--", 引用.as_str()],
+                    4096,
+                )
+                .await
+                .map_err(|_| "branch_missing")?;
+                vec![
+                    "switch",
+                    "--no-guess",
+                    "--no-recurse-submodules",
+                    "--",
+                    name,
+                ]
+            }
         }
     };
     text(&git, &root, arguments, 64 * 1024).await.map(|_| ())
@@ -463,5 +626,141 @@ mod tests {
             "测试：保存工作区内容"
         );
         std::fs::remove_dir_all(directory).unwrap();
+    }
+    #[tokio::test]
+    async fn 本地分支和工作树与真实仓库一致() {
+        let mut 随机 = [0; 8];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 =
+            std::env::temp_dir().join(format!("twinny-branches-{:016x}", u64::from_le_bytes(随机)));
+        let 主工作树 = 目录.join("main");
+        let 附加工作树 = 目录.join("linked worktree");
+        std::fs::create_dir_all(&主工作树).unwrap();
+        let git = resolve("git", &主工作树)
+            .await
+            .expect("Git available in test environment");
+        text(
+            &git,
+            &主工作树,
+            ["init", "-q", "--initial-branch=main"],
+            4096,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            change(
+                &主工作树,
+                ChangeAction::CreateBranch {
+                    name: "local".into()
+                }
+            )
+            .await,
+            Err("branch_needs_commit")
+        );
+        assert!(
+            查询本地仓库导航(&主工作树)
+                .await
+                .unwrap()
+                .branches
+                .is_empty()
+        );
+        for (键, 值) in [
+            ("user.name", "Twinny"),
+            ("user.email", "twinny@example.invalid"),
+        ] {
+            text(&git, &主工作树, ["config", "--local", 键, 值], 4096)
+                .await
+                .unwrap();
+        }
+        text(
+            &git,
+            &主工作树,
+            ["commit", "--allow-empty", "-m", "验收基线"],
+            4096,
+        )
+        .await
+        .unwrap();
+        change(
+            &主工作树,
+            ChangeAction::CreateBranch {
+                name: "local".into(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(
+            查询本地仓库导航(&主工作树)
+                .await
+                .unwrap()
+                .branches
+                .iter()
+                .any(|分支| 分支.name == "local" && 分支.current)
+        );
+        change(
+            &主工作树,
+            ChangeAction::SwitchBranch {
+                name: "main".into(),
+            },
+        )
+        .await
+        .unwrap();
+        text(
+            &git,
+            &主工作树,
+            [
+                OsString::from("worktree"),
+                OsString::from("add"),
+                附加工作树.as_os_str().into(),
+                OsString::from("local"),
+            ],
+            4096,
+        )
+        .await
+        .unwrap();
+        let 导航 = 查询本地仓库导航(&主工作树).await.unwrap();
+        assert_eq!(导航.worktrees.len(), 2);
+        assert!(
+            导航
+                .worktrees
+                .iter()
+                .any(|项| 项.current && 项.branch.as_deref() == Some("main"))
+        );
+        assert!(
+            导航
+                .worktrees
+                .iter()
+                .any(|项| !项.current && 项.branch.as_deref() == Some("local"))
+        );
+        assert!(
+            导航
+                .branches
+                .iter()
+                .any(|项| 项.name == "local" && 项.worktree.is_some())
+        );
+        assert!(
+            change(
+                &主工作树,
+                ChangeAction::SwitchBranch {
+                    name: "local".into()
+                }
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            change(
+                &主工作树,
+                ChangeAction::SwitchBranch {
+                    name: "@{-1}".into()
+                }
+            )
+            .await,
+            Err("invalid_branch")
+        );
+        assert_eq!(
+            changes(&git, &主工作树).await.unwrap().branch.as_deref(),
+            Some("main")
+        );
+        std::fs::remove_dir_all(目录).unwrap();
     }
 }

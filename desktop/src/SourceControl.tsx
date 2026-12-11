@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
+import { SettingsSelect } from "./SettingsSelect";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 
@@ -13,13 +14,24 @@ type Snapshot = {
   repositoryError: string | null;
 };
 type GitHubState = { gh: Tool | null; authenticated: boolean | null };
-type Action = { kind: "stage" | "unstage"; path: string } | { kind: "commit"; message: string };
+type Action = { kind: "stage" | "unstage"; path: string } | { kind: "commit"; message: string }
+  | { kind: "createBranch" | "switchBranch"; name: string };
+type 本地导航 = {
+  branches: { name: string; current: boolean; worktree: string | null }[];
+  worktrees: { directory: string; branch: string | null; current: boolean; unavailable: boolean }[];
+};
 
-export function SourceControl({ directory, labels }: { directory: string | null; labels: Labels }) {
+export function SourceControl({ directory, labels, 项目执行中, 打开工作树, 分支变更回调 }: {
+  directory: string | null; labels: Labels; 项目执行中: boolean;
+  打开工作树: (工作树目录: string) => void; 分支变更回调: () => void;
+}) {
   const [data, setData] = useState<Snapshot | null>(null);
   const [github, setGitHub] = useState<GitHubState | "unknown" | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
-  const [failure, setFailure] = useState<"unavailable" | "actionFailed" | "diffFailed" | null>(null);
+  const [显示本地导航, 切换本地导航] = useState(false);
+  const [仓库导航, 设置仓库导航] = useState<本地导航 | "loading" | "failed">("loading");
+  const [新分支名称, 设置新分支名称] = useState("");
+  const [failure, setFailure] = useState<"unavailable" | "actionFailed" | "diffFailed" | "branchInvalid" | "branchNeedsCommit" | "branchMissing" | "branchRunning" | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [message, setMessage] = useState("");
@@ -50,6 +62,17 @@ export function SourceControl({ directory, labels }: { directory: string | null;
     return () => { active = false; };
   }, [directory, refresh, toolsOpen]);
 
+  useEffect(() => {
+    if (!directory || !显示本地导航) return;
+    let 活动 = true;
+    设置仓库导航("loading");
+    void invoke<本地导航>("source_local_navigation", { directory }).then(
+      结果 => { if (活动) 设置仓库导航(结果); },
+      () => { if (活动) 设置仓库导航("failed"); },
+    );
+    return () => { 活动 = false; };
+  }, [directory, refresh, 显示本地导航]);
+
   async function showDiff(path: string, staged: boolean) {
     if (!directory || pending.current) return;
     pending.current = true;
@@ -67,16 +90,20 @@ export function SourceControl({ directory, labels }: { directory: string | null;
   }
 
   async function change(action: Action) {
-    if (!directory || pending.current) return;
+    const 切换分支 = action.kind === "switchBranch" || action.kind === "createBranch";
+    if (!directory || pending.current || (切换分支 && 项目执行中)) return;
     pending.current = true;
     setBusy(true);
     setFailure(null);
     try {
       await invoke("source_change", { directory, action });
       if (action.kind === "commit") setMessage("");
+      if (action.kind === "createBranch") 设置新分支名称("");
+      if (切换分支 || action.kind === "commit") 分支变更回调();
       setDiff(null);
-    } catch {
-      setFailure("actionFailed");
+    } catch (故障) {
+      setFailure(故障 === "invalid_branch" ? "branchInvalid" : 故障 === "branch_needs_commit" ? "branchNeedsCommit"
+        : 故障 === "branch_missing" ? "branchMissing" : 故障 === "project_in_use" ? "branchRunning" : "actionFailed");
     } finally {
       pending.current = false;
       setRefresh(value => value + 1);
@@ -105,6 +132,45 @@ export function SourceControl({ directory, labels }: { directory: string | null;
           {data.git && !data.repository && !data.repositoryError && <p>{labels.noRepository}</p>}
           {data.repository && <>
             <p className="settings-path" dir="auto">{data.repository.branch ?? labels.detachedHead}</p>
+            <details onToggle={event => 切换本地导航(event.currentTarget.open)}>
+              <summary>{labels.localBranchesAndWorktrees}</summary>
+              {仓库导航 === "loading" ? <p role="status">{labels.branchLoading}</p>
+                : 仓库导航 === "failed" ? <p role="alert">{labels.branchAndWorktreeFailed}</p> : <>
+                  <div className="setting-row">
+                    <label htmlFor="local-git-branch">{labels.branch}</label>
+                    <SettingsSelect id="local-git-branch" label={labels.branch}
+                      value={data.repository.branch ?? ""} disabled={busy || 项目执行中 || !仓库导航.branches.length}
+                      options={[
+                        ...(!仓库导航.branches.some(item => item.current)
+                          ? [{ value: data.repository.branch ?? "", label: data.repository.branch ?? labels.detachedHead }]
+                          : []),
+                        ...仓库导航.branches.map(item => ({ value: item.name, label: item.worktree && !item.current
+                          ? labels.branchInOtherWorktree.replace("{branch}", item.name) : item.name,
+                          disabled: !!item.worktree && !item.current })),
+                      ]}
+                      onChange={name => void change({ kind: "switchBranch", name })} />
+                  </div>
+                  <form className="network-actions" onSubmit={event => {
+                    event.preventDefault();
+                    if (!busy && !项目执行中 && 新分支名称.trim() && !containsComposingInput(event.currentTarget)) {
+                      void change({ kind: "createBranch", name: 新分支名称.trim() });
+                    }
+                  }}>
+                    <label>{labels.branchName} <input value={新分支名称} maxLength={240}
+                      onChange={event => 设置新分支名称(event.target.value)} disabled={busy || 项目执行中} /></label>
+                    <button className="primary-button" disabled={busy || 项目执行中 || !新分支名称.trim()}>{labels.createBranch}</button>
+                  </form>
+                  {项目执行中 && <p role="status">{labels.branchRunning}</p>}
+                  <h2>{labels.worktrees}</h2>
+                  <ul className="source-file-list" aria-label={labels.worktrees}>{仓库导航.worktrees.map(工作树 => <li key={工作树.directory}>
+                    <span dir="auto">{工作树.directory}{工作树.branch && <> · {工作树.branch}</>}</span>
+                    {工作树.current ? <span>{labels.currentWorktree}</span>
+                      : 工作树.unavailable ? <span>{labels.worktreeUnavailable}</span>
+                      : <button type="button" className="quiet-button" disabled={busy}
+                        onClick={() => 打开工作树(工作树.directory)}>{labels.openWorktree}</button>}
+                  </li>)}</ul>
+                </>}
+            </details>
             {!files.length && <p>{labels.clean}</p>}
             {groups.filter(group => group.files.length > 0).map(group => <section key={group.title}>
               <h2>{group.title}</h2>
