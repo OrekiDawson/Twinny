@@ -53,7 +53,7 @@ Queue 接收并持久化待发消息，后续在合法边界派发。Steer 仅�
 
 发行页若提供对应版本的 `twinny-agent-link-<版本>-windows-amd64.zip` 或 `twinny-agent-link-<版本>-linux-amd64.zip`，使用同一发行的 `SHA256SUMS-agent-link` 核对下载，再解压到用户可写目录。两个程序可直接运行 `--help`，执行开发任务仍需要宿主本地的官方 Codex、项目工作树和已授权配置。便携包内含版本、项目许可和按 Cargo 锁文件生成的第三方声明。
 
-**Windows 接收端。** 设备配对授权与 Windows 的入站应用权限独立。首次运行或换到新的解压目录后，若对端连不上，在 Windows 安全中心的「防火墙和网络保护」核对当前网络与接收程序的实际路径。仅在受信任的专用网络按系统提示批准相应应用，接收任务使用 `twinny-agent-link.exe`，接收首次配对使用 `twinny-agent-pair.exe`。公共网络与组织管理的设备按现有系统策略处理。排查时可先用配对设备和显式地址核验直连，再验证 mDNS 发现。见 [Microsoft 的应用防火墙指南](https://support.microsoft.com/en-us/windows/security/firewall/risks-of-allowing-apps-through-windows-firewall)。
+**Windows 接收端。** 设备配对授权与 Windows 的入站应用权限独立。首次运行或换到新的解压目录后，若对端连不上，在 Windows 安全中心的「防火墙和网络保护」核对当前网络与接收程序的实际路径。仅在受信任的专用网络按系统提示批准相应应用，接收任务使用 `twinny-agent-link.exe`，接收首次配对使用 `twinny-agent-pair.exe`。公共网络与组织管理的设备按现有系统策略处理。排查任务接收时，先用配对设备和显式地址核验直连。在已授权发现的网络上，为原有 `lan serve` 启动命令增加 `--advertise <名称>`，再从对端验证 mDNS。见 [Microsoft 的应用防火墙指南](https://support.microsoft.com/en-us/windows/security/firewall/risks-of-allowing-apps-through-windows-firewall)。
 
 `lan nodes <device-dir> [--bind <本机私有地址:端口>]` 读取已配对设备、本机保存的名称和设备标识。指定 `--bind` 时，在该接口尝试发现并认证已配对设备。仅双向认证成功的设备标为 `online`，其他条目标为 `notObserved`。广播的系统和架构放在 `advertised`，用作连接提示。`lan rename <device-dir> <peer-key> <name>` 修改本机显示名称，`lan unpair <device-dir> <peer-key>` 撤销本机信任和权限。这两个操作由设备目录所属用户在本机执行。
 
