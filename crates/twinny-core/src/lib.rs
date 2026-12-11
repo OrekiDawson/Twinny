@@ -25,6 +25,7 @@ pub mod agent_trust;
 pub mod codex;
 pub mod command_router;
 pub mod process;
+pub mod source_control;
 pub mod workspace_file;
 
 #[path = "Kody外观设置.rs"]

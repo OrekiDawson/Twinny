@@ -20,6 +20,7 @@ import { ProjectActions } from "./ProjectActions";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import { NetworkWorkspace } from "./NetworkWorkspace";
 import { LanFirstUse } from "./NetworkSettings";
+import { SourceControl } from "./SourceControl";
 import { SubagentPanel } from "./SubagentPanel";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
@@ -238,6 +239,7 @@ function App() {
     return () => window.removeEventListener("hashchange", update);
   }, []);
   const [networkOpen, setNetworkOpen] = useState(false);
+  const [sourceOpen, setSourceOpen] = useState(false);
   const [networkSidebar, setNetworkSidebar] = useState<HTMLDivElement | null>(null);
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
@@ -726,6 +728,7 @@ function App() {
 
   function openScope(target: ChatScope, 保留草稿 = false, 读取列表 = true) {
     setNetworkOpen(false);
+    if (target.mode === "personalAssistant") setSourceOpen(false);
     clearChat(保留草稿);
     setSearchVisible(false);
     setSearch("");
@@ -744,6 +747,7 @@ function App() {
   function showNewChat() {
     if (busy) return;
     setNetworkOpen(false);
+    setSourceOpen(false);
     clearChat();
     setScope(null);
     setSessionError(null);
@@ -1025,10 +1029,19 @@ function App() {
           </button>
           <button type="button" className="navigation-item icon-label" aria-current={networkOpen ? "page" : undefined}
             onClick={() => {
+              setSourceOpen(false);
               setNetworkOpen(value => !value);
               if (窄窗口) setNavigationVisible(false);
             }}>
             <Icon name="project" filled={networkOpen} /><span className="button-label">{t.networkWorkspace.title}</span>
+          </button>
+          <button type="button" className="navigation-item icon-label" aria-current={sourceOpen ? "page" : undefined}
+            onClick={() => {
+              setNetworkOpen(false);
+              setSourceOpen(open => !open);
+              if (窄窗口) setNavigationVisible(false);
+            }}>
+            <Icon name="project" filled={sourceOpen} /><span className="button-label">{t.sourceControl.title}</span>
           </button>
           <div ref={setNetworkSidebar} hidden={!networkOpen} />
           <div className="workspace-heading">
@@ -1079,6 +1092,7 @@ function App() {
               title={chat.preview || t.sessionUntitled}
               disabled={busy} onClick={() => {
                 if (窄窗口) setNavigationVisible(false);
+                setSourceOpen(false);
                 void openSession(chat.id);
               }}>{chat.preview || t.sessionUntitled}
                 {runningTurns.current.has(chat.id) && <span className="sr-only"> {t.turnRunning}</span>}
@@ -1098,7 +1112,8 @@ function App() {
         </div>
       </aside>
       <NetworkWorkspace labels={t.networkWorkspace} visible={networkOpen} sidebar={networkSidebar} />
-      <section className="conversation" hidden={networkOpen} aria-label={t.sessions} inert={networkOpen || 窄窗口 && navigationVisible}>
+      {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl} />}
+      <section className="conversation" hidden={networkOpen || sourceOpen} aria-label={t.sessions} inert={networkOpen || sourceOpen || 窄窗口 && navigationVisible}>
         {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
         {assistantHome ? <AssistantWorkspace labels={t} composer={firstComposer}
           sessions={query || archived ? null : sessions || sessionRows.length ? sessionRows : null} loading={loadingSessions} busy={busy}

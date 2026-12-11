@@ -381,3 +381,30 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   padding: var(--space-3);
   align-self: center;
 }
+
+.source-file-list {
+  list-style: none;
+  padding-inline-start: 0;
+}
+
+.source-file-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border-block-end: 1px solid var(--outline-variant);
+}
+
+.source-file-list > li > span {
+  overflow-wrap: anywhere;
+}
+
+.source-diff {
+  overflow: auto;
+  max-height: min(42vh, 32rem);
+  background: var(--surface-raised);
+  border-radius: var(--shape-menu);
+  padding: var(--space-3);
+}

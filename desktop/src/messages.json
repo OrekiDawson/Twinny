@@ -1,5 +1,31 @@
 {
   "en-US": {
+    "sourceControl": {
+      "title": "Source control",
+      "chooseProject": "Select a project to view its changes.",
+      "refresh": "Refresh changes",
+      "loading": "Reading Git status…",
+      "unavailable": "Couldn’t open source control for this project.",
+      "gitMissing": "Git isn’t available on this device.",
+      "repositoryError": "Couldn’t read the repository.",
+      "noRepository": "This project is a local folder without a Git repository.",
+      "staged": "Staged changes",
+      "working": "Changes",
+      "clean": "No uncommitted changes.",
+      "diff": "View diff",
+      "stage": "Stage",
+      "unstage": "Unstage",
+      "commit": "Commit staged changes",
+      "commitMessage": "Commit message",
+      "noDiff": "No textual diff for this selection.",
+      "tools": "Tools and GitHub account",
+      "notInstalled": "Unavailable",
+      "authenticated": "GitHub authorization verified.",
+      "notAuthenticated": "GitHub authorization was not confirmed.",
+      "authUnknown": "GitHub authorization check unavailable.",
+      "actionFailed": "Git couldn’t complete the action. Check the current changes before retrying.",
+      "diffFailed": "Couldn’t read this file’s changes."
+    },
     "nativeSudo": {
       "title": "Windows Sudo",
       "checking": "Checking system setting…",
@@ -227,7 +253,7 @@
       "unconfirmed": "The runtime did not confirm the selected model settings.",
       "efforts": { "none": "None", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "Extra high", "max": "Max", "ultra": "Ultra" }
     },
-    "attachFiles": "Add attachments",
+    "attachFiles": "Files",
     "attachments": "Attachments",
     "removeAttachment": "Remove {name}",
     "attachmentLimit": "Attach up to 8 files per message.",
@@ -570,6 +596,32 @@
     "projectDefaultUnavailable": "The default project location is unavailable. Choose a project location."
   },
   "zh-CN": {
+    "sourceControl": {
+      "title": "源代码管理",
+      "chooseProject": "请先选择项目。",
+      "refresh": "刷新改动",
+      "loading": "正在读取 Git 状态…",
+      "unavailable": "暂时无法打开此项目的源代码管理。",
+      "gitMissing": "此设备上的 Git 不可用。",
+      "repositoryError": "无法读取此仓库。",
+      "noRepository": "此项目是普通目录，尚未初始化 Git 仓库。",
+      "staged": "已暂存改动",
+      "working": "工作区改动",
+      "clean": "没有未提交的改动。",
+      "diff": "查看差异",
+      "stage": "暂存",
+      "unstage": "取消暂存",
+      "commit": "提交已暂存改动",
+      "commitMessage": "提交说明",
+      "noDiff": "此选择没有文本差异。",
+      "tools": "工具与 GitHub 账号",
+      "notInstalled": "不可用",
+      "authenticated": "已核实 GitHub 授权。",
+      "notAuthenticated": "未能确认 GitHub 授权。",
+      "authUnknown": "暂时无法核实 GitHub 授权。",
+      "actionFailed": "Git 未能完成操作，请先检查当前改动再重试。",
+      "diffFailed": "无法读取此文件的改动。"
+    },
     "nativeSudo": {
       "title": "Windows Sudo",
       "checking": "正在检查系统设置…",
@@ -797,7 +849,7 @@
       "unconfirmed": "运行时未确认选定的模型设置。",
       "efforts": { "none": "无", "minimal": "极低", "low": "低", "medium": "中", "high": "高", "xhigh": "极高", "max": "最高", "ultra": "超高" }
     },
-    "attachFiles": "添加附件",
+    "attachFiles": "文件",
     "attachments": "附件",
     "removeAttachment": "移除 {name}",
     "attachmentLimit": "每条消息最多可添加 8 个附件。",
