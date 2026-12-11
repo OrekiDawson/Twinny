@@ -93,6 +93,7 @@ pub(crate) async fn reconnect_session(
         请求编号: 20,
         助理权限: permission,
         已核实权限: history.permission,
+        权限待核实: false,
         工作目录: cwd,
         配置域: None,
         模型: history.model_settings.clone(),

@@ -74,6 +74,16 @@ impl 个人助理权限 {
             .into_iter()
             .find(|权限| 权限.核对线程权限(结果))
     }
+
+    pub fn 更新线程权限(self, 会话: &str, 工作目录: &Path) -> Value {
+        let (_, 审批, 沙箱类型) = self.codex策略();
+        let mut 沙箱 = json!({"type":沙箱类型});
+        if self == Self::工作区写入 {
+            沙箱["writableRoots"] = json!([工作目录]);
+            沙箱["networkAccess"] = json!(false);
+        }
+        json!({"threadId":会话,"approvalPolicy":审批,"sandboxPolicy":沙箱})
+    }
 }
 
 pub struct 个人助理目录 {

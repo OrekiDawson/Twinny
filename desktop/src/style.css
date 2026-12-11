@@ -413,6 +413,11 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   min-width: 0;
 }
 
+.composer-context .settings-select-list {
+  inset: auto auto calc(100% + var(--space-1)) 0;
+  min-inline-size: min(14rem, calc(100vw - 5rem));
+}
+
 .composer-permission {
   padding-inline: var(--space-2);
   color: var(--on-surface-variant);

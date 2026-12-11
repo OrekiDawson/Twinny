@@ -296,6 +296,12 @@ function App() {
   const [turnError, setTurnError] = useState<"sendUnavailable" | "assistantPermissionChanged" | "approvalUnhandled" | "turnUnknown" | "turnBusy" | "turnFailed" | null>(null);
   const runningTurns = useRef(new Map<string, RunningTurn>());
   const [, setRunningVersion] = useState(0);
+  const pendingPermissions = useRef(new Map<string, SessionPermission>());
+  const applyingPermissions = useRef(new Set<string>());
+  const [permissionProblems, setPermissionProblems] = useState<Record<string, "unavailable" | "unconfirmed" | "unsupported">>({});
+  const visiblePermissionProblem = history ? permissionProblems[history.id] : undefined;
+  const visiblePendingPermission = history ? pendingPermissions.current.get(history.id) : undefined;
+  const visiblePermissionApplying = !!history && applyingPermissions.current.has(history.id);
   const visibleTurn = history && runningTurns.current.get(history.id);
   const 活动轮次 = visibleTurn?.turnId ?? null;
   const 停止已请求 = visibleTurn?.stopRequested ?? false;
@@ -323,7 +329,7 @@ function App() {
   const goalSavingRef = useRef(false);
   const goalRequest = useRef(0);
   const busy = opening || loadingSessions || picking || attaching || goalSaving || !!visibleTurn && !visibleTurn.started;
-  const composerBusy = busy || !!visibleTurn;
+  const composerBusy = busy || !!visibleTurn || visiblePermissionApplying;
   const sessionRows = [...(sessions ?? [])];
   if (scope && !archived && !query) {
     for (const turn of runningTurns.current.values()) {
@@ -499,8 +505,33 @@ function App() {
     }
   }
 
+  async function applySessionPermission(id: string, permission: SessionPermission) {
+    if (applyingPermissions.current.has(id)) return;
+    applyingPermissions.current.add(id);
+    setRunningVersion(version => version + 1);
+    try {
+      const actual = await invoke<SessionPermission>("update_session_permission", { id, permission });
+      setHistory(chat => chat?.id === id ? { ...chat, permission: actual } : chat);
+      setPermissionProblems(previous => {
+        const next = { ...previous };
+        delete next[id];
+        return next;
+      });
+    } catch (error) {
+      const problem = error === "permission_unsupported" ? "unsupported"
+        : error === "permission_unconfirmed" || error === "permission_rejected" ? "unconfirmed" : "unavailable";
+      setPermissionProblems(previous => ({ ...previous, [id]: problem }));
+      if (problem === "unconfirmed") setHistory(chat => chat?.id === id ? { ...chat, permission: null } : chat);
+    } finally {
+      applyingPermissions.current.delete(id);
+      setRunningVersion(version => version + 1);
+    }
+  }
+
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope, executePlan: PlanTarget | null = null) {
-    if (!chat.can_send || !text.trim() || runningTurns.current.has(chat.id) || pendingAttachment.current) return;
+    if (!chat.can_send || !text.trim() || runningTurns.current.has(chat.id) || pendingAttachment.current
+      || applyingPermissions.current.has(chat.id) || pendingPermissions.current.has(chat.id)
+      || permissionProblems[chat.id] === "unconfirmed") return;
     const draft: TurnDraft = { text, attachmentIds: executePlan ? [] : draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection,
       plan: !executePlan && planMode, executePlan };
     setPlanProgress(null);
@@ -518,6 +549,7 @@ function App() {
     const onEvent = new Channel<LiveEvent>();
     let activeTurn = "";
     let settled = false;
+    let canApplyPermission = false;
     onEvent.onmessage = event => {
       if (settled || event.thread_id !== chat.id) return;
       if (event.kind === "running" && !activeTurn) {
@@ -559,6 +591,7 @@ function App() {
     };
     try {
       const updated = await invoke<History>("send_turn", { id: chat.id, draft, onEvent });
+      canApplyPermission = updated.can_send;
       if (selectedChat.current !== chat.id) return;
       setHistory(updated);
       setPlanMode(updated.planning);
@@ -595,6 +628,12 @@ function App() {
     } finally {
       settled = true;
       runningTurns.current.delete(chat.id);
+      const permission = pendingPermissions.current.get(chat.id);
+      pendingPermissions.current.delete(chat.id);
+      if (permission) {
+        if (canApplyPermission) void applySessionPermission(chat.id, permission);
+        else setPermissionProblems(previous => ({ ...previous, [chat.id]: "unavailable" }));
+      }
       setRunningVersion(version => version + 1);
     }
   }
@@ -1222,12 +1261,34 @@ function App() {
             } : undefined}
             goalMode={goalMode} selectGoal={goalState === "loaded" && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
             planMode={planMode} selectPlan={!turnError && goal?.status !== "active" ? choosePlanMode : undefined} cancelPlan={() => setPlanMode(false)}
-            发送受限={!!turnError || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
+            发送受限={!!turnError || visiblePermissionProblem === "unconfirmed" || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
             发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
-            {history.permission && <span className="composer-permission" aria-label={t.sessionPermission.title}>
-              {t.sessionPermission[history.permission]}
-            </span>}
+            {scope?.mode === "project" && history.can_send && !archived && !turnError &&
+              <div className="composer-permission">
+                <SettingsSelect id="active-session-permission" label={t.sessionPermission.title}
+                  value={visiblePendingPermission ?? history.permission ?? "unknown"}
+                  disabled={visiblePermissionApplying}
+                  options={[
+                    ...(!history.permission ? [{ value: "unknown", label: t.sessionPermission.unknown }] : []),
+                    { value: "workspaceWrite", label: t.sessionPermission.workspaceWrite },
+                    { value: "readOnly", label: t.sessionPermission.readOnly },
+                    { value: "fullAccess", label: t.sessionPermission.fullAccess },
+                  ]}
+                  onChange={value => {
+                    if (value !== "workspaceWrite" && value !== "readOnly" && value !== "fullAccess") return;
+                    if (runningTurns.current.has(history.id)) {
+                      if (value === history.permission) pendingPermissions.current.delete(history.id);
+                      else pendingPermissions.current.set(history.id, value);
+                      setRunningVersion(version => version + 1);
+                    } else void applySessionPermission(history.id, value);
+                  }} />
+                {(visiblePermissionApplying || visiblePendingPermission) &&
+                  <small role="status">{visiblePendingPermission ? t.sessionPermission.afterTurn : t.sessionPermission.applying}</small>}
+                {visiblePermissionProblem && <small role="alert">{t.sessionPermission[visiblePermissionProblem]}</small>}
+              </div>}
+            {scope?.mode === "personalAssistant" && history.permission &&
+              <span className="composer-permission" aria-label={t.sessionPermission.title}>{t.sessionPermission[history.permission]}</span>}
             {modelControl}
           </Composer>
         </div>}
