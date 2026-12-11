@@ -200,6 +200,7 @@
     "scripts/build.mjs": "构建、发行及 CI 工具",
     "scripts/cargo-msvc.cmd": "构建、发行及 CI 工具",
     "scripts/检查Rust迁移守卫.py": "构建、发行及 CI 工具",
+    "scripts/检查双项目PR配额.ps1": "查询 GitHub 开放 PR 数并执行双项目交付配额",
     "scripts/test_Rust迁移守卫.py": "测试基础设施",
     "scripts/pack-release.mjs": "构建、发行及 CI 工具",
     "scripts/Provider验收.py": "发行候选提交的 Provider 验收证据校验",
