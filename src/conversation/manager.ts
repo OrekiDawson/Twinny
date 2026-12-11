@@ -5796,6 +5796,8 @@ export class ConversationManager {
     const runTurn = async (): Promise<void> => {
       try {
         await this.绑定附件授权(active);
+        const 输入 = await inputFactory();
+        if (this.shuttingDown || active.cancelRequested || !isSideTurnCurrent(state, active)) return;
         this.markThreadRuntimeHasUserMessage(activeRuntimeThreadId(active));
         this.log.info(
           {
@@ -5817,7 +5819,7 @@ export class ConversationManager {
           profile: active.profile,
           threadId: activeRuntimeThreadId(active),
           triggerOpenId: active.triggerOpenId,
-          input: await inputFactory(),
+          input: 输入,
           cwd: active.workspace,
           approvalPolicy: "never",
           mode: "default",
@@ -8939,6 +8941,7 @@ export class ConversationManager {
     const runTurn = async (allowMissingThreadReplacement: boolean): Promise<void> => {
       try {
         if (allowMissingThreadReplacement) await this.绑定附件授权(active);
+        if (this.shuttingDown || active.cancelRequested || !isActiveTurnCurrent(state, active)) return;
         this.markThreadRuntimeHasUserMessage(active.threadId);
         const result = await this.options.codex.startTurn({
           profile: params.profile,

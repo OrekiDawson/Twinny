@@ -18748,6 +18748,24 @@ describe("ConversationManager", () => {
     expect(saved.card.pendingTerminal).toBeUndefined();
   });
 
+  it.each(["检查工作区", "/side 检查工作区"])("关闭时不派发仍在绑定附件授权的轮次（%s）", async (输入) => {
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }));
+    const codex = createCodex();
+    const 句柄 = { 发送: vi.fn(), 关闭: vi.fn() };
+    const 待授权 = deferred<typeof 句柄>();
+    const 附件授权 = vi.fn(() => 待授权.promise);
+    const manager = createManager({ repository, codex, 附件授权, larkFiles: { downloadMessageResource: vi.fn() } });
+
+    manager.submitIncoming(message("attachment_wait_shutdown", 输入));
+    await waitForExpect(() => expect(附件授权).toHaveBeenCalledOnce());
+    await manager.shutdown();
+    待授权.resolve(句柄);
+
+    await waitForExpect(() => expect(句柄.关闭).toHaveBeenCalledOnce());
+    await waitForDelay();
+    expect(codex.startTurn).not.toHaveBeenCalled();
+  });
+
   it("interrupts running side turns during shutdown and removes the side input", async () => {
     const { repository } = createRepository(conversationRecord());
     const { codex, turns } = createDeferredCodex();
