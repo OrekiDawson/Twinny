@@ -8,6 +8,8 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 
 ## 2. 开发范围与优先级
 
+当前用户反馈 Twinny 仍几乎不可用，七天期限临近，立即进入产品可用性收口。最高 P0 为 Windows/Linux GUI 启动、项目与会话创建、Provider/模型/权限、真实消息流式响应、工具执行、结果、会话恢复、局域网联络及 WowType 正式开发闭环。逐项实操复现、修复、复验；暂停非阻断架构扩展、技术债、TS/Python 迁移及重复审计。Kody 工作台、助理与通信渠道保留目标，非阻断扩展后置；不降低实际质量门禁。下表保留完整交付范围，本段决定当前执行顺序。
+
 | 优先级 | 交付范围与权威专题 |
 |---|---|
 | 最高 P0 Windows 与 Linux GUI 产品化 | 先交付用户能操作并观察到的 MD3 Desktop Compact 增量，覆盖工作台、个人助理、设置、输入区、模型与权限菜单、Kody、弹窗及导航。每批以相同功能在两端启动当前候选，完成实际操作并保存截图。优先处理布局、交互、响应和用户语义，同步接通直接依赖的 Rust 生产能力。见[平台设计与真实验收](../acceptance/platform-matrix.md#平台设计策略)。 |
@@ -31,6 +33,8 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 宿主目标为 Windows、Linux、macOS。各入口按[产品架构](../architecture/twinny.md#阶段任务交互入口与产品优先级)验收，TUI 保留官方备用路径，Web 共用前端，飞书和微信面向个人助理与远程任务。Windows AMD64 与 Debian AMD64 并行验收，使用统一 SemVer、发行节奏和双平台 [CI/CD 门禁](../policies/ci-release.md#阶段任务cicd-与真实验收)。Windows 保留 [MSIX、ZIP／7z、签名、更新与数据迁移](../windows-installation.md)，Linux 保留 AppImage、原生包及一键安装；具体渠道见[平台发行矩阵](../acceptance/platform-matrix.md#阶段任务安装平台与版本)。候选与正式资产分别追踪，发行后下载并核验 SHA-256。继续交付 macOS、OCI、Helm、Nix Flake 及其他平台路线。完成独立原子双语 README 重写，使用真实桌面截图，按 main、可下载产物与运行证据核验版本、安装入口及能力阶段。
 
 ## 5. 验收与完成条件
+
+以普通用户能否使用 Twinny 承担日常 Codex Desktop 开发工作流为核心验收；在两台实机运行当前候选，完成真实 WowType 任务并保存版本、操作、结果和阻断证据。七天期限按原 Goal 实际起点计算，届满未达标记录未达成，不擅自延期、重置累计计时或宣布成功。
 
 - Windows 与 Linux 实机完成安装、升级、恢复、交互及稳定性检查，使用实际任务和可追溯产物。正常付费模型与异常 Provider 分域验收，DeepSeek 遵循 [预算和资格条件](../policies/供应商认证与安全规则.md#真实模型与异常-provider-验收)。双 Provider 已获授权时验证真实双向恢复。目标 Provider 未授权时按实际完成度记录，不静默回退。
 - Windows 与 Linux GUI 验收真实执行、附件和中文路径、审批允许与拒绝、Steer、并发、网络异常和恢复。深浅主题、宽窄屏、DPI、键盘、输入法及原生平台行为按 [界面与平台验收](../acceptance/platform-matrix.md) 执行。截图和协议运行证据分别保留。验证项目、会话和个人助理切换时应用菜单稳定、会话标题正确、项目操作可达及原生窗口管理可用。按平台规范验收多显示器混合 DPI 的首次及再次居中、设置路由返回后的工作台状态、关于的真实版本和更新，以及 Release 设置的响应时间和离线操作。Linux 以 KDE Plasma 为首验，覆盖 Wayland、X11 及 GNOME 兼容；macOS 保留其目标平台验收。共享功能按[双平台实机矩阵](../acceptance/platform-matrix.md#阶段任务安装平台与版本)分别记录。
