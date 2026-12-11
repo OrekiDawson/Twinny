@@ -41,6 +41,7 @@ const 结果索引字节上限: u64 = 1024;
 const 结果索引扩展名: &str = "结果索引.json";
 const 回执数量: usize = 256;
 const 授权复查间隔: Duration = Duration::from_secs(1);
+const 回执写入次数: usize = 3;
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -239,7 +240,10 @@ impl 运行宿主 {
         tokio::spawn(async move {
             let mut 接收 = 接收;
             let (控制终态, 待持久化) = mpsc::unbounded_channel();
-            let 写入 = tokio::spawn(Self::写入控制终态(宿主.文件.clone(), 待持久化));
+            let 写入 = tokio::spawn(Self::批量写入控制回执状态(
+                宿主.文件.clone(),
+                待持久化,
+            ));
             let 结果 = 宿主
                 .执行(项目, 信任, &本次, 文本, &mut 接收, &控制终态, 停止)
                 .await;
@@ -248,7 +252,11 @@ impl 运行宿主 {
                 let _ = 控制终态.send((项.身份, 状态::Rejected));
             }
             drop(控制终态);
-            let _ = 写入.await;
+            let 结果 = if matches!(写入.await, Ok(Ok(()))) {
+                结果
+            } else {
+                状态::OutcomeUnknown
+            };
             let _ = 宿主.更新(&本次, 结果).await;
             *宿主.活动.lock().await = None;
             完成.send_replace(true);
@@ -471,28 +479,39 @@ impl 运行宿主 {
         .map_err(io::Error::other)?
     }
 
-    async fn 写入控制终态(
+    async fn 批量写入控制回执状态(
         文件: Arc<回执文件>,
         mut 待持久化: mpsc::UnboundedReceiver<控制回执>,
-    ) {
+    ) -> io::Result<()> {
         while let Some(首项) = 待持久化.recv().await {
             let mut 批次 = vec![首项];
-            while let Ok(项) = 待持久化.try_recv() {
-                批次.push(项);
-            }
-            let 文件 = 文件.clone();
-            let _ = tokio::task::spawn_blocking(move || -> io::Result<()> {
-                let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
-                for (身份, 终态) in 批次 {
-                    if let Some(项) = 记录.iter_mut().find(|项| 项.控制 && 项.身份 == 身份)
-                    {
-                        项.状态 = 终态;
-                    }
+            for 尝试 in 1..=回执写入次数 {
+                while let Ok(项) = 待持久化.try_recv() {
+                    批次.push(项);
                 }
-                文件.保存(&记录)
-            })
-            .await;
+                let 文件 = 文件.clone();
+                let 本次 = 批次.clone();
+                let 结果 = tokio::task::spawn_blocking(move || -> io::Result<()> {
+                    let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
+                    for (身份, 状态) in 本次 {
+                        let 项 = 记录
+                            .iter_mut()
+                            .find(|项| 项.控制 && 项.身份 == 身份)
+                            .ok_or(io::ErrorKind::NotFound)?;
+                        项.状态 = 状态;
+                    }
+                    文件.保存(&记录)
+                })
+                .await
+                .map_err(io::Error::other)?;
+                match 结果 {
+                    Ok(()) => break,
+                    Err(错误) if 尝试 == 回执写入次数 => return Err(错误),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+                }
+            }
         }
+        Ok(())
     }
 
     async fn 记录控制结果(
@@ -1021,7 +1040,7 @@ mod tests {
         );
         接收.close();
         let (控制终态, 待持久化) = mpsc::unbounded_channel();
-        let 写入 = tokio::spawn(运行宿主::写入控制终态(
+        let 写入 = tokio::spawn(运行宿主::批量写入控制回执状态(
             宿主.文件.clone(),
             待持久化,
         ));
@@ -1038,7 +1057,7 @@ mod tests {
         .await
         .unwrap();
         drop(控制终态);
-        写入.await.unwrap();
+        写入.await.unwrap().unwrap();
         assert_eq!(
             宿主.查询(控制.clone()).await,
             状态回执(&控制, 状态::Rejected)
@@ -1065,6 +1084,35 @@ mod tests {
             控制回执(&json!({"id":5,"result":{"turnId":"expected"}}), "expected", false),
             状态::Steered(轮次) if 轮次 == "expected"
         ));
+    }
+
+    #[tokio::test]
+    async fn 控制回执持久化重试失败会返回写入错误() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-lan-receipt-write-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 宿主 = 运行宿主::打开(&目录, b"receipt-write").unwrap();
+        let 身份 = 操作身份 {
+            对端: [1; 32],
+            会话: "session".into(),
+            请求: "control".into(),
+        };
+        let (发送, 接收) = mpsc::unbounded_channel();
+        发送
+            .send((身份.clone(), 状态::Steered("turn".into())))
+            .unwrap();
+        drop(发送);
+        let 错误 = 运行宿主::批量写入控制回执状态(宿主.文件.clone(), 接收)
+            .await
+            .unwrap_err();
+        assert_eq!(错误.kind(), io::ErrorKind::NotFound);
+        assert_eq!(宿主.查询(身份).await, QueryReply::AccessDenied);
+        drop(宿主);
+        std::fs::remove_dir_all(目录).unwrap();
     }
 
     #[test]
