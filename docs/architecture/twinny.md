@@ -127,7 +127,7 @@ P0 配对专项使用独立 Issue/原子 PR，以当前官方 Codex 与可用的
 
 ## 会话工作目录
 
-开发项目默认根目录由共享 Rust 核心从 Windows Known Folder 的 Documents、Linux XDG User Directories 或 macOS 用户域 Documents 获取，再追加固定子目录 `Codex`。用户配置的根目录优先。系统未配置文档目录或目录不可用时提示用户选择有效位置。创建新项目须独占子目录名称，保留现有文件、符号链接及重定向的实际语义。项目不强制初始化 Git。
+开发项目默认根目录由共享 Rust 核心从 Windows Known Folder 的 Documents、Linux XDG User Directories 或 macOS 用户域 Documents 获取，再追加固定子目录 `Twinny`。用户配置的根目录优先。可见数据根的 `projects/` 保存项目登记和工作树路径，既有工作树继续使用原目录。系统未配置文档目录或目录不可用时提示用户选择有效位置。创建新项目须独占子目录名称，保留现有文件、符号链接及重定向的实际语义。项目不强制初始化 Git。
 
 普通项目目录与[个人助理工作区](#个人助理与-github-备份)独立。助理可切换工作区写入或只读；Windows 降权依赖可用的原生沙箱。
 
