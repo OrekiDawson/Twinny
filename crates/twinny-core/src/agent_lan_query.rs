@@ -1018,17 +1018,21 @@ mod tests {
         let 会话 = "019c0000-0000-7000-8000-000000000011";
         let 排队编号 = "019c0000-0000-7000-8000-000000000012";
         let 创建编号 = "019c0000-0000-7000-8000-000000000013";
+        let 第二会话 = "019c0000-0000-7000-8000-000000000014";
+        let 第二创建编号 = "019c0000-0000-7000-8000-000000000015";
         let 项目 = Arc::new(打开宿主("old"));
         let 创建回执 = 项目.创建回执.as_ref().unwrap();
-        创建回执
-            .预留(
-                获准设备.device_id(),
-                创建编号,
-                "持久会话",
-                项目.运行组合.as_ref(),
-            )
-            .unwrap();
-        创建回执.完成(获准设备.device_id(), 创建编号, 会话).unwrap();
+        for (编号, 会话编号) in [(创建编号, 会话), (第二创建编号, 第二会话)] {
+            创建回执
+                .预留(
+                    获准设备.device_id(),
+                    编号,
+                    "持久会话",
+                    项目.运行组合.as_ref(),
+                )
+                .unwrap();
+            创建回执.完成(获准设备.device_id(), 编号, 会话编号).unwrap();
+        }
         let 回执 = 项目
             .dispatch(
                 &获准设备,
@@ -1072,15 +1076,27 @@ mod tests {
                 .await,
             QueryReply::AccessDenied
         );
-        let 其他会话 = RemoteQuery::CancelQueued {
+        assert!(新组合项目.由该设备创建(&获准设备, 第二会话).await);
+        let 跨会话撤回 = RemoteQuery::CancelQueued {
             project: "demo".into(),
-            session_id: 创建编号.into(),
+            session_id: 第二会话.into(),
             request_id: 排队编号.into(),
         };
         assert_eq!(
-            新组合项目.dispatch(&获准设备, 其他会话).await,
+            新组合项目.dispatch(&获准设备, 跨会话撤回).await,
             QueryReply::AccessDenied
         );
+        let 原回执 = 新组合项目
+            .dispatch(
+                &获准设备,
+                RemoteQuery::Task {
+                    project: "demo".into(),
+                    session_id: 会话.into(),
+                    request_id: 排队编号.into(),
+                },
+            )
+            .await;
+        assert!(matches!(原回执, QueryReply::Completed(值) if 值["task"]["state"] == "queued"));
         let 首次 = 新组合项目.dispatch(&获准设备, 撤回()).await;
         assert!(matches!(&首次, QueryReply::Completed(值) if 值["task"]["state"] == "cancelled"));
         assert_eq!(新组合项目.dispatch(&获准设备, 撤回()).await, 首次);
