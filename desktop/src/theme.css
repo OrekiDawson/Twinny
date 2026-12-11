@@ -1,0 +1,115 @@
+@import "./theme-colors.css";
+
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/bundled/MiSans-Variable.ttf") format("truetype");
+  font-weight: 150 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MiSans Latin";
+  src: url("/fonts/bundled/MiSansLatin-Variable.ttf") format("truetype");
+  font-weight: 150 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MiSans TC";
+  src: url("/fonts/bundled/MiSansTC-Variable.ttf") format("truetype");
+  font-weight: 150 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MiSans L3";
+  src: url("/fonts/bundled/MiSansL3-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans SC";
+  src: url("/fonts/noto-sans-sc.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans TC";
+  src: url("/fonts/bundled/NotoSansTC-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans JP";
+  src: url("/fonts/bundled/NotoSansJP-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Noto Sans KR";
+  src: url("/fonts/bundled/NotoSansKR-Variable.ttf") format("truetype");
+  font-weight: 100 900;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/fonts/jetbrains-mono.woff2") format("woff2");
+  font-weight: 400 700;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Material Symbols Rounded";
+  src: url("/fonts/material-symbols-rounded.woff2") format("woff2");
+  font-weight: 400;
+  font-display: block;
+}
+
+:root {
+  --font-ui-primary: "MiSans Latin";
+  --font-ui: var(--font-ui-primary), "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", sans-serif;
+  --font-code: var(--font-code-override, "JetBrains Mono", monospace);
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+  --text-body: .875rem;
+  --text-label: .75rem;
+  --text-title: 1rem;
+  --text-heading: 1.375rem;
+  --text-display: clamp(1.5rem, 2.6vw, 2rem);
+  --line-body: 1.55;
+  --line-heading: 1.3;
+  --tracking-body: .005em;
+  --tracking-heading: 0em;
+  --icon-control: 1.125rem;
+  --icon-navigation: 1.25rem;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --shape-field: 8px;
+  --shape-menu: 12px;
+  --shape-composer: 20px;
+  --shape-action: 999px;
+  --duration-short: 140ms;
+}
+
+[lang]:lang(zh) {
+  --font-ui-primary: "MiSans";
+  --font-ui: var(--font-ui-primary), "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", sans-serif;
+}
+[lang]:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)) {
+  --font-ui-primary: "MiSans TC";
+  --font-ui: var(--font-ui-primary), "MiSans L3", "Noto Sans TC", "MiSans", "Noto Sans JP", "Noto Sans KR", sans-serif;
+}
+[lang]:lang(ja) {
+  --font-ui-primary: "MiSans Latin";
+  --font-ui: var(--font-ui-primary), "Noto Sans JP", "MiSans L3", "Noto Sans SC", sans-serif;
+}
+[lang]:lang(ko) {
+  --font-ui-primary: "MiSans Latin";
+  --font-ui: var(--font-ui-primary), "Noto Sans KR", "MiSans L3", "Noto Sans SC", sans-serif;
+}
+[lang]:lang(en) {
+  --font-ui-primary: "MiSans Latin";
+  --font-ui: var(--font-ui-primary), "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", sans-serif;
+}

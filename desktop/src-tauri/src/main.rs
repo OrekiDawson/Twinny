@@ -1,0 +1,1804 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod about;
+mod appearance;
+mod approval;
+mod attachments;
+mod launch_intent;
+mod native_menu;
+mod retry;
+mod session_resume;
+mod window_chrome;
+mod window_layout;
+#[cfg(windows)]
+mod windows_lifecycle;
+
+use twinny_core::codex::thread_catalog::{SessionPage, 查询聊天列表};
+
+use std::time::Duration;
+use std::collections::{HashMap, HashSet};
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use serde_json::{json, Value};
+use tauri::Manager;
+use approval::{审批展示, 桌面审批};
+use tauri::ipc::Channel;
+use twinny_core::codex::app_server::{AppServerEvent, AppServerProcess};
+use twinny_core::codex::goal_management::{self, GoalChange, GoalError, GoalSnapshot};
+use twinny_core::codex::model_catalog::{self, ModelCatalog, ModelChoice};
+use twinny_core::codex::plan_interaction::{self, PlanProgress, 计划执行目标};
+use twinny_core::Kody服务::{Kody服务, Kody运行上下文, Kody调用者};
+use twinny_core::command_router::{解析斜杠命令, 命令, Kody命令};
+use twinny_core::personal_workspace::{self, 个人助理权限};
+use twinny_core::provider_catalog;
+
+#[tauri::command]
+fn provider_presets() -> Result<Value, &'static str> {
+    serde_json::from_str(provider_catalog::内置供应商目录).map_err(|_| "catalog_unavailable")
+}
+
+#[tauri::command]
+fn preview_provider(
+    provider: String, endpoint: String, model: Option<String>, effort: Option<String>,
+) -> Result<provider_catalog::Provider配置预览, &'static str> {
+    provider_catalog::生成供应商预览(&provider, &endpoint, model.as_deref(), effort.as_deref())
+}
+use twinny_core::kody_appearance::{Kody外观快照, Kody外观操作, Kody外观存储};
+
+#[tauri::command]
+async fn kody_appearance(
+    app: tauri::AppHandle,
+    operation: Kody外观操作,
+) -> Result<Kody外观快照, &'static str> {
+    let directory = app
+        .path()
+        .app_local_data_dir()
+        .map_err(|_| "settings_directory_unavailable")?;
+    tokio::task::spawn_blocking(move || {
+        Kody外观存储::打开(&directory)
+            .and_then(|store| store.执行(operation))
+            .map_err(|_| "appearance_settings_unavailable")
+    })
+    .await
+    .map_err(|_| "appearance_settings_unavailable")?
+}
+
+#[tauri::command]
+async fn project_repositories(
+    workspace: String, service: tauri::State<'_, Kody服务>,
+) -> Result<Vec<(String, String)>, &'static str> {
+    let directory = personal_workspace::核验工作目录(&PathBuf::from(workspace))
+        .map_err(|_| "invalid_target")?;
+    service.工作树GitHub仓库(&directory).await.map_err(|_| "repository_unavailable")
+}
+
+#[tauri::command]
+fn open_external_link(window: tauri::WebviewWindow, address: String) -> Result<(), &'static str> {
+    use tauri_plugin_opener::OpenerExt;
+
+    attachments::check_window(&window)?;
+    let 链接 = url::Url::parse(&address).map_err(|_| "invalid_review_link")?;
+    if !matches!(链接.scheme(), "https" | "http") || 链接.host().is_none()
+        || !链接.username().is_empty() || 链接.password().is_some()
+    {
+        return Err("invalid_review_link");
+    }
+    window.opener().open_url(链接.as_str(), None::<&str>).map_err(|_| "review_link_unavailable")
+}
+
+#[tauri::command]
+async fn kody_workbench_context(
+    workspace: String,
+    service: tauri::State<'_, Kody服务>,
+) -> Result<Value, &'static str> {
+    let 工作树 = personal_workspace::核验工作目录(&PathBuf::from(workspace))
+        .map_err(|_| "invalid_target")?;
+    let 上下文 = Kody运行上下文 {
+        工作树,
+        配置指纹: String::new(),
+        范围指纹: String::new(),
+        调用者: Kody调用者::宿主,
+        截止时间: std::time::Instant::now() + Duration::from_secs(120),
+        审查写入启动截止时间: None,
+    };
+    service.工作台定位(&上下文).await.map_err(|_| "review_unavailable")
+}
+
+#[tauri::command]
+async fn read_kody(
+    workspace: String,
+    repository: String,
+    pr: u64,
+    kind: String,
+    next: Option<String>,
+    service: tauri::State<'_, Kody服务>,
+) -> Result<Value, &'static str> {
+    let directory = personal_workspace::核验工作目录(&PathBuf::from(&workspace))
+        .map_err(|_| "invalid_target")?;
+    let repositories = service.工作树GitHub仓库(&directory).await.map_err(|_| "repository_unavailable")?;
+    if pr == 0 || !repositories.iter().any(|(_, name)| name == &repository) {
+        return Err("invalid_target");
+    }
+    read_scoped_kody(directory, Some(&repository), Some(pr), kind, next, &service).await
+}
+
+#[cfg(test)]
+async fn read_kody_inner(
+    workspace: String,
+    pr: Option<u64>,
+    kind: String,
+    next: Option<String>,
+    service: &Kody服务,
+) -> Result<Value, &'static str> {
+    read_scoped_kody(PathBuf::from(workspace), None, pr, kind, next, service).await
+}
+
+async fn read_scoped_kody(
+    根目录: PathBuf, repository: Option<&str>, pr: Option<u64>, kind: String,
+    next: Option<String>, service: &Kody服务,
+) -> Result<Value, &'static str> {
+    if !根目录.is_absolute() || !根目录.is_dir() || pr == Some(0) { return Err("invalid_target"); }
+    let repo_argument = repository.map(|name| format!(" --repo {name}")).unwrap_or_default();
+    let pr_argument = pr.map(|n| format!(" --pr {n}")).unwrap_or_default();
+    let 输入 = match (kind.as_str(), next) {
+        ("status", None) => format!("/kody status{repo_argument}{pr_argument}"),
+        ("findings", None) => format!("/kody findings{repo_argument}{pr_argument}"),
+        ("findings", Some(续页)) if matches!(
+            解析斜杠命令(&续页),
+            Ok(命令::Kody(Kody命令::意见 { 目标, 筛选 })) if 筛选.快照.is_some()
+                && repository.is_none_or(|name| {
+                    目标.仓库.as_ref().is_some_and(|repo| repo.全名() == name)
+                })
+                && pr.is_none_or(|number| 目标.拉取请求 == Some(number))
+        ) => 续页,
+        _ => return Err("invalid_request"),
+    };
+    let 上下文 = Kody运行上下文 {
+        工作树: 根目录,
+        配置指纹: String::new(),
+        范围指纹: String::new(),
+        调用者: Kody调用者::宿主,
+        截止时间: std::time::Instant::now() + Duration::from_secs(120),
+        审查写入启动截止时间: None,
+    };
+    let mut 结果 = service.执行(&输入, &上下文).await.map_err(|_| "review_unavailable")?;
+    if kind == "findings" {
+        twinny_core::Kody服务::投影工作台意见(&mut 结果);
+    }
+    Ok(结果)
+}
+
+#[derive(serde::Serialize)]
+struct DesktopInfo {
+    can_send: bool,
+    integrated_title_bar: bool,
+    workbench_menu: bool,
+    platform: &'static str,
+}
+
+#[tauri::command]
+fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>) -> DesktopInfo {
+    DesktopInfo {
+        can_send: true,
+        integrated_title_bar: chrome.enabled(),
+        workbench_menu: native_menu::uses_workbench_menu(&chrome),
+        platform: std::env::consts::OS,
+    }
+}
+
+#[tauri::command]
+fn respond_to_quit(window: tauri::WebviewWindow, accepted: bool) -> Result<(), &'static str> {
+    attachments::check_window(&window)?;
+    #[cfg(windows)]
+    return windows_lifecycle::提交退出确认(window.app_handle(), accepted);
+    #[cfg(not(windows))]
+    {
+        let _ = accepted;
+        Err("quit_confirmation_unavailable")
+    }
+}
+
+#[tauri::command]
+fn configure_native_menu(app: tauri::AppHandle, locale: String) -> Result<(), &'static str> {
+    let locale = if locale == "zh-CN" { "zh-CN" } else { "en-US" };
+    native_menu::install(&app, locale).map_err(|_| "native_menu_unavailable")
+}
+
+#[cfg(test)]
+fn parse_goal(value: Value, id: &str) -> Result<Option<GoalSnapshot>, &'static str> {
+    GoalSnapshot::from_response(&value, id).map_err(|_| "invalid_response")
+}
+
+#[tauri::command]
+async fn read_goal(id: String) -> Result<Option<GoalSnapshot>, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await.map_err(|_| "connection_failed")?;
+        goal_management::read(&mut process, 2, &id).await.map_err(|_| "goal_unavailable")
+    }).await.unwrap_or(Err("timeout"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    result
+}
+
+fn goal_error(error: GoalError) -> &'static str {
+    match error {
+        GoalError::Stale => "goal_changed",
+        GoalError::InvalidObjective => "goal_invalid",
+        GoalError::ReadTimedOut => "goal_read_timed_out",
+        GoalError::WriterUnavailable => "goal_writer_unavailable",
+        GoalError::WriteDisconnected => "goal_connection_lost",
+        GoalError::InvalidResponse | GoalError::Unconfirmed | GoalError::Request(_) => "goal_unconfirmed",
+    }
+}
+
+#[tauri::command]
+async fn manage_goal(
+    id: String, change: GoalChange, window: tauri::WebviewWindow, app: tauri::AppHandle,
+    registry: tauri::State<'_, TurnRegistry>, running: tauri::State<'_, 活动聊天>,
+) -> Result<Option<GoalSnapshot>, &'static str> {
+    attachments::check_window(&window)?;
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    #[cfg(windows)]
+    let lifecycle = app.state::<windows_lifecycle::生命周期>();
+    #[cfg(windows)]
+    let _command = lifecycle.接收命令()?;
+    #[cfg(not(windows))]
+    let _ = app;
+    let _lease = registry.begin(&id)?;
+    let mut 线程 = running.0.lock().await.remove(&id).ok_or("goal_writer_unavailable")?;
+    let 编号 = 线程.请求编号;
+    线程.请求编号 = 编号.checked_add(4).ok_or("goal_connection_lost")?;
+    let 结果 = goal_management::change(&mut 线程.进程, 编号, &id, &change).await;
+    let 连接无效 = match &结果 {
+        Err(GoalError::ReadTimedOut | GoalError::WriteDisconnected | GoalError::WriterUnavailable) => true,
+        Err(GoalError::Request(error)) => !matches!(error, twinny_core::codex::app_server::AppServerError::Remote { .. }),
+        _ => false,
+    };
+    if 连接无效 {
+        线程.进程.terminate_and_wait().await.map_err(|_| "goal_connection_lost")?;
+        return match 结果 {
+            Err(GoalError::ReadTimedOut) => Err("goal_read_timed_out"),
+            Err(GoalError::WriterUnavailable) => Err("goal_writer_unavailable"),
+            _ => Err("goal_connection_lost"),
+        };
+    }
+    running.0.lock().await.insert(id, 线程);
+    结果.map_err(goal_error)
+}
+
+#[derive(serde::Serialize)]
+struct SessionHistory {
+    id: String,
+    status: Option<String>,
+    recovered_turn_status: Option<String>,
+    #[serde(skip)]
+    recovered_user_text: Option<String>,
+    recovered_draft_matches: bool,
+    can_send: bool,
+    preserve_draft: bool,
+    model_settings: Option<ModelChoice>,
+    model_selection_applied: Option<bool>,
+    executable_plan: Option<计划执行目标>,
+    planning: bool,
+    entries: Vec<HistoryEntry>,
+}
+
+#[derive(serde::Serialize)]
+struct HistoryEntry {
+    kind: String,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    problem: Option<Value>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    attachments: Vec<attachments::AttachedText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan_target: Option<计划执行目标>,
+}
+
+#[derive(Default)]
+struct TurnState { active: HashSet<String>, unknown: HashSet<String> }
+
+struct TurnRegistry { state: Mutex<TurnState>, journals: Vec<PathBuf> }
+
+impl TurnRegistry {
+    fn lock_file(journal: &std::path::Path, name: &str) -> Result<std::fs::File, &'static str> {
+        let path = journal.with_extension(format!("jsonl.{name}"));
+        std::fs::OpenOptions::new().read(true).write(true).create(true).open(path).map_err(|_| "turn_guard_unavailable")
+    }
+
+    fn journal_lock(&self) -> Result<Vec<std::fs::File>, &'static str> {
+        let mut files = Vec::new();
+        for journal in &self.journals {
+            let file = Self::lock_file(journal, "turn-journal.lock")?;
+            file.lock().map_err(|_| "turn_guard_unavailable")?;
+            files.push(file);
+        }
+        Ok(files)
+    }
+
+    fn read_unknown(&self) -> Result<HashMap<String, Option<String>>, &'static str> {
+        let _lock = self.journal_lock()?;
+        let mut combined = HashMap::new();
+        for journal in &self.journals {
+        let mut unknown = HashMap::new();
+        match std::fs::read_to_string(journal) {
+            Ok(contents) => for line in contents.lines() {
+                let entry: Value = serde_json::from_str(line).map_err(|_| "turn_guard_unavailable")?;
+                let values = entry.as_array().ok_or("turn_guard_unavailable")?;
+                let id = values.first().and_then(Value::as_str).ok_or("turn_guard_unavailable")?;
+                let is_unknown = values.get(1).and_then(Value::as_bool).ok_or("turn_guard_unavailable")?;
+                let turn = match values.get(2) { None | Some(Value::Null) => None, Some(Value::String(id)) if !id.is_empty() => Some(id.clone()), _ => return Err("turn_guard_unavailable") };
+                if values.len() > 3 { return Err("turn_guard_unavailable"); }
+                if is_unknown { unknown.insert(id.to_owned(), turn); } else { unknown.remove(id); }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
+            Err(_) => return Err("turn_guard_unavailable"),
+        }
+        for (id, turn) in unknown {
+            combined.entry(id).and_modify(|existing| { if *existing != turn { *existing = None; } }).or_insert(turn);
+        }
+        }
+        Ok(combined)
+    }
+
+    fn thread_lock(&self, id: &str) -> Result<Vec<std::fs::File>, &'static str> {
+        let hash = id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3));
+        let mut files = Vec::new();
+        for journal in &self.journals {
+            let file = Self::lock_file(journal, &format!("turn-{hash:016x}.lock"))?;
+            file.try_lock().map_err(|_| "turn_busy")?;
+            files.push(file);
+        }
+        Ok(files)
+    }
+
+    #[cfg(test)]
+    fn load(journal: PathBuf) -> Result<Self, &'static str> {
+        Self::load_many(vec![journal])
+    }
+
+    fn load_many(mut journals: Vec<PathBuf>) -> Result<Self, &'static str> {
+        journals.sort(); journals.dedup();
+        let registry = Self { state: Mutex::new(TurnState::default()), journals };
+        registry.read_unknown()?;
+        Ok(registry)
+    }
+
+    fn append(&self, id: &str, unknown: bool, turn: Option<&str>) -> Result<(), &'static str> {
+        let _lock = self.journal_lock()?;
+        for journal in &self.journals {
+            let mut file = std::fs::OpenOptions::new().create(true).append(true).open(journal).map_err(|_| "turn_guard_unavailable")?;
+            writeln!(file, "{}", serde_json::to_string(&(id, unknown, turn)).map_err(|_| "turn_guard_unavailable")?).map_err(|_| "turn_guard_unavailable")?;
+            file.sync_all().map_err(|_| "turn_guard_unavailable")?;
+        }
+        Ok(())
+    }
+
+    fn clear_unknown(&self, id: &str, turn: Option<&str>) -> Result<(), &'static str> {
+        // Each journal must contain an unknown record before any one is cleared.
+        // A crash partway through the clear then leaves another journal blocking.
+        self.append(id, true, turn)?;
+        self.append(id, false, None)
+    }
+
+    fn begin(&self, id: &str) -> Result<TurnLease<'_>, &'static str> {
+        let mut state = self.state.lock().map_err(|_| "turn_guard_unavailable")?;
+        if state.active.contains(id) { return Err("turn_busy"); }
+        let file = self.thread_lock(id)?;
+        if self.read_unknown()?.contains_key(id) { return Err("result_unknown"); }
+        state.active.insert(id.to_owned());
+        Ok(TurnLease { registry: self, id: id.to_owned(), _file: file })
+    }
+}
+
+#[tauri::command]
+fn turn_state(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<&'static str, &'static str> {
+    let state = registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
+    if state.active.contains(&id) { return Ok("busy"); }
+    let _file = match registry.thread_lock(&id) { Ok(file) => file, Err("turn_busy") => return Ok("busy"), Err(error) => return Err(error) };
+    Ok(if registry.read_unknown()?.contains_key(&id) { "unknown" } else { "ready" })
+}
+
+struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: Vec<std::fs::File> }
+
+impl TurnLease<'_> {
+    fn mark_unknown(&self) -> Result<(), &'static str> {
+        let mut state = self.registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
+        state.unknown.insert(self.id.clone());
+        self.registry.append(&self.id, true, None)
+    }
+
+    fn record_turn(&self, turn: &str) -> Result<(), &'static str> {
+        self.registry.append(&self.id, true, Some(turn))
+    }
+
+    fn complete(&self) -> Result<(), &'static str> {
+        let mut state = self.registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
+        self.registry.clear_unknown(&self.id, None)?;
+        state.unknown.remove(&self.id);
+        Ok(())
+    }
+}
+
+impl Drop for TurnLease<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.registry.state.lock() { state.active.remove(&self.id); }
+    }
+}
+
+fn 用户消息文本(item: &Value) -> Option<String> {
+    let content = item.get("content")?.as_array()?;
+    Some(content.iter().filter_map(|part| part.get("text").and_then(Value::as_str)).collect::<Vec<_>>().join("\n"))
+}
+
+fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'static str> {
+    let thread = value.pointer("/result/thread").ok_or("invalid_response")?;
+    let id = thread.get("id").and_then(Value::as_str).ok_or("invalid_response")?;
+    if id != expected_id { return Err("invalid_response"); }
+    let turns = thread.get("turns").and_then(Value::as_array).ok_or("invalid_response")?;
+    let mut entries = Vec::new();
+    let 最近成功 = turns.iter().rposition(twinny_core::codex::重试状态::已完成模型响应);
+    for (位置, turn) in turns.iter().enumerate() {
+        if let Some(items) = turn.get("items").and_then(Value::as_array) {
+            for item in items {
+                let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
+                let text = match kind {
+                    "userMessage" => 用户消息文本(item),
+                    "agentMessage" | "plan" => item.get("text").and_then(Value::as_str).map(str::to_owned),
+                    _ => None,
+                };
+                if let Some(text) = text.filter(|text| !text.is_empty()) {
+                    let (prompt, attachments) = if kind == "userMessage" {
+                        attachments::split_attached_text(&text)
+                    } else {
+                        (text.as_str(), Vec::new())
+                    };
+                    let plan_target = if kind == "plan" {
+                        turn["id"].as_str().zip(item["id"].as_str()).map(|(turn_id, item_id)| 计划执行目标 {
+                            thread_id: id.to_owned(),
+                            turn_id: turn_id.to_owned(),
+                            item_id: item_id.to_owned(),
+                        })
+                    } else { None };
+                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments, plan_target });
+                }
+            }
+        }
+        if turn.get("error").is_some_and(Value::is_object) {
+            let problem = twinny_core::codex::重试状态::会话供应商故障(turn, 最近成功.is_some_and(|之后| 之后 > 位置));
+            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new(), plan_target: None });
+        }
+    }
+    Ok(SessionHistory {
+        id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
+        recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false,
+        can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None,
+        executable_plan: plan_interaction::最新可执行计划(thread, expected_id), planning: false, entries,
+    })
+}
+
+fn retain_unexecuted_draft(thread: Option<&Value>, turn_id: &str) -> bool {
+    let Some(turn) = thread.and_then(|thread| thread.get("turns"))
+        .and_then(Value::as_array).and_then(|turns| turns.last()) else { return false; };
+    if turn["id"].as_str() != Some(turn_id) || turn["status"] != "failed" {
+        return false;
+    }
+    twinny_core::codex::重试状态::会话供应商故障(turn, false)["preserveDraft"].as_bool() == Some(true)
+}
+
+fn model_settings(value: &Value) -> Option<ModelChoice> {
+    let provider = value["modelProvider"].as_str().filter(|name| !name.is_empty())?;
+    let model = value["model"].as_str().filter(|name| !name.is_empty())?;
+    Some(ModelChoice { provider: Some(provider.to_owned()), model: model.to_owned(),
+        effort: value["reasoningEffort"].as_str().map(str::to_owned) })
+}
+
+#[tauri::command]
+async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>) -> Result<SessionHistory, &'static str> {
+    let mut 历史 = resume_session_checked(id, &registry).await?;
+    历史.can_send = 运行时.0.lock().await.contains_key(&历史.id);
+    Ok(历史)
+}
+
+async fn resume_session_checked(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let _lock = registry.thread_lock(&id)?;
+    if registry.read_unknown()?.contains_key(&id) { return Err("result_unknown"); }
+    resume_session_inner(id).await
+}
+
+async fn resume_session_inner(id: String) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
+        let response = process.request(2, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "read_failed")?;
+        parse_history(response, &id)
+    }).await.unwrap_or(Err("timeout"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    result
+}
+
+fn recovery_history(value: Value, thread_id: &str, turn_id: &str) -> Result<SessionHistory, &'static str> {
+    let thread = value.pointer("/result/thread").ok_or("result_unknown")?;
+    if thread.get("id").and_then(Value::as_str) != Some(thread_id)
+        || !matches!(thread.pointer("/status/type").and_then(Value::as_str), Some("idle" | "notLoaded")) {
+        return Err("result_unknown");
+    }
+    let turns = thread.get("turns").and_then(Value::as_array).ok_or("result_unknown")?;
+    let mut matching = turns.iter().filter(|turn| turn.get("id").and_then(Value::as_str) == Some(turn_id));
+    let turn = matching.next().ok_or("result_unknown")?;
+    let status = turn.get("status").and_then(Value::as_str).ok_or("result_unknown")?;
+    // Codex can project an unfinished historical turn as interrupted, or a
+    // non-retryable error as failed, before a terminal event is persisted.
+    if matching.next().is_some()
+        || !matches!(status, "completed" | "failed" | "interrupted")
+        || !turn.get("completedAt").and_then(Value::as_i64).is_some_and(|时间| 时间 > 0) {
+        return Err("result_unknown");
+    }
+    let status = status.to_owned();
+    let 已核验消息 = turn.get("items").and_then(Value::as_array).and_then(|items| {
+        let mut 用户消息 = items.iter().filter(|item| item.get("type").and_then(Value::as_str) == Some("userMessage"));
+        let 首条 = 用户消息.next()?;
+        if 用户消息.next().is_some() {
+            return None;
+        }
+        用户消息文本(首条)
+    });
+    let mut history = parse_history(value, thread_id).map_err(|_| "result_unknown")?;
+    history.recovered_turn_status = Some(status);
+    history.recovered_user_text = 已核验消息;
+    Ok(history)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TurnDraft {
+    text: String,
+    attachment_ids: Vec<u32>,
+    model: Option<ModelChoice>,
+    #[serde(default)]
+    plan: bool,
+    execute_plan: Option<计划执行目标>,
+}
+
+#[tauri::command]
+async fn recover_turn(
+    id: String, draft: Option<TurnDraft>, registry: tauri::State<'_, TurnRegistry>,
+    attachments: tauri::State<'_, attachments::DraftAttachments>, window: tauri::WebviewWindow,
+) -> Result<SessionHistory, &'static str> {
+    attachments::check_window(&window)?;
+    let expected = draft.and_then(|draft| attachments.prepare(&draft.text, &draft.attachment_ids).ok());
+    let mut history = recover_turn_inner(id, &registry).await?;
+    history.recovered_draft_matches = expected.is_some() && history.recovered_user_text == expected;
+    Ok(history)
+}
+
+async fn recover_turn_inner(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
+    let _lock = registry.thread_lock(&id)?;
+    let turn = registry.read_unknown()?.get(&id).cloned().flatten().ok_or("result_unknown")?;
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "result_unknown")?;
+        let response = process.request(2, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
+        recovery_history(response, &id, &turn)
+    }).await.unwrap_or(Err("result_unknown"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    let history = result?;
+    registry.clear_unknown(&id, Some(&turn))?;
+    Ok(history)
+}
+
+fn completed_turn(event: &Value, thread_id: &str, turn_id: &str) -> bool {
+    event.get("method").and_then(Value::as_str) == Some("turn/completed")
+        && event.pointer("/params/threadId").and_then(Value::as_str) == Some(thread_id)
+        && event.pointer("/params/turn/id").and_then(Value::as_str) == Some(turn_id)
+}
+
+#[derive(Clone, serde::Serialize)]
+struct LiveEvent {
+    thread_id: String,
+    turn_id: String,
+    kind: &'static str,
+    item_id: Option<String>,
+    text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval: Option<审批展示>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plan: Option<PlanProgress>,
+}
+
+fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<LiveEvent> {
+    if event.pointer("/params/threadId").and_then(Value::as_str) != Some(thread_id) { return None; }
+    let method = event.get("method").and_then(Value::as_str)?;
+    if let Some(plan) = plan_interaction::匹配计划进度(event, thread_id, turn_id) {
+        return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind: "plan_progress", item_id: None, text: None, approval: None, plan: Some(plan) });
+    }
+    let (kind, item_id, text) = match method {
+        "item/agentMessage/delta" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id) =>
+            ("delta", Some(event.pointer("/params/itemId")?.as_str()?.to_owned()), Some(event.pointer("/params/delta")?.as_str()?.to_owned())),
+        "error" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id)
+            && event.pointer("/params/willRetry").and_then(Value::as_bool) == Some(true) => ("retry_wait", None, None),
+        "turn/completed" if completed_turn(event, thread_id, turn_id) => {
+            let status = event.pointer("/params/turn/status")?.as_str()?;
+            if !matches!(status, "completed" | "failed" | "interrupted") { return None; }
+            ("terminal", None, Some(status.to_owned()))
+        },
+        _ => return None,
+    };
+    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text, approval: None, plan: None })
+}
+
+fn is_approval(value: &Value) -> bool {
+    matches!(value.get("method").and_then(Value::as_str), Some("item/commandExecution/requestApproval" | "item/fileChange/requestApproval" | "execCommandApproval" | "applyPatchApproval"))
+}
+
+struct 待中断轮次 {
+    轮次: String,
+    发送: tokio::sync::oneshot::Sender<()>,
+}
+
+#[derive(Default)]
+struct 轮次中断(Mutex<HashMap<String, 待中断轮次>>);
+
+struct 中断登记<'a> {
+    中断: &'a 轮次中断,
+    聊天: &'a str,
+}
+
+impl Drop for 中断登记<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut 活动) = self.中断.0.lock() {
+            活动.remove(self.聊天);
+        }
+    }
+}
+
+impl 轮次中断 {
+    fn 登记<'a>(
+        &'a self, 聊天: &'a str, 轮次: &str,
+    ) -> Result<(中断登记<'a>, tokio::sync::oneshot::Receiver<()>), &'static str> {
+        let mut 活动 = self.0.lock().map_err(|_| "result_unknown")?;
+        let (发送, 接收) = tokio::sync::oneshot::channel();
+        match 活动.entry(聊天.to_owned()) {
+            std::collections::hash_map::Entry::Vacant(空位) => {
+                空位.insert(待中断轮次 { 轮次: 轮次.to_owned(), 发送 });
+                Ok((中断登记 { 中断: self, 聊天 }, 接收))
+            }
+            std::collections::hash_map::Entry::Occupied(_) => Err("result_unknown"),
+        }
+    }
+
+    fn 请求(&self, 聊天: &str, 轮次: &str) -> Result<(), &'static str> {
+        let mut 活动 = self.0.lock().map_err(|_| "interrupt_unavailable")?;
+        if !活动.get(聊天).is_some_and(|登记| 登记.轮次 == 轮次) {
+            return Err("interrupt_unavailable");
+        }
+        活动.remove(聊天).ok_or("interrupt_unavailable")?.发送.send(())
+            .map_err(|_| "interrupt_unavailable")
+    }
+}
+
+#[tauri::command]
+fn interrupt_turn(id: String, turn_id: String, 中断: tauri::State<'_, 轮次中断>) -> Result<(), &'static str> {
+    中断.请求(&id, &turn_id)
+}
+
+struct 活动线程 {
+    进程: AppServerProcess,
+    请求编号: u64,
+    助理权限: Option<个人助理权限>,
+    工作目录: PathBuf,
+    配置域: Option<PathBuf>,
+    模型: Option<ModelChoice>,
+    计划模式: bool,
+}
+
+impl 活动线程 {
+    async fn 发送(
+        &mut self, 租约: &TurnLease<'_>, 聊天: &str, 文本: &str, 中断: &轮次中断, 审批: &桌面审批,
+        草稿: &TurnDraft, 回调: &(impl Fn(LiveEvent) + Sync),
+    ) -> Result<SessionHistory, &'static str> {
+        let 编号 = self.请求编号;
+        self.请求编号 = 编号.checked_add(5).ok_or("turn_guard_unavailable")?;
+        let 状态 = tokio::time::timeout(Duration::from_secs(30), self.进程.request(
+            编号, "thread/read", json!({"threadId": 聊天, "includeTurns": 草稿.execute_plan.is_some()}),
+        )).await.map_err(|_| "resume_guard_unavailable")?
+            .map_err(|_| "resume_guard_unavailable")?;
+        if 状态.pointer("/result/thread/id").and_then(Value::as_str) != Some(聊天) {
+            return Err("resume_guard_unavailable");
+        }
+        match 状态.pointer("/result/thread/status/type").and_then(Value::as_str) {
+            Some("idle") => {}
+            Some("active") => return Err("turn_busy"),
+            _ => return Err("resume_guard_unavailable"),
+        }
+        let mut 参数 = turn_start_params(聊天, 文本);
+        let 选定 = 草稿.model.as_ref();
+        if let Some(选定) = 选定 {
+            let 当前 = 状态.pointer("/result/thread").and_then(model_settings)
+                .or_else(|| self.模型.clone()).ok_or("modelSelectionChanged")?;
+            if 选定.provider != 当前.provider {
+                return Err("modelSelectionChanged");
+            }
+            let 目录模型 = model_catalog::read(模型目录程序(), &self.工作目录, self.配置域.as_deref(), Some(&当前))
+                .await.map_err(|_| "modelListUnavailable")?;
+            if !目录模型.supports(选定) { return Err("modelSelectionChanged"); }
+            选定.apply_to_turn(&mut 参数);
+        }
+        if let Some(预期) = 草稿.execute_plan.as_ref()
+            && !状态.pointer("/result/thread").is_some_and(|线程| plan_interaction::计划确认仍有效(线程, 聊天, 预期))
+        { return Err("plan_changed"); }
+        if 草稿.plan || self.计划模式 || 草稿.execute_plan.is_some() {
+            let 当前 = 状态.pointer("/result/thread").and_then(model_settings).or_else(|| self.模型.clone());
+            let 模型 = 选定.or(当前.as_ref()).ok_or("plan_unavailable")?;
+            if 草稿.plan {
+                let 能力 = tokio::time::timeout(Duration::from_secs(10), self.进程.request(编号 + 1, "collaborationMode/list", json!({})))
+                    .await.map_err(|_| "resume_guard_unavailable")?;
+                match 能力 {
+                    Ok(能力) if plan_interaction::支持计划(&能力) => {}
+                    Ok(_) | Err(twinny_core::codex::app_server::AppServerError::Remote { .. }) => return Err("plan_unavailable"),
+                    Err(_) => return Err("resume_guard_unavailable"),
+                }
+            }
+            参数["collaborationMode"] = plan_interaction::官方协作模式(草稿.plan, &模型.model, 模型.effort.as_deref());
+        }
+        租约.mark_unknown()?;
+        let mut 历史 = tokio::time::timeout(Duration::from_secs(120), 运行已绑定轮次(
+            &mut self.进程, 租约, 聊天, 参数, 编号 + 2, 中断, Some(审批), 回调,
+        )).await.unwrap_or(Err("result_unknown"))?;
+        self.计划模式 = 草稿.plan;
+        历史.planning = self.计划模式;
+        历史.model_selection_applied = 选定.map(|选定| 历史.model_settings.as_ref().is_some_and(|实际| {
+            选定.provider == 实际.provider && 选定.matches(Some(&实际.model), 实际.effort.as_deref())
+        }));
+        if 历史.model_settings.is_some() {
+            self.模型.clone_from(&历史.model_settings);
+        } else if 选定.is_none() {
+            历史.model_settings.clone_from(&self.模型);
+        }
+        Ok(历史)
+    }
+}
+
+#[derive(Default)]
+struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
+
+#[derive(Default)]
+struct 模型目录查询(tokio::sync::Mutex<()>);
+
+fn 模型目录程序() -> &'static std::path::Path {
+    std::path::Path::new(if cfg!(windows) { "codex.exe" } else { "codex" })
+}
+
+#[tauri::command]
+async fn composer_models(
+    id: Option<String>, scope: Option<ChatScope>, parent: Option<PathBuf>, window: tauri::WebviewWindow,
+    运行时: tauri::State<'_, 活动聊天>, appearance: tauri::State<'_, appearance::Appearance>,
+    gate: tauri::State<'_, 模型目录查询>,
+) -> Result<ModelCatalog, &'static str> {
+    attachments::check_window(&window)?;
+    let _request = gate.0.try_lock().map_err(|_| "modelListUnavailable")?;
+    let (path, domain, model) = if let Some(id) = id {
+        let active = 运行时.0.lock().await;
+        let thread = active.get(&id).ok_or("modelListUnavailable")?;
+        let model = thread.模型.clone().ok_or("modelListUnavailable")?;
+        (thread.工作目录.clone(), thread.配置域.clone(), Some(model))
+    } else {
+        let path = match scope {
+            Some(ChatScope::Project { directory }) => chat_scope_directory(ChatScope::Project { directory }).await?,
+            Some(ChatScope::PersonalAssistant) => {
+                personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?.工作目录
+            }
+            None => parent.or(appearance.project_root()?)
+                .or_else(|| twinny_core::project_directory::默认项目根目录().ok())
+                .ok_or("modelListUnavailable")?,
+        };
+        let path = tokio::task::spawn_blocking(move || {
+            if !path.is_absolute() { return Err("directory_invalid"); }
+            for candidate in path.ancestors() {
+                match candidate.metadata() {
+                    Ok(info) if info.is_dir() => return Ok(candidate.to_path_buf()),
+                    Ok(_) => return Err("directory_invalid"),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(directory_error(error)),
+                }
+            }
+            Err("modelListUnavailable")
+        }).await.map_err(|_| "modelListUnavailable")??;
+        (path, None, None)
+    };
+    model_catalog::read(模型目录程序(), &path, domain.as_deref(), model.as_ref())
+        .await.map_err(|_| "modelListUnavailable")
+}
+
+#[tauri::command]
+async fn send_turn(
+    id: String, draft: TurnDraft, registry: tauri::State<'_, TurnRegistry>,
+    attachments: tauri::State<'_, attachments::DraftAttachments>,
+    运行时: tauri::State<'_, 活动聊天>, 中断: tauri::State<'_, 轮次中断>, 审批: tauri::State<'_, 桌面审批>, on_event: Channel<LiveEvent>,
+    app: tauri::AppHandle, window: tauri::WebviewWindow,
+) -> Result<SessionHistory, &'static str> {
+    attachments::check_window(&window)?;
+    if id.trim().is_empty() || id.len() > 256 || draft.text.trim().is_empty() || draft.text.len() > 65536 {
+        return Err("invalid_input");
+    }
+    if draft.execute_plan.as_ref().is_some_and(|target| {
+        target.thread_id != id || target.turn_id.is_empty() || target.turn_id.len() > 256
+            || target.item_id.is_empty() || target.item_id.len() > 256
+            || draft.plan || !draft.attachment_ids.is_empty()
+    }) {
+        return Err("invalid_input");
+    }
+    let text = attachments.prepare(&draft.text, &draft.attachment_ids)?;
+    #[cfg(windows)]
+    let 生命周期 = app.state::<windows_lifecycle::生命周期>();
+    #[cfg(windows)]
+    let _命令名额 = 生命周期.接收命令()?;
+    #[cfg(not(windows))]
+    let _ = app;
+    let 租约 = registry.begin(&id)?;
+    let mut 线程 = 运行时.0.lock().await.remove(&id).ok_or("resume_guard_unavailable")?;
+    if let Some(现行权限) = 线程.助理权限 {
+        let 设置权限 = personal_workspace::个人助理目录::从环境解析()
+            .and_then(|路径| 路径.读取权限());
+        if !matches!(设置权限, Ok(选择) if 选择 == 现行权限) {
+            线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+            return Err("assistant_permission_changed");
+        }
+    }
+
+    let 发送 = |事件| { let _ = on_event.send(事件); };
+    let result = {
+        let 轮次 = 线程.发送(&租约, &id, &text, &中断, &审批, &draft, &发送);
+        #[cfg(windows)]
+        { tokio::select! { 结果 = 轮次 => 结果, _ = 生命周期.等待退出() => Err("result_unknown") } }
+        #[cfg(not(windows))]
+        { 轮次.await }
+    };
+
+    match result {
+        Ok(mut 历史) => {
+            租约.complete()?;
+            历史.can_send = true;
+            运行时.0.lock().await.insert(id, 线程);
+            Ok(历史)
+        }
+        Err(错误 @ ("turn_busy" | "modelSelectionChanged" | "modelListUnavailable" | "plan_changed" | "plan_unavailable")) => {
+            运行时.0.lock().await.insert(id, 线程);
+            Err(错误)
+        }
+        Err(错误) => {
+            线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+            Err(错误)
+        }
+    }
+}
+
+#[cfg(test)]
+async fn send_turn_inner(id: String, text: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+    send_turn_stream(id, text, registry, &|_| {}).await
+}
+
+#[cfg(test)]
+async fn send_turn_stream(id: String, text: String, registry: &TurnRegistry, emit: &(impl Fn(LiveEvent) + Sync)) -> Result<SessionHistory, &'static str> {
+    if id.trim().is_empty() || id.len() > 256 || text.trim().is_empty() || text.len() > 65536 {
+        return Err("invalid_input");
+    }
+    let lease = registry.begin(&id)?;
+    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+        .await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(120), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
+        lease.mark_unknown()?;
+        process.request_with_event_handler(2, "thread/resume", json!({"threadId": id}), |event| {
+            match event {
+                AppServerEvent::Notification(value) if value.get("method").and_then(Value::as_str) == Some("turn/started") =>
+                    Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest),
+                AppServerEvent::ServerRequest(_) => Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest),
+                _ => Ok(None),
+            }
+        }).await.map_err(|_| "result_unknown")?;
+        运行已绑定轮次(&mut process, &lease, &id, turn_start_params(&id, &text), 3, &轮次中断::default(), None, emit).await
+    }).await.unwrap_or(Err("result_unknown"));
+    if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
+    if result.is_ok() { lease.complete()?; }
+    result
+}
+
+fn turn_start_params(id: &str, text: &str) -> Value {
+    json!({"threadId": id, "input": [{"type":"text", "text": text, "text_elements": []}]})
+}
+
+async fn 运行已绑定轮次(
+    process: &mut AppServerProcess, lease: &TurnLease<'_>, id: &str, params: Value,
+    编号: u64, 中断: &轮次中断, 审批: Option<&桌面审批>, emit: &(impl Fn(LiveEvent) + Sync),
+) -> Result<SessionHistory, &'static str> {
+    let mut early = Vec::new();
+    let mut early_bytes = 0usize;
+    let mut approval = false;
+    let response = process.request_with_event_handler(编号, "turn/start", params, |event| {
+        match event {
+            AppServerEvent::ServerRequest(value) => {
+                approval = is_approval(&value);
+                Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest)
+            },
+            AppServerEvent::Notification(value) => {
+                early_bytes = early_bytes.saturating_add(value.to_string().len());
+                if early_bytes > 1024 * 1024 { return Err(twinny_core::codex::app_server::AppServerError::UnansweredServerRequest); }
+                early.push(value); Ok(None)
+            },
+            _ => Ok(None),
+        }
+    }).await.map_err(|_| if approval { "approval_unhandled" } else { "result_unknown" })?;
+    let turn_id = response.pointer("/result/turn/id").and_then(Value::as_str).ok_or("result_unknown")?.to_owned();
+    if turn_id.is_empty() { return Err("result_unknown"); }
+    lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
+    let (_登记, mut 中断请求) = 中断.登记(id, &turn_id)?;
+    let 通知 = |kind, approval| emit(LiveEvent {
+        thread_id: id.to_owned(), turn_id: turn_id.clone(), kind, item_id: None, text: None, approval, plan: None
+    });
+    通知("running", None);
+    let mut 已结束 = false;
+    let mut 已处理中断 = false;
+    let mut 等中断回执 = false;
+    let mut 待决策: Option<(approval::审批登记<'_>, tokio::sync::oneshot::Receiver<approval::审批决定>, Value)> = None;
+    let mut 等审批确认 = None;
+    let mut 文件预览 = HashMap::new();
+    for event in early {
+        已结束 |= 转发轮次通知(&event, id, &turn_id, emit, &mut 文件预览);
+    }
+    while !已结束 {
+        let 事件 = tokio::select! {
+            biased;
+            事件 = process.next_event() => 事件.map_err(|_| "result_unknown")?,
+            请求 = &mut 中断请求, if !已处理中断 => {
+                已处理中断 = true;
+                if 请求.is_ok() {
+                    process.send(&json!({
+                        "id":编号 + 1, "method":"turn/interrupt", "params":{"threadId": id, "turnId": turn_id}
+                    })).await.map_err(|_| "result_unknown")?;
+                    等中断回执 = true;
+                }
+                continue;
+            }
+            决策 = async {
+                if let Some((_, 接收, _)) = &mut 待决策 { 接收.await.ok() }
+                else { std::future::pending().await }
+            }, if 待决策.is_some() && !等中断回执 => {
+                let (_审批登记, _, 请求编号) = 待决策.take().ok_or("approval_unhandled")?;
+                let 决策 = 决策.ok_or("approval_unhandled")?;
+                process.send(&json!({"id":请求编号,"result":决策.回复()}))
+                    .await.map_err(|_| "result_unknown")?;
+                等审批确认 = Some(请求编号);
+                continue;
+            }
+        };
+        match 事件 {
+            AppServerEvent::Notification(event) => {
+                if event.get("method").and_then(Value::as_str) == Some("serverRequest/resolved")
+                    && event.pointer("/params/threadId").and_then(Value::as_str) == Some(id)
+                {
+                    let 请求 = event.pointer("/params/requestId");
+                    if 待决策.as_ref().is_some_and(|(_, _, 编号)| 请求 == Some(编号)) {
+                        待决策.take();
+                        通知("approval_resolved", None);
+                    } else if 等审批确认.is_some() && 请求 == 等审批确认.as_ref() {
+                        等审批确认 = None;
+                        通知("approval_resolved", None);
+                    }
+                }
+                已结束 = 转发轮次通知(&event, id, &turn_id, emit, &mut 文件预览);
+            }
+            AppServerEvent::Response(event) if 等中断回执 && event["id"].as_u64() == Some(编号 + 1) => {
+                等中断回执 = false;
+                match (event.get("result"), event.get("error")) {
+                    (Some(结果), None) if 结果.is_object() => {}
+                    (None, Some(错误)) if 错误.is_object() => 通知("interrupt_rejected", None),
+                    _ => return Err("result_unknown"),
+                }
+            }
+            AppServerEvent::ServerRequest(请求) => {
+                if 待决策.is_some() || 等审批确认.is_some() || 等中断回执 { return Err("approval_unhandled"); }
+                let 服务 = 审批.ok_or(if is_approval(&请求) { "approval_unhandled" } else { "result_unknown" })?;
+                let 文件 = 请求.pointer("/params/itemId").and_then(Value::as_str)
+                    .and_then(|条目| 文件预览.remove(条目));
+                let 展示 = 审批展示::解析(&请求, id, &turn_id, 文件.as_deref()).ok_or("approval_unhandled")?;
+                let (登记, 接收) = 服务.登记(id, &turn_id, &展示)?;
+                待决策 = Some((登记, 接收, 展示.request_id.clone()));
+                通知("approval", Some(展示));
+            }
+            AppServerEvent::Exited(_) | AppServerEvent::StdoutClosed => return Err("result_unknown"),
+            _ => {}
+        }
+    }
+    drop(待决策);
+    let 历史编号 = if 已处理中断 { 编号 + 2 } else { 编号 + 1 };
+    let response = process.request(历史编号, "thread/read", json!({"threadId": id, "includeTurns": true})).await.map_err(|_| "result_unknown")?;
+    let preserve_draft = retain_unexecuted_draft(response.pointer("/result/thread"), &turn_id);
+    let mut history = parse_history(response, id).map_err(|_| "result_unknown")?;
+    history.preserve_draft = preserve_draft;
+    Ok(history)
+}
+
+fn 转发轮次通知(
+    事件: &Value, 聊天: &str, 轮次: &str, 回调: &(impl Fn(LiveEvent) + Sync),
+    文件预览: &mut HashMap<String, String>,
+) -> bool {
+    if 事件.pointer("/params/threadId").and_then(Value::as_str) == Some(聊天)
+        && 事件.pointer("/params/turnId").and_then(Value::as_str) == Some(轮次)
+        && let Some(条目) = 事件.pointer("/params/item")
+        && let Some(编号) = 条目["id"].as_str().filter(|编号| !编号.is_empty() && 编号.len() <= 1024)
+    {
+        match 事件["method"].as_str() {
+            Some("item/started") if 文件预览.len() < 8 => {
+                if let Some(预览) = approval::文件审批预览(条目) { 文件预览.insert(编号.into(), 预览); }
+            }
+            Some("item/completed") => { 文件预览.remove(编号); }
+            _ => {}
+        }
+    }
+    if let Some(消息) = live_notification(事件, 聊天, 轮次) {
+        let 结束 = 消息.kind == "terminal";
+        回调(消息);
+        return 结束;
+    }
+    false
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+enum ChatScope {
+    PersonalAssistant,
+    Project { directory: PathBuf },
+}
+
+async fn chat_scope_directory(scope: ChatScope) -> Result<PathBuf, &'static str> {
+    tokio::task::spawn_blocking(move || match scope {
+        ChatScope::PersonalAssistant => personal_workspace::个人助理目录::从环境解析()
+            .and_then(|paths| paths.准备工作目录()),
+        ChatScope::Project { directory } => twinny_core::project_directory::核验现有项目目录(&directory),
+    })
+    .await
+    .map_err(|_| "working_directory_unavailable")?
+    .map_err(directory_error)
+}
+
+fn directory_error(error: std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "directory_missing",
+        std::io::ErrorKind::PermissionDenied => "directory_denied",
+        std::io::ErrorKind::InvalidInput | std::io::ErrorKind::NotADirectory => "directory_invalid",
+        std::io::ErrorKind::AlreadyExists => "directory_exists",
+        _ => "working_directory_unavailable",
+    }
+}
+
+#[tauri::command]
+async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<String>, archived: Option<bool>) -> Result<SessionPage, &'static str> {
+    let directory = chat_scope_directory(scope).await?;
+    let mut page = 查询聊天列表(Some(directory), cursor, search, archived.unwrap_or(false)).await?;
+    for session in &mut page.sessions {
+        let length = attachments::prompt_preview(&session.preview).len();
+        session.preview.truncate(length);
+    }
+    Ok(page)
+}
+
+#[tauri::command]
+async fn pick_project(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+    if window.label() != "main" { return Err("invalid_window"); }
+    let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
+    chat_scope_directory(ChatScope::Project { directory }).await.map(Some)
+}
+
+async fn select_directory(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+    use tauri_plugin_dialog::DialogExt;
+    let selected = tokio::task::spawn_blocking(move || {
+        window.dialog().file().set_parent(&window).set_title(title).blocking_pick_folder()
+    }).await.map_err(|_| "directory_unavailable")?;
+    selected.map(|path| path.into_path().map_err(|_| "directory_invalid")).transpose()
+}
+
+#[tauri::command]
+async fn pick_project_parent(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+    if window.label() != "main" { return Err("invalid_window"); }
+    let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
+    tokio::task::spawn_blocking(move || twinny_core::project_directory::核验项目根目录(&directory))
+        .await.map_err(|_| "working_directory_unavailable")?.map(Some).map_err(directory_error)
+}
+
+#[tauri::command]
+async fn allocate_project(
+    window: tauri::WebviewWindow,
+    appearance: tauri::State<'_, appearance::Appearance>,
+    parent: Option<PathBuf>,
+    name: Option<String>,
+) -> Result<PathBuf, &'static str> {
+    if window.label() != "main" { return Err("invalid_window"); }
+    let root = parent.or(appearance.project_root()?);
+    tokio::task::spawn_blocking(move || {
+        twinny_core::project_directory::分配项目目录(root.as_deref(), name.as_deref()).map_err(|error| {
+            if root.is_none() && matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory) {
+                "project_default_unavailable"
+            } else {
+                directory_error(error)
+            }
+        })
+    }).await.map_err(|_| "working_directory_unavailable")?
+}
+
+#[tauri::command]
+async fn assistant_permission(
+    window: tauri::WebviewWindow, permission: Option<个人助理权限>,
+) -> Result<Value, &'static str> {
+    attachments::check_window(&window)?;
+    tokio::task::spawn_blocking(move || -> std::io::Result<_> {
+        let 路径 = personal_workspace::个人助理目录::从环境解析()?;
+        if let Some(权限) = permission {
+            路径.保存权限(权限)?;
+        }
+        Ok(json!({"current": 路径.读取权限()?, "default": 个人助理权限::default()}))
+    })
+        .await.map_err(|_| "assistant_permission_unavailable")?
+        .map_err(|_| "assistant_permission_unavailable")
+}
+
+#[tauri::command]
+async fn new_chat(
+    scope: ChatScope, model: Option<ModelChoice>, window: tauri::WebviewWindow,
+    运行时: tauri::State<'_, 活动聊天>, app: tauri::AppHandle,
+) -> Result<SessionHistory, &'static str> {
+    attachments::check_window(&window)?;
+    #[cfg(windows)]
+    let 生命周期 = app.state::<windows_lifecycle::生命周期>();
+    #[cfg(windows)]
+    let _命令名额 = 生命周期.接收命令()?;
+    #[cfg(not(windows))]
+    let _ = app;
+    let (目录, 助理权限) = 准备聊天范围(scope).await?;
+    let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限, model.as_ref()).await?;
+    历史.can_send = true;
+    运行时.0.lock().await.insert(历史.id.clone(), 线程);
+    Ok(历史)
+}
+
+async fn 准备聊天范围(scope: ChatScope) -> Result<(PathBuf, Option<个人助理权限>), &'static str> {
+    match scope {
+        ChatScope::PersonalAssistant => tokio::task::spawn_blocking(|| {
+            let 路径 = personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?;
+            let 权限 = 路径.读取权限().map_err(|_| "assistant_permission_unavailable")?;
+            Ok::<_, &'static str>((路径.准备工作目录().map_err(directory_error)?, Some(权限)))
+        }).await.map_err(|_| "working_directory_unavailable")?,
+        项目 => Ok((chat_scope_directory(项目).await?, None)),
+    }
+}
+
+async fn 创建活动线程(
+    directory: PathBuf, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
+    selection: Option<&ModelChoice>,
+) -> Result<(SessionHistory, 活动线程), &'static str> {
+    let mut 参数 = if let Some(权限) = 助理权限 {
+        权限.codex新线程参数(&directory).map_err(directory_error)?
+    } else {
+        json!({"cwd": directory.to_str().ok_or("directory_invalid")?})
+    };
+    if let Some(selection) = selection {
+        let catalog = model_catalog::read(模型目录程序(), &directory, codex_home, None)
+            .await.map_err(|_| "modelListUnavailable")?;
+        if !catalog.supports(selection) { return Err("modelSelectionChanged"); }
+        selection.apply_to_thread(&mut 参数).map_err(|_| "modelSelectionChanged")?;
+    }
+    let mut process = AppServerProcess::spawn(
+        if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
+    ).await.map_err(|_| "engine_unavailable")?;
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
+            .await.map_err(|_| "connection_failed")?;
+        #[cfg(windows)]
+        if let Some(权限) = 助理权限 {
+            权限.核验受限沙箱(&mut process, 2).await?;
+        }
+        let response = process.request(3, "thread/start", 参数)
+            .await.map_err(|_| "request_failed")?;
+        if 助理权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果))) {
+            return Err("assistant_permission_unavailable");
+        }
+        let id = response.pointer("/result/thread/id").and_then(Value::as_str)
+            .filter(|id| !id.is_empty()).ok_or("request_failed")?.to_owned();
+        let confirmed = response.get("result").and_then(model_settings);
+        if let Some(selection) = selection
+            && !confirmed.as_ref().is_some_and(|actual| {
+                selection.provider == actual.provider && selection.matches(Some(&actual.model), actual.effort.as_deref())
+            })
+        {
+            return Err("modelSelectionChanged");
+        }
+        let mut history = parse_history(response, &id)?;
+        if confirmed.is_some() { history.model_settings = confirmed; }
+        Ok(history)
+    }).await.unwrap_or(Err("timeout"));
+    match result {
+        Ok(历史) => {
+            let 模型 = 历史.model_settings.clone();
+            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 模型, 计划模式: false }))
+        }
+        Err(错误) => {
+            process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+            Err(错误)
+        }
+    }
+}
+
+#[cfg(test)]
+async fn new_chat_in(
+    目录: PathBuf, codex目录: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
+) -> Result<SessionHistory, &'static str> {
+    let (历史, mut 线程) = 创建活动线程(目录, codex目录, 助理权限, None).await?;
+    线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
+    Ok(历史)
+}
+
+#[tauri::command]
+async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static str> {
+    查询聊天列表(None, cursor, None, false).await
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn 确认早期供应商拒绝后保留草稿且不展示原始响应() {
+        use super::*;
+        let mut response = json!({"result":{"thread":{
+            "id":"聊天","status":{"type":"idle"},"turns":[{
+                "id":"轮次","status":"failed","completedAt":123,"items":[{"type":"userMessage","content":[{"type":"text","text":"用户输入"}]}],
+                "error":{"message":"private test response","codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":401}}}
+            }]
+        }}});
+        assert!(retain_unexecuted_draft(response.pointer("/result/thread"), "轮次"));
+        assert!(!retain_unexecuted_draft(response.pointer("/result/thread"), "另一轮次"));
+        let history = parse_history(response.clone(), "聊天").unwrap();
+        assert_eq!(history.entries.last().unwrap().problem.as_ref().unwrap()["httpStatusCode"], 401);
+        assert!(!serde_json::to_string(&history).unwrap().contains("private test response"));
+        response.pointer_mut("/result/thread/turns/0/items").unwrap().as_array_mut().unwrap()
+            .push(json!({"type":"commandExecution","status":"completed"}));
+        assert!(!retain_unexecuted_draft(response.pointer("/result/thread"), "轮次"));
+    }
+
+    #[tokio::test]
+    #[ignore = "需要本机官方 Codex App Server，无需模型凭据"]
+    async fn 个人助理可在无版本库的独立目录创建官方聊天() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!(
+            "twinny-assistant-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let directory = root.join("个人 workspace");
+        let home = root.join("engine");
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::create_dir_all(&home).unwrap();
+        let config = "[features]\nhooks = false\n";
+        std::fs::write(home.join("config.toml"), config).unwrap();
+        let 结果 = new_chat_in(directory.clone(), Some(&home), Some(个人助理权限::完整访问)).await;
+        let 只读 = new_chat_in(directory.clone(), Some(&home), Some(个人助理权限::只读)).await;
+        if cfg!(windows) {
+            assert!(只读.is_ok() || matches!(只读, Err("assistant_sandbox_not_ready")));
+            println!("受限模式：{}", if 只读.is_ok() { "官方沙箱就绪" } else { "沙箱未就绪，拒绝创建" });
+        } else {
+            只读.expect("官方 App Server 应确认只读模式和审批策略");
+        }
+        let git_exists = directory.join(".git").exists();
+        let actual = std::fs::read_to_string(home.join("config.toml")).unwrap();
+        std::fs::remove_dir_all(root).unwrap();
+        let chat = 结果.expect("官方 App Server 应在无版本库的工作目录按完整访问模式创建聊天");
+        assert!(!chat.id.is_empty());
+        assert!(chat.entries.is_empty());
+        assert!(!git_exists);
+        assert_eq!(actual, config);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires configured GitHub and Kodus access"]
+    async fn actual_kody_status() {
+        use super::*;
+        let workspace = std::env::var("TWINNY_KODY_TEST_WORKSPACE").unwrap();
+        let pr = std::env::var("TWINNY_KODY_TEST_PR").unwrap().parse().unwrap();
+        let status = read_kody_inner(workspace, Some(pr), "status".into(), None, &Kody服务::default()).await.unwrap();
+        assert_eq!(status["pullRequest"]["number"], pr);
+        assert!(!status["pullRequest"]["headSha"].as_str().unwrap().is_empty());
+        println!("coverage={} prHead={} reviewedHead={}", status["coverage"], status["pullRequest"]["headSha"], status["currentEvidence"]["reviewedCommitSha"]);
+    }
+    #[tokio::test]
+    async fn 审查入口返回真实服务的状态和原始意见() {
+        use super::*;
+        let 根 = std::env::temp_dir().join(format!("twinny-desktop-review-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        std::fs::create_dir(&根).unwrap();
+        let 源码 = 根.join("fixture.rs");
+        let 程序 = 根.join(if cfg!(windows) { "fixture.exe" } else { "fixture" });
+        std::fs::write(&源码, r####"
+use std::env;
+fn main() {
+    let a: Vec<String> = env::args().collect();
+    if a.iter().any(|v| v == "graphql") {
+        println!("{}", r#"{"data":{"repository":{"pullRequest":{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/repo"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN","comments":{"nodes":[{"id":"comment","body":"original review","author":{"login":"reviewer"}}],"pageInfo":{"hasNextPage":false}},"reviews":{"nodes":[],"pageInfo":{"hasNextPage":false}},"reviewThreads":{"nodes":[],"pageInfo":{"hasNextPage":false}}}}}}"#);
+    } else if a.iter().any(|v| v == "view") {
+        println!("{}", r#"{"number":108,"headRefOid":"head","baseRefOid":"base","headRepository":{"nameWithOwner":"example/repo"},"url":"https://github.com/example/repo/pull/108","isDraft":false,"state":"OPEN"}"#);
+    } else if a.iter().any(|v| v == "reviews") {
+        println!("{}", r#"{"runs":[{"automationExecution":{"status":"success"},"codeReviewTimeline":[{"stageName":"AgentReviewStage","status":"success"}],"reviewedCommitSha":"head"}],"truncated":false}"#);
+    } else if a.iter().any(|v| v == "remote") { println!("https://github.com/example/repo.git"); }
+    else { println!("fixture"); }
+}
+"####).unwrap();
+        assert!(std::process::Command::new("rustc").arg(&源码).arg("-o").arg(&程序).output().unwrap().status.success());
+        let 服务 = Kody服务::使用程序(程序.clone(), 程序.clone(), 程序);
+        let 路径 = 根.to_string_lossy().into_owned();
+        let 状态 = read_kody_inner(路径.clone(), Some(108), "status".into(), None, &服务).await.unwrap();
+        assert_eq!(状态["pullRequest"]["headSha"], "head");
+        assert_eq!(状态["coverage"], "current");
+        let 意见 = read_kody_inner(路径, Some(108), "findings".into(), None, &服务).await.unwrap();
+        assert_eq!(意见["headSha"], "head");
+        assert_eq!(意见["findings"][0]["body"], "original review");
+        std::fs::remove_dir_all(根).unwrap();
+    }
+    #[tokio::test]
+    async fn 审查入口拒绝写入命令并明确报告服务不可用() {
+        use super::*;
+        let 根目录 = std::env::temp_dir().to_string_lossy().into_owned();
+        let 不存在 = PathBuf::from("twinny-nonexistent-kody-test-executable");
+        let 服务 = Kody服务::使用程序(不存在.clone(), 不存在.clone(), 不存在);
+        assert_eq!(read_kody_inner(根目录.clone(), Some(1), "status".into(), None, &服务).await.unwrap_err(), "review_unavailable");
+        assert_eq!(read_kody_inner(根目录.clone(), Some(1), "findings".into(), None, &服务).await.unwrap_err(), "review_unavailable");
+        assert_eq!(read_kody_inner(根目录.clone(), Some(1), "findings".into(), Some("/kody review".into()), &服务).await.unwrap_err(), "invalid_request");
+        assert_eq!(read_kody_inner(根目录, Some(0), "status".into(), None, &服务).await.unwrap_err(), "invalid_target");
+    }
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe, TWINNY_FIXTURE_MODE=resume_dispatch and TWINNY_FIXTURE_PIDS"]
+    async fn resume_dispatched_turn_blocks_new_turn() {
+        use super::*;
+        let marker = PathBuf::from(std::env::var_os("TWINNY_FIXTURE_PIDS").unwrap());
+        assert!(!marker.exists());
+        let journal = marker.with_extension("jsonl");
+        let registry = TurnRegistry::load(journal.clone()).unwrap();
+        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("result_unknown")));
+        assert!(!marker.exists());
+        assert!(matches!(TurnRegistry::load(journal).unwrap().begin("fixture-session"), Err("result_unknown")));
+    }
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=cold_read"]
+    async fn cold_session_read_does_not_resume() {
+        use super::*;
+        let history = resume_session_inner("fixture-session".into()).await.unwrap();
+        assert_eq!(history.id, "fixture-session");
+        assert_eq!(history.status.as_deref(), Some("notLoaded"));
+    }
+    #[test]
+    fn compatible_registry_honors_both_legacy_locks_and_journals() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("twinny-legacy-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("default.jsonl");
+        let b = dir.join("candidate.jsonl");
+        let old_a = TurnRegistry::load(a.clone()).unwrap();
+        let old_b = TurnRegistry::load(b.clone()).unwrap();
+        let combined = TurnRegistry::load_many(vec![b, a]).unwrap();
+        let old_lease = old_b.begin("thread").unwrap();
+        assert!(matches!(combined.begin("thread"), Err("turn_busy")));
+        drop(old_lease);
+        let lease = combined.begin("thread").unwrap();
+        assert!(matches!(old_a.begin("thread"), Err("turn_busy")));
+        assert!(matches!(old_b.begin("thread"), Err("turn_busy")));
+        lease.mark_unknown().unwrap();
+        drop(lease);
+        assert!(matches!(old_a.begin("thread"), Err("result_unknown")));
+        assert!(matches!(old_b.begin("thread"), Err("result_unknown")));
+        assert!(matches!(combined.begin("thread"), Err("result_unknown")));
+        let lease = old_a.begin("other").unwrap();
+        lease.mark_unknown().unwrap();
+        drop(lease);
+        assert!(matches!(combined.begin("other"), Err("result_unknown")));
+    }
+    #[test]
+    fn interrupted_legacy_clear_remains_unknown_after_restart() {
+        use super::*;
+        let unique = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("twinny-clear-{}-{unique}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("default.jsonl");
+        let b = dir.join("candidate.jsonl");
+        for (index, original) in [a.clone(), b.clone()].into_iter().enumerate() {
+            let id = format!("thread-{index}");
+            let old = TurnRegistry::load(original).unwrap();
+            let lease = old.begin(&id).unwrap();
+            lease.mark_unknown().unwrap();
+            lease.record_turn("turn").unwrap();
+            drop(lease);
+            let combined = TurnRegistry::load_many(vec![a.clone(), b.clone()]).unwrap();
+            combined.append(&id, true, Some("turn")).unwrap();
+            // Model a process crash after only the first legacy journal was cleared.
+            TurnRegistry::load(a.clone()).unwrap().append(&id, false, None).unwrap();
+            drop(combined);
+            let restarted = TurnRegistry::load_many(vec![a.clone(), b.clone()]).unwrap();
+            assert!(matches!(restarted.begin(&id), Err("result_unknown")));
+            assert_eq!(restarted.read_unknown().unwrap().get(&id).and_then(|v| v.as_deref()), Some("turn"));
+            let _locks = restarted.thread_lock(&id).unwrap();
+            restarted.clear_unknown(&id, Some("turn")).unwrap();
+            drop(_locks);
+            assert!(restarted.begin(&id).is_ok());
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=resume_error"]
+    async fn failed_resume_keeps_unknown_across_restart() {
+        use super::*;
+        let path = std::env::temp_dir().join(format!("twinny-resume-failure-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("result_unknown")));
+        drop(registry);
+        assert!(matches!(TurnRegistry::load(path).unwrap().begin("fixture-session"), Err("result_unknown")));
+    }
+    #[tokio::test]
+    #[ignore = "需要独立 CODEX_HOME 和本机 Codex App Server"]
+    async fn real_app_server_goal_read() {
+        use super::*;
+        assert!(std::env::var_os("TWINNY_ISOLATED_CODEX_TEST").is_some());
+        let cwd = std::env::current_dir().unwrap();
+        let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None).await.unwrap();
+        process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop-test","version":"0.1.0"},"capabilities":{"experimentalApi":true}})).await.unwrap();
+        let thread = process.request(2, "thread/start", json!({})).await.unwrap();
+        let id = thread.pointer("/result/thread/id").and_then(Value::as_str).unwrap().to_owned();
+        let empty = process.request(3, "thread/goal/get", json!({"threadId":id})).await.unwrap();
+        assert!(parse_goal(empty, &id).unwrap().is_none());
+        process.request(4, "thread/goal/set", json!({"threadId":id,"objective":"Isolated desktop goal test"})).await.unwrap();
+        process.terminate_and_wait().await.unwrap();
+        let goal = read_goal(id).await.unwrap().unwrap();
+        assert_eq!(goal.objective, "Isolated desktop goal test");
+        assert_eq!(goal.status, "active");
+        assert_eq!(goal.time_used_seconds, Some(0));
+    }
+    #[test]
+    fn goal_response_requires_matching_thread_and_distinguishes_missing() {
+        use super::*;
+        assert!(parse_goal(json!({"result":{"goal":null}}), "a").unwrap().is_none());
+        let goal = parse_goal(json!({"result":{"goal":{"threadId":"a","objective":"work","status":"active"}}}), "a").unwrap().unwrap();
+        assert_eq!((goal.objective.as_str(), goal.status.as_str()), ("work", "active"));
+        assert!(parse_goal(json!({"result":{"goal":{"threadId":"b","objective":"work","status":"active"}}}), "a").is_err());
+        assert!(parse_goal(json!({"result":{}}), "a").is_err());
+        assert!(parse_goal(json!({"result":{"goal":{"threadId":"a","status":"active"}}}), "a").is_err());
+    }
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=pages"]
+    async fn requests_next_session_page() {
+        let first = list_sessions(None).await.unwrap();
+        assert_eq!(first.sessions[0].id, "first");
+        let second = list_sessions(first.next_cursor).await.unwrap();
+        assert_eq!(second.sessions[0].id, "second");
+        assert!(second.next_cursor.is_none());
+    }
+
+    #[test]
+    fn parses_history_and_rejects_mismatched_thread() {
+        let response = json!({"result":{"thread":{"id":"a","status":{"type":"idle"},"turns":[{"items":[{"type":"userMessage","content":[{"type":"text","text":"question"}]},{"type":"agentMessage","text":"answer"}],"error":{"message":"failed"}}]}}});
+        let history = parse_history(response.clone(), "a").unwrap();
+        assert_eq!(history.entries.iter().map(|e| e.text.as_str()).collect::<Vec<_>>(), vec!["question", "answer", ""]);
+        assert_eq!(history.entries[2].problem.as_ref().unwrap()["reason"], "unknown");
+        assert!(parse_history(response, "other").is_err());
+        assert!(parse_history(json!({"result":{"thread":{"id":"a"}}}), "a").is_err());
+    }
+
+    #[test]
+    fn only_matching_turn_completion_is_accepted() {
+        let event = json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t"}}});
+        assert!(completed_turn(&event, "a", "t"));
+        assert!(!completed_turn(&event, "b", "t"));
+        assert!(!completed_turn(&event, "a", "other"));
+    }
+
+    #[test]
+    fn live_events_require_matching_thread_turn_and_explicit_status() {
+        let delta = json!({"method":"item/agentMessage/delta","params":{"threadId":"a","turnId":"t","itemId":"i","delta":"hi"}});
+        assert_eq!(live_notification(&delta, "a", "t").unwrap().text.as_deref(), Some("hi"));
+        assert!(live_notification(&delta, "b", "t").is_none());
+        assert!(live_notification(&delta, "a", "other").is_none());
+        let completed = json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"failed"}}});
+        assert_eq!(live_notification(&completed, "a", "t").unwrap().text.as_deref(), Some("failed"));
+        let invalid = json!({"method":"turn/completed","params":{"threadId":"a","turn":{"id":"t","status":"inProgress"}}});
+        assert!(live_notification(&invalid, "a", "t").is_none());
+    }
+
+    #[test]
+    fn recovery_requires_matching_persisted_terminal_turn() {
+        let base = json!({"result":{"thread":{"id":"a","status":{"type":"idle"},"turns":[{"id":"t","status":"completed","completedAt":123,"items":[]}]}}});
+        for 线程状态 in ["idle", "notLoaded"] {
+            for 终态 in ["completed", "failed", "interrupted"] {
+                let mut response = base.clone();
+                response["result"]["thread"]["status"]["type"] = json!(线程状态);
+                response["result"]["thread"]["turns"][0]["status"] = json!(终态);
+                let 历史 = recovery_history(response.clone(), "a", "t").unwrap();
+                assert_eq!(历史.recovered_turn_status.as_deref(), Some(终态));
+                assert!(!历史.can_send);
+                for 不可用时间 in [Value::Null, json!(0), json!("123")] {
+                    response["result"]["thread"]["turns"][0]["completedAt"] = 不可用时间;
+                    assert!(recovery_history(response.clone(), "a", "t").is_err());
+                }
+            }
+        }
+        let mut 带历史 = base.clone();
+        带历史["result"]["thread"]["turns"] = json!([
+            {"id":"previous","status":"completed","items":[{"type":"userMessage","content":[{"text":"旧消息"}]}]},
+            {"id":"t","status":"completed","completedAt":123,"items":[{"type":"userMessage","content":[{"text":"待核验消息"}]}]}
+        ]);
+        let 恢复 = recovery_history(带历史, "a", "t").unwrap();
+        assert_eq!(恢复.recovered_user_text.as_deref(), Some("待核验消息"));
+        assert!(recovery_history(base.clone(), "b", "t").is_err());
+        assert!(recovery_history(base.clone(), "a", "other").is_err());
+        let mut active = base.clone(); active["result"]["thread"]["status"]["type"] = json!("active");
+        assert!(recovery_history(active, "a", "t").is_err());
+        let mut pending = base.clone(); pending["result"]["thread"]["turns"][0]["status"] = json!("inProgress");
+        assert!(recovery_history(pending, "a", "t").is_err());
+        let mut duplicate = base.clone(); duplicate["result"]["thread"]["turns"].as_array_mut().unwrap().push(json!({"id":"t","status":"completed"}));
+        assert!(recovery_history(duplicate, "a", "t").is_err());
+        assert!(recovery_history(json!({"error":{"code":-1}}), "a", "t").is_err());
+    }
+
+    #[test]
+    fn turn_guard_rejects_parallel_and_persists_unknown() {
+        let path = std::env::temp_dir().join(format!("twinny-guard-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        let other_instance = TurnRegistry::load(path.clone()).unwrap();
+        let first = registry.begin("thread-a").unwrap();
+        assert!(matches!(registry.begin("thread-a"), Err("turn_busy")));
+        assert!(matches!(other_instance.begin("thread-a"), Err("turn_busy")));
+        assert!(registry.begin("thread-b").is_ok());
+        first.mark_unknown().unwrap();
+        drop(first);
+        assert!(matches!(registry.begin("thread-a"), Err("result_unknown")));
+        assert!(matches!(other_instance.begin("thread-a"), Err("result_unknown")));
+        drop(registry);
+        let reloaded = TurnRegistry::load(path.clone()).unwrap();
+        assert!(matches!(reloaded.begin("thread-a"), Err("result_unknown")));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn completed_turn_can_be_submitted_again_after_reload() {
+        let path = std::env::temp_dir().join(format!("twinny-complete-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        let lease = registry.begin("thread-a").unwrap();
+        lease.mark_unknown().unwrap();
+        lease.complete().unwrap();
+        drop(lease);
+        drop(registry);
+        assert!(TurnRegistry::load(path.clone()).unwrap().begin("thread-a").is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_engine_is_an_error() {
+        let result = AppServerProcess::spawn("twinny-nonexistent-engine-3f5967", std::env::temp_dir(), None).await;
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn unknown_session_is_never_resumed() {
+        let path = std::env::temp_dir().join(format!("twinny-no-resume-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        let lease = registry.begin("unknown-thread").unwrap();
+        lease.mark_unknown().unwrap();
+        drop(lease);
+        assert!(matches!(resume_session_checked("unknown-thread".into(), &registry).await, Err("result_unknown")));
+        assert!(matches!(registry.begin("unknown-thread"), Err("result_unknown")));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires an isolated CODEX_HOME with a real persisted session"]
+    async fn resumes_real_session_and_reports_missing_session() {
+        let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test session id");
+        let history = resume_session_inner(id.clone()).await.expect("real session resumes");
+        assert_eq!(history.id, id);
+        assert!(history.entries.iter().any(|entry| entry.text == "isolated smoke test"));
+        assert!(resume_session_inner("00000000-0000-0000-0000-000000000000".into()).await.is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated CODEX_HOME with completed and unfinished test turns"]
+    async fn checks_real_cold_turns_without_resuming_execution() {
+        let cases = [
+            ("TWINNY_TEST_SESSION_ID", "TWINNY_TEST_TURN_ID", Some("completed")),
+            ("TWINNY_TEST_INCOMPLETE_SESSION_ID", "TWINNY_TEST_INCOMPLETE_TURN_ID", None),
+        ];
+        let journal = std::env::temp_dir().join(format!("twinny-real-recovery-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(journal.clone()).unwrap();
+        for (线程变量, 轮次变量, 预期) in cases {
+            let id = std::env::var(线程变量).expect("isolated test thread");
+            let turn_id = std::env::var(轮次变量).expect("isolated test turn");
+            {
+                let lease = registry.begin(&id).unwrap();
+                lease.mark_unknown().unwrap();
+                lease.record_turn(&turn_id).unwrap();
+            }
+            let 结果 = recover_turn_inner(id.clone(), &registry).await;
+            match 预期 {
+                Some(终态) => {
+                    let 历史 = 结果.expect("persisted terminal turn");
+                    assert_eq!(历史.status.as_deref(), Some("notLoaded"));
+                    assert_eq!(历史.recovered_turn_status.as_deref(), Some(终态));
+                    assert!(!历史.can_send);
+                    assert!(registry.begin(&id).is_ok());
+                }
+                None => {
+                    assert!(matches!(结果, Err("result_unknown")));
+                    assert!(matches!(registry.begin(&id), Err("result_unknown")));
+                }
+            }
+        }
+        std::fs::remove_file(journal).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires isolated CODEX_HOME and a real persisted session"]
+    async fn sends_real_turn_in_isolated_session() {
+        let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test session id");
+        let registry = TurnRegistry::load(std::env::temp_dir().join(format!("twinny-turn-test-{}.jsonl", std::process::id()))).unwrap();
+        let result = tokio::time::timeout(Duration::from_secs(60), send_turn_inner(id, "isolated desktop execution test".into(), &registry)).await;
+        match result {
+            Ok(Ok(history)) => {
+                assert!(history.entries.iter().any(|entry| entry.text == "isolated desktop execution test"));
+                eprintln!("real turn returned history; errors: {}", history.entries.iter().filter(|entry| entry.kind == "error").count());
+            }
+            Ok(Err(error)) => panic!("real turn did not return history: {error}"),
+            Err(_) => panic!("real turn did not complete within test deadline"),
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=approval"]
+    async fn approval_is_unknown_and_cannot_be_retried() {
+        let path = std::env::temp_dir().join(format!("twinny-approval-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("approval_unhandled")));
+        assert!(matches!(send_turn_inner("fixture-session".into(), "test".into(), &registry).await, Err("result_unknown")));
+        drop(registry);
+        assert!(matches!(TurnRegistry::load(path.clone()).unwrap().begin("fixture-session"), Err("result_unknown")));
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=recovery"]
+    async fn recovery_reads_recorded_turn_without_retry() {
+        let path = std::env::temp_dir().join(format!("twinny-recover-{}.jsonl", std::process::id()));
+        let registry = TurnRegistry::load(path.clone()).unwrap();
+        let lease = registry.begin("fixture-session").unwrap();
+        lease.mark_unknown().unwrap();
+        lease.record_turn("fixture-turn").unwrap();
+        drop(lease);
+        let history = recover_turn_inner("fixture-session".into(), &registry).await.unwrap();
+        assert_eq!(history.recovered_turn_status.as_deref(), Some("failed"));
+        assert!(history.entries.iter().any(|entry| entry.kind == "error" && entry.problem.is_some()));
+        assert!(registry.begin("fixture-session").is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn 中断仅提交给匹配的活动轮次() {
+        let 中断 = super::轮次中断::default();
+        let (登记, mut 接收) = 中断.登记("chat", "active-turn").unwrap();
+        assert!(中断.请求("other-chat", "active-turn").is_err());
+        assert!(中断.请求("chat", "other-turn").is_err());
+        assert!(接收.try_recv().is_err());
+        中断.请求("chat", "active-turn").unwrap();
+        assert_eq!(接收.try_recv(), Ok(()));
+        assert!(中断.请求("chat", "active-turn").is_err());
+        drop(登记);
+        let (登记, _) = 中断.登记("chat", "next-turn").unwrap();
+        drop(登记);
+        assert!(中断.请求("chat", "next-turn").is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=stream"]
+    async fn fixture_streams_before_failed_completion() {
+        let path = std::env::temp_dir().join(format!("twinny-stream-{}.jsonl", std::process::id()));
+        let registry = std::sync::Arc::new(TurnRegistry::load(path.clone()).unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let task_registry = registry.clone();
+        let task = tokio::spawn(async move {
+            send_turn_stream("fixture-session".into(), "test".into(), &task_registry, &|event| { sender.send(event).unwrap(); }).await
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let received: Vec<_> = receiver.try_iter().collect();
+        assert!(received.iter().any(|event| event.kind == "delta" && event.text.as_deref() == Some("first")));
+        assert!(!task.is_finished());
+        assert!(task.await.unwrap().is_ok());
+        let received: Vec<_> = receiver.try_iter().collect();
+        assert!(received.iter().any(|event| event.kind == "terminal" && event.text.as_deref() == Some("failed")));
+        assert!(registry.begin("fixture-session").is_ok());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "requires blocking fixture codex.exe on PATH and TWINNY_FIXTURE_PIDS"]
+    async fn simultaneous_submissions_are_rejected() {
+        let path = std::env::temp_dir().join(format!("twinny-parallel-{}.jsonl", std::process::id()));
+        let registry = std::sync::Arc::new(TurnRegistry::load(path.clone()).unwrap());
+        let first_registry = registry.clone();
+        let task = tokio::spawn(async move { send_turn_inner("fixture-session".into(), "first".into(), &first_registry).await });
+        let pids = std::env::var("TWINNY_FIXTURE_PIDS").unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !std::path::Path::new(&pids).exists() { tokio::time::sleep(Duration::from_millis(25)).await; }
+        }).await.expect("fixture reached blocked turn");
+        assert!(matches!(send_turn_inner("fixture-session".into(), "second".into(), &registry).await, Err("turn_busy")));
+        task.abort();
+        let _ = task.await;
+        assert!(matches!(registry.begin("fixture-session"), Err("result_unknown")));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+fn main() {
+    #[cfg(windows)]
+    let 启动 = match launch_intent::取得启动入口() {
+        Ok(Some(启动)) => 启动,
+        Ok(None) => return,
+        Err(错误) => {
+            eprintln!("Twinny: {错误}");
+            std::process::exit(1);
+        }
+    };
+    let 应用 = tauri::Builder::default()
+        .manage(launch_intent::启动队列::default())
+        .manage(window_chrome::WindowChrome::default());
+    #[cfg(windows)]
+    let 应用 = 应用.manage(windows_lifecycle::生命周期::default());
+    应用
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
+        .setup(move |app| {
+            window_chrome::install(app.handle());
+            let directory = app.path().app_local_data_dir()?;
+            std::fs::create_dir_all(&directory)?;
+            let parent = directory.parent().ok_or_else(|| std::io::Error::other("data directory unavailable"))?;
+            let directories = [parent.join("com.twinny.desktop"), parent.join("com.twinny.desktop.candidate")];
+            for directory in &directories { std::fs::create_dir_all(directory)?; }
+            let registry = TurnRegistry::load_many(directories.iter().map(|path| path.join("turn-journal.jsonl")).collect())
+                .map_err(std::io::Error::other)?;
+            app.manage(registry);
+            let appearance = appearance::Appearance::load(&directory)?;
+            appearance.apply(app.handle())?;
+            app.manage(appearance);
+            #[cfg(windows)]
+            launch_intent::接收重复启动(app.handle(), 启动);
+            Ok(())
+        })
+        .manage(Kody服务::default())
+        .manage(活动聊天::default())
+        .manage(模型目录查询::default())
+        .manage(attachments::DraftAttachments::default())
+        .manage(轮次中断::default())
+        .manage(桌面审批::default())
+        .on_menu_event(|app, event| native_menu::dispatch(app, event.id().as_ref()))
+        .on_window_event(|窗口, 事件| {
+            appearance::window_event(窗口, 事件);
+            attachments::window_event(窗口, 事件);
+            #[cfg(windows)]
+            windows_lifecycle::窗口关闭(窗口, 事件);
+        })
+        .invoke_handler(tauri::generate_handler![desktop_info, respond_to_quit, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .run(tauri::generate_context!())
+        .expect("failed to run Twinny desktop");
+}

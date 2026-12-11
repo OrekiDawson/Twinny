@@ -1,0 +1,187 @@
+import { invoke } from "@tauri-apps/api/core";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Icon, type SymbolName } from "./Icon";
+import { ProviderPresets } from "./ProviderPresets";
+import { ResetSettingButton } from "./ResetSettingButton";
+import { RetrySettings } from "./RetrySettings";
+import { settingsTiming, settingsPaint } from "./settingsTiming";
+import type { LanguagePreference, ThemePreference, ThemeState } from "./theme";
+import type messages from "./messages.json";
+import { AboutSettings } from "./AboutSettings";
+import { SettingsSelect } from "./SettingsSelect";
+
+type Labels = typeof messages["en-US"];
+export const settingsPages = ["appearance", "projects", "models", "assistant", "advanced", "about"] as const;
+export type SettingsPage = typeof settingsPages[number];
+type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
+type 权限快照 = { current: 助理权限; default: 助理权限 };
+
+export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels }: {
+  page: SettingsPage; selectPage: (page: SettingsPage) => void; close: () => void;
+  appearance: ThemeState | null; unavailable: boolean; labels: Labels;
+}) {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const content = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    heading.current?.focus({ preventScroll: true });
+    settingsPaint("settings-paint");
+  }, []);
+  useLayoutEffect(() => {
+    if (content.current) content.current.scrollTop = 0;
+    heading.current?.focus({ preventScroll: true });
+  }, [page]);
+
+  const [访问过, 记录访问] = useState(() => new Set<SettingsPage>([page]));
+  useEffect(() => {
+    记录访问(旧值 => 旧值.has(page) ? 旧值 : new Set([...旧值, page]));
+  }, [page]);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (appearance && page === "appearance" && !saving) settingsPaint("settings-editable");
+  }, [appearance, page, saving]);
+
+  const [个人助理权限, 设置助理权限] = useState<权限快照>();
+  const [权限错误, 设置权限错误] = useState(false);
+  useEffect(() => {
+    if (page !== "assistant") return;
+    let 当前 = true;
+    invoke<权限快照>("assistant_permission", { permission: null }).then(
+      权限 => { if (当前) 设置助理权限(权限); },
+      () => { if (当前) 设置权限错误(true); },
+    );
+    return () => { 当前 = false; };
+  }, [page]);
+
+  async function 更新助理权限(permission: 助理权限) {
+    setSaving(true);
+    设置权限错误(false);
+    try {
+      设置助理权限(await invoke<权限快照>("assistant_permission", { permission }));
+    } catch {
+      设置权限错误(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+  const pages: { id: SettingsPage; label: string; icon: SymbolName }[] = [
+    { id: "appearance", label: labels.appearance.title, icon: "appearance" },
+    { id: "projects", label: labels.projectStorage.group, icon: "project" },
+    { id: "models", label: labels.settingsPages.models, icon: "providers" },
+    { id: "assistant", label: labels.personalAssistant, icon: "assistant" },
+    { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
+    { id: "about", label: labels.nativeMenu.about, icon: "info" },
+  ];
+
+  async function updateSettings(command: string, value: Record<string, string | null>) {
+    setSaving(true);
+    setFailed(false);
+    try {
+      await invoke(command, value);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  const setTheme = (preference: ThemePreference) => updateSettings("set_theme_preference", { preference });
+  const setLanguage = (language: LanguagePreference) =>
+    updateSettings("set_language_preference", { language });
+  const setProjectRoot = (choose: boolean) =>
+    updateSettings("set_project_root", { title: choose ? labels.projectStorage.choose : null });
+
+  return <div className="settings-route">
+    <nav className="settings-navigation" aria-label={labels.settings}>
+      <button type="button" className="navigation-item icon-label settings-back" onClick={close}>
+        <Icon name="back" /><span className="button-label">{labels.returnToWorkbench}</span>
+      </button>
+      {pages.map(item => <button key={item.id} className="navigation-item icon-label"
+        aria-current={page === item.id ? "page" : undefined} aria-controls={item.id}
+        onClick={() => { if (page !== item.id) { settingsTiming("category-click"); selectPage(item.id); settingsPaint("category-paint"); } }}><Icon name={item.icon} filled={page === item.id} />
+        <span className="button-label">{item.label}</span></button>)}
+    </nav>
+    <main className="settings-content" ref={content}>
+      <h1 ref={heading} tabIndex={-1} className="settings-title">{pages.find(item => item.id === page)?.label}</h1>
+      <section id="appearance" aria-label={labels.appearance.title} hidden={page !== "appearance"}>
+        {!appearance && !unavailable && <p role="status">{labels.loadingLocalSettings}</p>}
+        {appearance && <div className="setting-row">
+          <label htmlFor="appearance-theme">{labels.appearance.theme}</label>
+          <div className="setting-controls">
+            <SettingsSelect id="appearance-theme" label={labels.appearance.theme} disabled={saving} value={appearance.preference}
+              onChange={value => void setTheme(value as ThemePreference)} options={[
+                { value: "system", label: labels.appearance.system },
+                { value: "light", label: labels.appearance.light },
+                { value: "dark", label: labels.appearance.dark },
+              ]} />
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.appearance.theme}
+              atDefault={appearance.preference === appearance.defaultPreference} disabled={saving}
+              onReset={() => void setTheme(appearance.defaultPreference)} />
+          </div>
+        </div>}
+        {appearance && <div className="setting-row">
+          <label htmlFor="appearance-language">{labels.appearance.language}</label>
+          <div className="setting-controls">
+            <SettingsSelect id="appearance-language" label={labels.appearance.language} disabled={saving} value={appearance.language}
+              onChange={value => void setLanguage(value as LanguagePreference)} options={[
+                { value: "system", label: labels.appearance.system },
+                { value: "zh-CN", label: labels.appearance.chinese },
+                { value: "en-US", label: labels.appearance.english },
+              ]} />
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.appearance.language}
+              atDefault={appearance.language === appearance.defaultLanguage} disabled={saving}
+              onReset={() => void setLanguage(appearance.defaultLanguage)} />
+          </div>
+        </div>}
+        {(failed || unavailable) && <p role="alert">{labels.appearance.unavailable}</p>}
+      </section>
+      <section id="models" aria-label={labels.settingsPages.models} hidden={page !== "models"}>
+        {page === "models" && <ProviderPresets labels={labels.providers} retryLabels={labels.retry} />}
+      </section>
+      <section id="assistant" aria-label={labels.personalAssistant} hidden={page !== "assistant"}>
+        {个人助理权限 && <div className="setting-row">
+          <div>
+            <label htmlFor="assistant-permission">{labels.assistantPermission.title}</label>
+            <small className="settings-path" id="assistant-permission-hint">{labels.assistantPermission.notice}</small>
+          </div>
+          <div className="setting-controls">
+            <SettingsSelect id="assistant-permission" label={labels.assistantPermission.title}
+              description="assistant-permission-hint" disabled={saving} value={个人助理权限.current}
+              onChange={value => void 更新助理权限(value as 助理权限)} options={[
+                { value: "fullAccess", label: labels.assistantPermission.fullAccess },
+                { value: "workspaceWrite", label: labels.assistantPermission.workspaceWrite },
+                { value: "readOnly", label: labels.assistantPermission.readOnly },
+              ]} />
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.assistantPermission.title}
+              atDefault={个人助理权限.current === 个人助理权限.default} disabled={saving}
+              onReset={() => void 更新助理权限(个人助理权限.default)} />
+          </div>
+        </div>}
+        {!个人助理权限 && !权限错误 && <p role="status">{labels.assistantPermission.loading}</p>}
+        {权限错误 && <p role="alert">{labels.assistantPermission.unavailable}</p>}
+      </section>
+      <section id="projects" aria-label={labels.projectStorage.group} hidden={page !== "projects"}>
+        <div className="setting-row">
+          <div>
+            {labels.projectStorage.root}
+            <small className="settings-path">{appearance?.projectRoot ?? (appearance || unavailable
+              ? labels.projectStorage.unavailable : labels.loadingLocalSettings)}</small>
+          </div>
+          <div className="setting-controls">
+            <button disabled={!appearance || saving} onClick={() => void setProjectRoot(true)}>{labels.projectStorage.choose}</button>
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.projectStorage.root}
+              atDefault={appearance?.projectRootIsDefault ?? false} disabled={!appearance || saving} onReset={() => void setProjectRoot(false)} />
+          </div>
+        </div>
+        {failed && <p role="alert">{labels.projectStorage.saveFailed}</p>}
+      </section>
+      <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
+        <p className="settings-intro">{labels.retry.description}</p>
+        {(page === "advanced" || 访问过.has("advanced")) && <RetrySettings labels={labels.retry} />}
+      </section>
+      <section id="about" aria-label={labels.nativeMenu.about} hidden={page !== "about"}>
+        {page === "about" && <AboutSettings labels={labels.about} />}
+      </section>
+    </main>
+  </div>;
+}

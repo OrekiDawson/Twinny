@@ -1921,6 +1921,85 @@ impl Kody服务 {
         输出.ok().is_some_and(|内容| kody终态评论反应(&内容))
     }
 
+    pub async fn 工作台定位(
+        &self,
+        上下文: &Kody运行上下文,
+    ) -> Result<Value, Kody执行错误> {
+        let 定位 = match self.定位(&目标覆盖::default(), 上下文).await {
+            Ok(定位) => 定位,
+            Err(Kody执行错误::未选择拉取请求(候选)) => {
+                return Ok(
+                    json!({"selection": if 候选.is_empty() { "none" } else { "ambiguous" }}),
+                );
+            }
+            Err(错误) => return Err(错误),
+        };
+        let 编号 = 定位.拉取请求.编号.to_string();
+        let 输出 = self
+            .运行文本(
+                &self.gh程序,
+                &[
+                    "pr",
+                    "view",
+                    &编号,
+                    "--repo",
+                    &定位.仓库.全名(),
+                    "--json",
+                    "number,headRefOid,baseRefName,mergeStateStatus,statusCheckRollup",
+                ],
+                Some(&上下文.工作树),
+            )
+            .await?;
+        let 检查: Value = serde_json::from_str(&输出)
+            .map_err(|_| Kody执行错误::输出无效("Pull Request 检查"))?;
+        if 检查["number"].as_u64() != Some(定位.拉取请求.编号)
+            || 检查["headRefOid"].as_str() != Some(&定位.拉取请求.头提交)
+        {
+            return Err(Kody执行错误::拉取请求状态已变化);
+        }
+        let 检查列表 = 检查["statusCheckRollup"].as_array().map(|检查列表| {
+            检查列表
+                .iter()
+                .map(|项| {
+                    json!({
+                        "name": 项["name"].as_str().or_else(|| 项["context"].as_str()),
+                        "state": 项["status"].as_str().or_else(|| 项["state"].as_str()),
+                        "conclusion": 项["conclusion"].as_str().filter(|值| !值.is_empty()),
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        Ok(json!({
+            "selection": "resolved",
+            "repository": 定位.仓库.全名(),
+            "branch": 定位.分支,
+            "localHeadSha": 定位.本地头提交,
+            "pullRequest": 拉取请求协议值(&定位.拉取请求),
+            "pullRequestBase": 检查["baseRefName"].as_str(),
+            "mergeState": 检查["mergeStateStatus"].as_str(),
+            "checks": 检查列表,
+        }))
+    }
+
+    /// 仅从所打开工作树读取远端。凭据及原始 URL 不返回至界面。
+    pub async fn 工作树GitHub仓库(
+        &self,
+        工作树: &Path,
+    ) -> Result<Vec<(String, String)>, Kody执行错误> {
+        match self
+            .运行文本(
+                &self.git程序,
+                &["-C", 路径文本(工作树)?, "remote", "-v"],
+                None,
+            )
+            .await
+        {
+            Ok(输出) => Ok(读取工作树远端(&输出)),
+            Err(Kody执行错误::工作树无效) => Ok(Vec::new()),
+            Err(错误) => Err(错误),
+        }
+    }
+
     async fn 运行文本(
         &self,
         程序: &Path,
@@ -2407,6 +2486,59 @@ fn 意见分页结果(
     Ok(结果)
 }
 
+pub fn 投影工作台意见(结果: &mut Value) {
+    let Some(意见) = 结果.get_mut("findings").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for 条目 in 意见 {
+        if !matches!(条目["author"].as_str(), Some("kody-ai" | "kody-ai[bot]")) {
+            continue;
+        }
+        let Some(正文) = 条目["body"].as_str() else {
+            continue;
+        };
+        let mut 行 = 正文.lines().map(str::trim).filter(|行| !行.is_empty());
+        let Some(首行) = 行.next() else {
+            continue;
+        };
+        let 标题行 = if 首行.starts_with("![kody code-review](") {
+            首行
+                .find("**")
+                .map(|位置| &首行[位置..])
+                .or_else(|| 行.next())
+                .unwrap_or_default()
+        } else {
+            首行
+        };
+        let Some(标题) = 标题行
+            .strip_prefix("**")
+            .and_then(|值| 值.strip_suffix("**"))
+        else {
+            continue;
+        };
+        if 标题.is_empty() || 标题.chars().count() > 200 {
+            continue;
+        }
+        let 说明 = 行
+            .next()
+            .filter(|行| !行.starts_with('<') && !行.starts_with("Kody rule violation:"))
+            .map(|行| 行.chars().take(360).collect::<String>());
+        let 标题 = 标题.to_owned();
+        let 类型 = [
+            ("![Bug](", "bug"),
+            ("![Performance](", "performance"),
+            ("![Security](", "security"),
+            ("![Kody Rules](", "kody_rule"),
+            ("![Code Quality](", "code_quality"),
+        ]
+        .into_iter()
+        .find_map(|(标识, 类别)| 首行.contains(标识).then_some(类别));
+        条目["title"] = json!(标题);
+        条目["type"] = json!(类型);
+        条目["summary"] = json!(说明);
+    }
+}
+
 fn 显示意见(结果: &Value) -> String {
     let 意见 = 结果
         .get("findings")
@@ -2794,6 +2926,30 @@ pub fn 解析远端仓库(远端: &str) -> Option<仓库身份> {
         .or_else(|| 远端.strip_prefix("ssh://git@github.com/"))
         .or_else(|| 远端.strip_prefix("git@github.com:"))?;
     仓库身份::解析(路径.trim_end_matches(".git")).ok()
+}
+
+fn 读取工作树远端(输出: &str) -> Vec<(String, String)> {
+    输出
+        .lines()
+        .filter_map(|行| {
+            let (远端, 地址) = 行.split_once('\t')?;
+            let 地址 = 地址.strip_suffix(" (fetch)")?;
+            let 仓库 = 解析远端仓库(地址)?.全名();
+            let (所有者, 名称) = 仓库.split_once('/')?;
+            if 远端.is_empty()
+                || 远端.chars().any(char::is_control)
+                || !所有者
+                    .bytes()
+                    .all(|值| 值.is_ascii_alphanumeric() || 值 == b'-')
+                || !名称
+                    .bytes()
+                    .all(|值| 值.is_ascii_alphanumeric() || matches!(值, b'-' | b'.' | b'_'))
+            {
+                return None;
+            }
+            Some((远端.to_owned(), 仓库))
+        })
+        .collect()
 }
 
 fn 校验分页快照(

@@ -10,6 +10,9 @@ on:
       - "Cargo.lock"
       - "crates/**"
       - "locales/**"
+      - "desktop/**"
+      - "configs/**"
+      - "scripts/prepare_gui_fonts.py"
       - "scripts/cargo-msvc.cmd"
       - ".gitattributes"
       - ".github/workflows/rust-ci.yml"
@@ -24,6 +27,7 @@ jobs:
     outputs:
       rust: ${{ steps.paths.outputs.rust }}
       agent_lan: ${{ steps.paths.outputs.agent_lan }}
+      desktop: ${{ steps.paths.outputs.desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,9 +38,15 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          if [[ -f desktop/src-tauri/Cargo.toml ]]; then
+            desktop_present=true
+          else
+            desktop_present=false
+          fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             echo 'rust=true' >> "$GITHUB_OUTPUT"
             echo 'agent_lan=true' >> "$GITHUB_OUTPUT"
+            echo "desktop=$desktop_present" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! checked_out=$(git rev-parse --verify HEAD) ||
@@ -63,6 +73,15 @@ jobs:
           case "$result" in
             0) echo 'agent_lan=false' >> "$GITHUB_OUTPUT" ;;
             1) echo 'agent_lan=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$result" ;;
+          esac
+          set +e
+          git diff --quiet HEAD^1 HEAD -- crates desktop configs locales scripts/prepare_gui_fonts.py .github/workflows/rust-ci.yml .gitattributes
+          result=$?
+          set -e
+          case "$result" in
+            0) echo 'desktop=false' >> "$GITHUB_OUTPUT" ;;
+            1) echo "desktop=$desktop_present" >> "$GITHUB_OUTPUT" ;;
             *) exit "$result" ;;
           esac
 
@@ -105,15 +124,58 @@ jobs:
         if: needs.changes.outputs.agent_lan == 'true'
         run: cargo clippy --locked -p twinny-core --features agent-link-lan --bin twinny-agent-pair --bin twinny-agent-link -- -D warnings
 
+  desktop:
+    name: 桌面原生构建（${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version-file: "pyproject.toml"
+          enable-cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 Linux 桌面构建依赖
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+      - name: 构建前端并验证界面组件
+        shell: bash
+        run: |
+          PYTHON="$(uv run --locked python -c 'import sys; print(sys.executable)')"
+          export PYTHON
+          cd desktop
+          npm ci
+          npm run build
+          node --test tests/*.test.ts tests/*.test.mjs
+      - name: 构建原生桌面并运行宿主测试
+        run: |
+          cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+
   rust-gate:
     name: Rust 检查门禁
     if: always()
-    needs: [changes, rust]
+    needs: [changes, rust, desktop]
     runs-on: ubuntu-latest
     env:
       CHANGES_RESULT: ${{ needs.changes.result }}
       RUST_NEEDED: ${{ needs.changes.outputs.rust }}
       RUST_RESULT: ${{ needs.rust.result }}
+      DESKTOP_NEEDED: ${{ needs.changes.outputs.desktop }}
+      DESKTOP_RESULT: ${{ needs.desktop.result }}
     steps:
       - name: 核验适用的 Rust 检查
         shell: bash
@@ -122,7 +184,10 @@ jobs:
             echo '::error::无法确定 Rust 检查范围。'
             exit 1
           fi
-          if [[ "$RUST_NEEDED" == true && "$RUST_RESULT" == success ]]; then exit 0; fi
-          if [[ "$RUST_NEEDED" == false && "$RUST_RESULT" == skipped ]]; then exit 0; fi
-          echo "::error::Rust 检查状态不符合要求：需要=$RUST_NEEDED，结果=$RUST_RESULT"
-          exit 1
+          核验() {
+            if [[ "$2" == true && "$3" == success ]] || [[ "$2" == false && "$3" == skipped ]]; then return; fi
+            echo "::error::$1 检查状态不符合要求：需要=$2，结果=$3"
+            return 1
+          }
+          核验 Rust "$RUST_NEEDED" "$RUST_RESULT"
+          核验 桌面 "$DESKTOP_NEEDED" "$DESKTOP_RESULT"

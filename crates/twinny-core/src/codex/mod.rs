@@ -13,6 +13,7 @@ pub mod model_catalog;
 pub mod plan_interaction;
 pub mod provider_switch;
 pub mod thread;
+pub mod thread_catalog;
 pub mod tool_call_integrity;
 pub mod turn;
 #[path = "重试状态.rs"]

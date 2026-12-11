@@ -21,6 +21,10 @@ pub mod agent_trust;
 pub mod codex;
 pub mod command_router;
 pub mod process;
+pub mod workspace_file;
+
+#[path = "Kody外观设置.rs"]
+pub mod kody_appearance;
 #[path = "供应商目录.rs"]
 pub mod provider_catalog;
 

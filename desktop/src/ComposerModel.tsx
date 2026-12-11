@@ -1,0 +1,141 @@
+import { useEffect, useId, useRef, useState } from "react";
+import { Icon } from "./Icon";
+import { isCompositionKey } from "./composition";
+import type messages from "./messages.json";
+
+type Labels = (typeof messages)["en-US"]["composerModel"];
+export type ModelChoice = { provider: string | null; model: string; effort: string | null };
+export type ModelCatalog = { provider: string | null; configuredModel: string | null; configuredEffort: string | null;
+  catalogUnconfirmed: boolean;
+  models: { model: string; displayName: string; defaultReasoningEffort: string | null;
+    supportedReasoningEfforts: { reasoningEffort: string }[] }[] };
+type CatalogState = { status: "loading" } | { status: "error" } | { status: "ready"; catalog: ModelCatalog };
+
+export function ComposerModel({ labels, disabled, active, selection, effective, load, select, openSettings, triggerRef }: {
+  labels: Labels; disabled: boolean; active: boolean; selection: ModelChoice | null; effective: ModelChoice | null;
+  load: () => Promise<ModelCatalog>; select: (selection: ModelChoice | null) => void;
+  openSettings: () => void;
+  triggerRef?: React.RefObject<HTMLButtonElement | null>;
+}) {
+  const [open, setOpen] = useState(false);
+  const [state, setState] = useState<CatalogState | null>(null);
+  const target = useRef<HTMLDivElement>(null);
+  const internalTrigger = useRef<HTMLButtonElement>(null);
+  const trigger = triggerRef ?? internalTrigger;
+  const panel = useRef<HTMLDivElement>(null);
+  const previous = useRef(0);
+  const panelId = useId();
+  const catalog = state?.status === "ready" ? state.catalog : null;
+  const modelId = selection?.model ?? effective?.model ?? catalog?.configuredModel ?? null;
+  const chosen = catalog?.models.find(item => item.model === modelId);
+  const effortText = (effort: string) => labels.efforts[effort as keyof Labels["efforts"]] ?? effort;
+
+  async function refresh() {
+    const request = ++previous.current;
+    setState({ status: "loading" });
+    try {
+      const catalog = await load();
+      if (previous.current === request) setState({ status: "ready", catalog });
+    } catch {
+      if (previous.current === request) setState({ status: "error" });
+    }
+  }
+  useEffect(() => () => { previous.current++; }, []);
+  useEffect(() => {
+    if (!open) return;
+    function outside(event: PointerEvent) {
+      if (event.target instanceof Node && !target.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", outside);
+    return () => document.removeEventListener("pointerdown", outside);
+  }, [open]);
+
+  function toggle() {
+    if (!open && state?.status !== "loading") void refresh();
+    setOpen(!open);
+  }
+
+  const name = chosen?.displayName ?? modelId ?? labels.label;
+  const selectedEffort = selection ? selection.effort : effective?.effort ?? catalog?.configuredEffort;
+  const effort = selectedEffort ? effortText(selectedEffort) : "";
+  return <div className="composer-model" ref={target}
+    onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
+    onKeyDown={event => {
+      if (!open || isCompositionKey(event.nativeEvent)) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setOpen(false);
+        trigger.current?.focus();
+      } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+        const items = Array.from(panel.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
+        if (!items.length) return;
+        event.preventDefault();
+        const index = items.indexOf(document.activeElement as HTMLButtonElement);
+        const nextIndex = index < 0 ? (event.key === "ArrowDown" ? 0 : items.length - 1)
+          : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+        items[nextIndex].focus();
+      }
+    }}>
+    <button type="button" className="quiet-button icon-label composer-model-trigger" ref={trigger}
+      aria-label={name === labels.label ? name : [labels.label, name, effort].filter(Boolean).join(" · ")}
+      aria-expanded={open} aria-controls={open ? panelId : undefined} title={[name, effort].filter(Boolean).join(" · ")}
+      onClick={toggle}
+      onKeyDown={event => {
+        if (event.key === "ArrowDown" && !open && !isCompositionKey(event.nativeEvent)) {
+          event.preventDefault();
+          toggle();
+        }
+      }}>
+      <span className="button-label">{name}</span>
+      {effort && <span className="model-effort-current">{effort}</span>}
+      <Icon name="expand" />
+    </button>
+    {open && <div className="project-picker-menu composer-model-menu" ref={panel} id={panelId}>
+      {state?.status === "loading" && <p role="status">{labels.loading}</p>}
+      {state?.status === "error" && <>
+        <p role="status">{labels.unavailable}</p>
+        <button type="button" className="quiet-button" disabled={disabled} onClick={() => void refresh()}>{labels.retry}</button>
+      </>}
+      {!!catalog && <>
+        <button type="button" className="quiet-button icon-label" aria-current={!selection ? "true" : undefined}
+          disabled={disabled} onClick={() => select(null)}>
+          <span className="button-label">{active ? labels.inheritSession : labels.inheritConfig}</span>
+        </button>
+        {catalog.models.length === 0 && <p role="status">{catalog.catalogUnconfirmed ? labels.configOnly : labels.empty}</p>}
+        <div className="composer-model-options" role="group" aria-label={labels.label}>
+          {catalog.models.map(item => <button type="button" key={item.model} className="quiet-button icon-label"
+            disabled={disabled} aria-current={item.model === selection?.model ? "true" : undefined}
+            title={item.displayName} onClick={() => select({ provider: catalog.provider, model: item.model, effort: null })}>
+            <span className="button-label">{item.displayName}</span>
+          </button>)}
+        </div>
+        {chosen && chosen.supportedReasoningEfforts.length > 0 && <div className="composer-effort">
+          <span>{labels.reasoning}</span>
+          <div className="composer-effort-options" role="group" aria-label={labels.reasoning}>
+            <button type="button" className="quiet-button" aria-pressed={selection?.effort == null}
+              disabled={disabled}
+              onClick={() => select({ provider: catalog.provider, model: chosen.model, effort: null })}>{labels.defaultEffort}</button>
+            {chosen.supportedReasoningEfforts.map(({ reasoningEffort }) =>
+              <button type="button" className="quiet-button" key={reasoningEffort}
+                aria-pressed={selection?.effort === reasoningEffort} disabled={disabled}
+                onClick={() => select({ provider: catalog.provider, model: chosen.model, effort: reasoningEffort })}>
+                {effortText(reasoningEffort)}
+              </button>
+            )}
+          </div>
+        </div>}
+      </>}
+      <div className="composer-model-settings">
+        <button type="button" className="quiet-button icon-label" onClick={() => {
+          trigger.current?.focus({ preventScroll: true });
+          setOpen(false);
+          openSettings();
+        }}>
+          <Icon name="providers" />
+          <span className="button-label">{labels.settings}</span>
+        </button>
+      </div>
+    </div>}
+  </div>;
+}

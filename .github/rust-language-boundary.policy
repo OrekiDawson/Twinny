@@ -126,6 +126,44 @@
     "src/workspace/slug.ts": "cdb15d6fcacf4eab2412d73fc5d777789d79d726264becf41a80c3f36c1eb0de"
   },
   "allowedFiles": {
+    "desktop/vite.config.ts": "桌面前端构建与资源校验",
+    "desktop/tests/reviewMarkdown.test.mjs": "桌面展示与平台交互回归",
+    "desktop/tests/review.test.ts": "桌面展示与平台交互回归",
+    "desktop/tests/platformUx.test.ts": "桌面展示与平台交互回归",
+    "desktop/tests/live.test.ts": "桌面展示与平台交互回归",
+    "desktop/tests/keyboard.test.ts": "桌面展示与平台交互回归",
+    "desktop/src/theme.ts": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/settingsTiming.ts": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/review.ts": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/platformUx.ts": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/main.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/live.ts": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/keyboard.ts": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/composition.ts": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/TitleBar.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/SettingsSelect.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/SettingsPage.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/SessionPlan.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/SessionGoal.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ReviewPanel.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ReviewMarkdown.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/RetrySettings.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ResetSettingButton.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ProviderPresets.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ProviderFailure.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ProjectPicker.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ProjectActions.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/Icon.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/DialogActions.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ComposerModel.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/ComposerAdd.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/AssistantWorkspace.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/AboutSettings.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/prepare-gui-fonts.mjs": "桌面前端构建与资源校验",
+    "desktop/index.html": "桌面界面展示与 Tauri 交互边界",
+    "desktop/generate-theme.mjs": "桌面前端构建与资源校验",
+    "desktop/generate-brand-icons.mjs": "桌面前端构建与资源校验",
+    "desktop/build-msix.ps1": "调用 Windows SDK 打包与签名工具",
     "scripts/check-openhub-provider.py": "离线核对供应商目录的开发工具",
     "src/app/wiring.test.ts": "Rust 桥接与运行时装配边界测试",
     "src/app/wiring.ts": "Rust 原生桥接与运行时装配",
@@ -174,10 +212,15 @@
     "vitest.config.ts": "测试基础设施"
   },
   "nonCodeResources": {
+    ".gitignore": {
+      "purpose": "排除本地桌面产物与字体缓存",
+      "kind": "text",
+      "sha256": "9e03e7beac4a0522e38df295ae3dc596aa997a5ec4b931285c693d1ea14bbb9f"
+    },
     ".gitattributes": {
       "purpose": "Git 文本换行和二进制字节保留策略",
       "kind": "text",
-      "sha256": "b71d3d45b63c6b5b0de653b56683732888f22c3ade76e27fa16bb301f3341b4c"
+      "sha256": "43f0d544e1c2513ed7819ecb1e787ee661960e6d0bd55c5067d5c78ef0944166"
     }
   }
 }

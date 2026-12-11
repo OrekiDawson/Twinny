@@ -1,0 +1,120 @@
+param(
+    [Parameter(Mandatory)][string]$Stage,
+    [Parameter(Mandatory)][string]$Output,
+    [Parameter(Mandatory)][string]$Publisher,
+    [Parameter(Mandatory)][string]$SemVer,
+    [ValidateRange(0, 65534)][int]$PrereleaseSequence = 0,
+    [version]$PreviousVersion,
+    [string]$MakeAppx,
+    [string]$SigningThumbprint,
+    [switch]$UnsignedCandidate
+)
+
+$ErrorActionPreference = 'Stop'
+$Stage = (Resolve-Path -LiteralPath $Stage).Path
+$Output = [IO.Path]::GetFullPath($Output)
+if (![IO.Path]::GetExtension($Output).Equals('.msix', [StringComparison]::OrdinalIgnoreCase)) {
+    throw '输出文件须使用 .msix 后缀。'
+}
+if (!(Test-Path -LiteralPath (Join-Path $Stage 'twinny-desktop.exe') -PathType Leaf)) {
+    throw '暂存目录缺少 twinny-desktop.exe。'
+}
+if ($SemVer -notmatch '^(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})\.(0|[1-9]\d{0,4})(-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$') {
+    throw '无法映射此 SemVer。'
+}
+$major = [int]$Matches[1] + 1
+$minor = [int]$Matches[2]
+$patch = [int]$Matches[3]
+$prerelease = $Matches.ContainsKey(4)
+if ($major -gt 65535 -or $minor -gt 65535 -or $patch -gt 65535 -or
+    $prerelease -ne ($PrereleaseSequence -gt 0)) {
+    throw '版本段超出 MSIX 范围，或预发行序号未设置。'
+}
+$revision = if ($prerelease) { $PrereleaseSequence } else { 65535 }
+$Version = [version]::new($major, $minor, $patch, $revision)
+if ($PreviousVersion -and $Version -le $PreviousVersion) {
+    throw 'MSIX 版本须严格高于上一版本。'
+}
+$testOid = 'OID.2.25.311729368913984317654407730594956997722=1'
+if ($UnsignedCandidate -and ($Publisher -notlike "*$testOid" -or $SigningThumbprint)) {
+    throw 'Windows 11 未签名候选需要微软规定的独立发布者 OID。'
+}
+if (!$UnsignedCandidate) {
+    if ($Publisher -like "*$testOid" -or $SigningThumbprint -notmatch '^[0-9a-fA-F]{40}$') {
+        throw '签名候选须提供发布者和当前用户证书指纹。'
+    }
+    $cert = Get-Item -LiteralPath "Cert:/CurrentUser/My/$SigningThumbprint"
+    if (!$cert.HasPrivateKey -or $cert.Subject -cne $Publisher -or $cert.NotAfter -le (Get-Date) -or
+        $cert.NotBefore -gt (Get-Date) -or
+        @($cert.EnhancedKeyUsageList | Where-Object { [string]$_.ObjectId -eq '1.3.6.1.5.5.7.3.3' }).Count -eq 0) {
+        throw '证书须有效、包含代码签名用途及私钥，证书主题须与发布者一致。'
+    }
+}
+if (!$MakeAppx) {
+    $sdkRoot = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits/10/bin'
+    $MakeAppx = Get-ChildItem -LiteralPath $sdkRoot -Directory |
+        Where-Object { $_.Name -as [version] } |
+        Sort-Object { [version]$_.Name } -Descending |
+        ForEach-Object { Join-Path $_.FullName 'x64/MakeAppx.exe' } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
+        Select-Object -First 1
+}
+if (!$MakeAppx) { throw '找不到 Windows SDK MakeAppx。' }
+if (!$UnsignedCandidate) {
+    $signTool = Join-Path (Split-Path -Parent $MakeAppx) 'SignTool.exe'
+    if (!(Test-Path -LiteralPath $signTool -PathType Leaf)) { throw '找不到同版本 SDK SignTool。' }
+}
+if (Test-Path -LiteralPath (Join-Path $Stage 'AppxManifest.xml')) { throw '暂存目录已包含 AppxManifest.xml。' }
+if (Test-Path -LiteralPath $Output) { throw '输出文件已存在。' }
+$unexpected = @(Get-ChildItem -LiteralPath $Stage -Force | Where-Object { $_.PSIsContainer -or $_.Name -ne 'twinny-desktop.exe' -or $_.LinkType })
+if ($unexpected.Count -gt 0) { throw '候选暂存目录仅允许包含独立 GUI 构建。' }
+$relativeOutput = [IO.Path]::GetRelativePath($Stage, $Output)
+if (![IO.Path]::IsPathRooted($relativeOutput) -and !$relativeOutput.StartsWith('..\')) {
+    throw '输出文件须位于暂存目录之外。'
+}
+
+$graphics = Join-Path $PSScriptRoot 'src-tauri/icons'
+foreach ($name in @('32x32.png', '128x128.png')) {
+    if (Test-Path -LiteralPath (Join-Path $Stage $name)) { throw "暂存目录已包含 $name。" }
+    Copy-Item -LiteralPath (Join-Path $graphics $name) -Destination (Join-Path $Stage $name)
+}
+$safePublisher = [Security.SecurityElement]::Escape($Publisher)
+$manifest = @"
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+         xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+         IgnorableNamespaces="uap rescap">
+  <Identity Name="Twinny.Desktop.Candidate" Publisher="$safePublisher" Version="$Version" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>Twinny Desktop Candidate</DisplayName>
+    <PublisherDisplayName>Twinny</PublisherDisplayName>
+    <Logo>32x32.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.22000.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+  <Resources><Resource Language="en-us" /><Resource Language="zh-cn" /></Resources>
+  <Applications>
+    <Application Id="TwinnyDesktop" Executable="twinny-desktop.exe" EntryPoint="Windows.FullTrustApplication">
+      <uap:VisualElements DisplayName="Twinny Desktop Candidate"
+                         Description="Twinny development workspace"
+                         BackgroundColor="transparent" Square150x150Logo="128x128.png" Square44x44Logo="32x32.png" />
+    </Application>
+  </Applications>
+  <Capabilities><rescap:Capability Name="runFullTrust" /></Capabilities>
+</Package>
+"@
+[IO.File]::WriteAllText((Join-Path $Stage 'AppxManifest.xml'), $manifest, [Text.UTF8Encoding]::new($false))
+& $MakeAppx pack /d $Stage /p $Output
+if ($LASTEXITCODE -ne 0) { throw "MakeAppx 失败 ($LASTEXITCODE)。" }
+if (!$UnsignedCandidate) {
+    & $signTool sign /fd SHA256 /sha1 $SigningThumbprint $Output
+    if ($LASTEXITCODE -ne 0) { throw "SignTool 失败 ($LASTEXITCODE)。产物不可发布。" }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Output
+    if ($signature.SignerCertificate.Thumbprint -ne $SigningThumbprint) {
+        throw '未核实到指定签名者。产物不可发布。'
+    }
+    if ($signature.Status -ne 'Valid') { throw "候选签名未通过信任验证：$($signature.StatusMessage)" }
+}
+Get-FileHash -LiteralPath $Output -Algorithm SHA256
