@@ -35,6 +35,10 @@ function projectName(project: Project) {
   return project.project.toLowerCase() === "wowtype" ? "WowType" : project.project;
 }
 
+function 项目范围键(项目: Project) {
+  return JSON.stringify([项目.device.deviceId, 项目.project]);
+}
+
 export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null;
 }) {
@@ -75,6 +79,8 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     重试键: string; 请求编号: string; 操作: 远端任务操作;
   }>>>({});
   const sessionLoad = useRef(0);
+  const 目录请求 = useRef<Set<string>>(new Set());
+  const [读取中的目录, 设置读取中的目录] = useState<Set<string>>(new Set());
   const taskLoad = useRef(0);
   const 任务展示版本 = useRef(0);
   const 任务记录 = useRef<Awaited<ReturnType<typeof 读取远端任务记录>>>(null);
@@ -173,6 +179,10 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   }, [refresh]);
 
   async function loadSessions(project: Project, cursor: string | null) {
+    const 范围 = 项目范围键(project);
+    if (目录请求.current.has(范围)) return;
+    目录请求.current.add(范围);
+    设置读取中的目录(new Set(目录请求.current));
     const generation = ++sessionLoad.current;
     try {
       const page = await query<SessionPage>(project.device, { operation: "sessions", project: project.project, cursor });
@@ -189,6 +199,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
       } else {
         showError(error);
       }
+    } finally {
+      目录请求.current.delete(范围);
+      设置读取中的目录(new Set(目录请求.current));
     }
   }
 
@@ -385,11 +398,12 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
         !拒绝共享的设备.has(project.device.deviceId) && 已确认配对?.has(project.device.deviceId) !== false
       ).map(project =>
         <li key={project.device.deviceId}>
-          <button type="button" className="project-row" disabled={busy}
+          <button type="button" className="project-row"
+            disabled={busy || (当前项目 === project && 目录拒绝 && 读取中的目录.has(项目范围键(project)))}
             aria-pressed={当前项目 === project}
             onClick={() => {
               if (当前项目 === project) {
-                if (目录拒绝) setSessionRefresh(value => value + 1);
+                if (目录拒绝) void loadSessions(project, null);
                 return;
               }
               ++sessionLoad.current;
@@ -406,7 +420,8 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
           aria-current={item.id === session?.id ? "true" : undefined}
           onClick={() => selectSession(item)}>{item.title || item.id}</button></li>)}</ul>}
       {当前项目 && !目录不可读 && sessions?.nextCursor && <button type="button" className="quiet-button"
-        disabled={busy} onClick={() => void loadSessions(当前项目, sessions.nextCursor)}>{t.more}</button>}
+        disabled={busy || 读取中的目录.has(项目范围键(当前项目))}
+        onClick={() => void loadSessions(当前项目, sessions.nextCursor)}>{t.more}</button>}
     </div>, sidebar)}
     <section className="conversation network-workspace" aria-label={t.title} hidden={!visible}>
     <div className="conversation-content">
