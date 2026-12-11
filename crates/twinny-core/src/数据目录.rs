@@ -4,6 +4,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+pub(crate) const 设备身份文件: &str = "agent-device-identity.key";
+
 pub const 数据子目录: [&str; 7] = [
     "sessions", "config", "projects", "skills", "logs", "runtime", "cache",
 ];
@@ -38,39 +40,62 @@ pub fn 准备数据根() -> io::Result<PathBuf> {
 }
 
 pub fn 解析配置域根(数据根: &Path) -> io::Result<PathBuf> {
-    兼容配置子目录(数据根, "profiles", "managed-profiles", None)
+    let 正式目录 = 数据根.join("config/managed-profiles");
+    for 路径 in [&正式目录, &数据根.join("profiles")] {
+        if 已有目录(路径)? {
+            return Ok(路径.clone());
+        }
+    }
+    核验目录祖先(&正式目录)?;
+    Ok(正式目录)
 }
 
 pub fn 解析设备信任目录(
     数据根: &Path, 旧应用数据: Option<&Path>
 ) -> io::Result<PathBuf> {
-    兼容配置子目录(数据根, "agent-link", "agent-link", 旧应用数据)
-}
+    use crate::agent_trust::{
+        信任文件, 旧暂存文件, 旧配对代次文件, 暂存文件, 配对代次目录
+    };
 
-fn 兼容配置子目录(
-    数据根: &Path,
-    旧名称: &str,
-    正式名称: &str,
-    旧应用数据: Option<&Path>,
-) -> io::Result<PathBuf> {
-    let 正式目录 = 数据根.join("config").join(正式名称);
-    let 原一级目录 = 数据根.join(旧名称);
-    let 旧应用目录 = 旧应用数据.map(|目录| 目录.join(旧名称));
+    let 正式目录 = 数据根.join("config/agent-link");
+    let 原一级目录 = 数据根.join("agent-link");
+    let 旧应用目录 = 旧应用数据.map(|目录| 目录.join("agent-link"));
     for 目录 in [&正式目录, &原一级目录]
         .into_iter()
         .chain(旧应用目录.as_ref())
     {
-        match fs::symlink_metadata(目录) {
-            Ok(_) => {
-                核验目录祖先(目录)?;
-                return Ok(目录.clone());
+        if !已有目录(目录)? {
+            continue;
+        }
+        // 有存储痕迹即沿用原位，让身份加载器报告损坏或缺密钥，避免另建身份。
+        for 文件 in [
+            设备身份文件,
+            信任文件,
+            旧配对代次文件,
+            暂存文件,
+            配对代次目录,
+            旧暂存文件,
+        ] {
+            match fs::symlink_metadata(目录.join(文件)) {
+                Ok(_) => return Ok(目录.clone()),
+                Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
+                Err(错误) => return Err(错误),
             }
-            Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
-            Err(错误) => return Err(错误),
         }
     }
     核验目录祖先(&正式目录)?;
     Ok(正式目录)
+}
+
+fn 已有目录(目录: &Path) -> io::Result<bool> {
+    match fs::symlink_metadata(目录) {
+        Ok(_) => {
+            核验目录祖先(目录)?;
+            Ok(true)
+        }
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(错误) => Err(错误),
+    }
 }
 
 pub fn 准备独立目录(路径: PathBuf) -> io::Result<PathBuf> {
@@ -157,7 +182,7 @@ pub fn 准备子目录(父目录: &Path, 名称: &str) -> io::Result<PathBuf> {
 }
 
 #[cfg(test)]
-mod tests {
+mod 测试 {
     use super::*;
 
     #[test]
@@ -192,12 +217,18 @@ mod tests {
         assert_eq!(fs::read(&文件).unwrap(), b"original session");
         assert!(!新配置域.exists());
 
+        准备独立目录(新设备信任.clone()).unwrap();
         let 旧设备信任 = 准备子目录(&根, "agent-link").unwrap();
-        let 身份 = 旧设备信任.join("identity");
+        let 身份 = 旧设备信任.join(设备身份文件);
         fs::write(&身份, b"original identity").unwrap();
         assert_eq!(解析设备信任目录(&根, None).unwrap(), 旧设备信任);
         assert_eq!(fs::read(身份).unwrap(), b"original identity");
-        assert!(!新设备信任.exists());
+        fs::write(
+            新设备信任.join(crate::agent_trust::信任文件),
+            b"cannot discard",
+        )
+        .unwrap();
+        assert_eq!(解析设备信任目录(&根, None).unwrap(), 新设备信任);
         fs::remove_dir_all(根).unwrap();
     }
 }

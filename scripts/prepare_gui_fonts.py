@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from urllib.error import URLError
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
 
 MANIFEST = Path(__file__).with_name("gui-fonts.json")
@@ -41,7 +41,10 @@ def copy_verified(source, target, size, expected):
                 staged.write(chunk)
                 digest.update(chunk)
             if remaining or digest.hexdigest() != expected:
-                raise ValueError(f"Size or SHA-256 mismatch for {target.name}")
+                raise ValueError(
+                    f"Size or SHA-256 mismatch for {target.name} "
+                    f"(received {size - remaining} of {size} bytes)"
+                )
             staged.close()
             for attempt in range(4):
                 try:
@@ -76,8 +79,21 @@ def prepare(cache, output, offline, seed):
             elif offline:
                 raise ValueError(f"Offline build requires verified {cached.name} in {cache}")
             else:
-                with urlopen(source["url"], timeout=45) as download:
-                    copy_verified(download, cached, size, digest)
+                # A truncated CDN response is retried with revalidation; only pinned
+                # bytes are ever published to the source cache.
+                for attempt in range(3):
+                    try:
+                        headers = {"Accept-Encoding": "identity"}
+                        if attempt:
+                            headers["Cache-Control"] = "no-cache"
+                        with urlopen(Request(source["url"], headers=headers), timeout=45) as download:
+                            copy_verified(download, cached, size, digest)
+                        break
+                    except (URLError, TimeoutError, ValueError) as error:
+                        if attempt == 2:
+                            raise
+                        print(f"Retrying {cached.name}: {error}", file=sys.stderr)
+                        time.sleep(2 ** attempt)
         if target_valid:
             continue
         if member := source.get("member"):

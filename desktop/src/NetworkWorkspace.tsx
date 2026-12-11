@@ -5,7 +5,7 @@ import { containsComposingInput } from "./composition";
 import { 消息输入框 } from "./消息输入框";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
-import { 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝,
+import { 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝,
   type 远端活动页, type 远端活动记录, type 远端任务, type 远端任务页, type 远端任务操作 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
@@ -82,7 +82,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     重试键: string; 请求编号: string; 操作: 远端任务操作;
   }>>>({});
   const sessionLoad = useRef(0);
-  const 已展开页数 = useRef(1);
+  const 后续复核 = useRef<string | null>(null);
+  const 先读首页 = useRef(true);
+  const 已展开到 = useRef<string | null>(null);
   const 目录请求 = useRef<Set<string>>(new Set());
   const [读取中的目录, 设置读取中的目录] = useState<Set<string>>(new Set());
   const taskLoad = useRef(0);
@@ -120,6 +122,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     }
     if (目录不可读) {
       ++sessionLoad.current;
+      后续复核.current = null;
+      先读首页.current = true;
+      已展开到.current = null;
       setSessions(null);
       setSession(null);
       设置任务读取状态(null);
@@ -183,38 +188,30 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     return () => { active = false; window.clearTimeout(timer); };
   }, [refresh, visible]);
 
-  async function loadSessions(project: Project, cursor: string | null) {
+  async function loadSessions(project: Project, cursor: string | null, 后台 = false) {
     const 范围 = 项目范围键(project);
     if (目录请求.current.has(范围)) return;
     目录请求.current.add(范围);
     设置读取中的目录(new Set(目录请求.current));
     const generation = ++sessionLoad.current;
     try {
-      const 读页 = (下一页: string | null) =>
-        query<SessionPage>(project.device, { operation: "sessions", project: project.project, cursor: 下一页 });
-      let page = await 读页(cursor);
-      if (generation !== sessionLoad.current) return;
-      const 读过游标 = new Set([cursor]);
-      const 会话目录 = new Map(page.sessions.map(会话 => [会话.id, 会话]));
-      if (!cursor) {
-        for (let 页序 = 1; 页序 < 已展开页数.current && page.nextCursor; 页序++) {
-          if (读过游标.has(page.nextCursor)) break;
-          读过游标.add(page.nextCursor);
-          page = await 读页(page.nextCursor);
-          if (generation !== sessionLoad.current) return;
-          for (const 会话 of page.sessions) 会话目录.set(会话.id, 会话);
-        }
-      } else {
-        已展开页数.current += 1;
-      }
-      const nextCursor = 读过游标.has(page.nextCursor) ? null : page.nextCursor;
-      设置目录拒绝(false);
-      setSessions(current => {
-        const 会话 = cursor && current
-          ? new Map([...current.sessions.map(条目 => [条目.id, 条目] as const), ...会话目录])
-          : 会话目录;
-        return { ...page, nextCursor, sessions: [...会话.values()] };
+      const page = await query<SessionPage>(project.device, {
+        operation: "sessions", project: project.project, cursor,
       });
+      if (generation !== sessionLoad.current) return;
+      if (cursor && !后台) {
+        已展开到.current = page.nextCursor ?? page.sessions.at(-1)?.id ?? cursor;
+      }
+      if (后台) {
+        if (cursor && (!page.nextCursor || !已展开到.current || page.nextCursor >= 已展开到.current)) {
+          后续复核.current = null;
+        } else if (cursor || !后续复核.current || page.nextCursor === null || 后续复核.current < page.nextCursor) {
+          后续复核.current = page.nextCursor;
+        }
+        先读首页.current = !先读首页.current;
+      }
+      设置目录拒绝(false);
+      setSessions(current => 合并远端会话页(current, page, cursor));
     } catch (error) {
       if (generation !== sessionLoad.current) return;
       if (远端访问被拒绝(error)) {
@@ -234,7 +231,10 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     let active = true;
     let timer: number | undefined;
     async function refreshSessions(project: Project) {
-      await loadSessions(project, null);
+      const 候选 = 后续复核.current;
+      const 下页 = !先读首页.current && 候选 && 已展开到.current && 候选 < 已展开到.current
+        ? 候选 : null;
+      await loadSessions(project, 下页, true);
       if (active) timer = window.setTimeout(() => void refreshSessions(project), 12000);
     }
     void refreshSessions(selection);
@@ -440,7 +440,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
               }
               ++sessionLoad.current;
               setSelection(project);
-              已展开页数.current = 1;
+              后续复核.current = null;
+              先读首页.current = true;
+              已展开到.current = null;
               设置目录拒绝(false);
               setSessions(null);
               selectSession(null);

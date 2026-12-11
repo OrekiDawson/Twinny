@@ -498,7 +498,7 @@ async fn 只读预览参数(
     let mut 已处理 = std::collections::BTreeSet::new();
     let mut 有清理设置 = std::collections::BTreeMap::new();
     for 配置项 in 配置项.split_terminator('\0') {
-        let (键, 值) = 配置项.split_once('\n').ok_or("invalid_status")?;
+        let (键, 值) = 配置项.split_once('\n').unwrap_or((配置项, ""));
         let (过滤器, 项) = 键.rsplit_once('.').ok_or("invalid_status")?;
         if matches!(项, "clean" | "process") {
             有清理设置.insert((过滤器, 项), !值.is_empty());
@@ -514,7 +514,8 @@ async fn 只读预览参数(
     }
     let 已配置过滤器 = 有清理设置
         .into_iter()
-        .filter_map(|((过滤器, _), 存在)| 存在.then(|| 过滤器["filter.".len()..].to_owned()))
+        .filter(|(_, 存在)| *存在)
+        .map(|((过滤器, _), _)| 过滤器["filter.".len()..].to_owned())
         .collect();
     Ok((参数, 已配置过滤器))
 }
@@ -842,12 +843,20 @@ mod tests {
                 "filter.preview.process",
                 "twinny-nonexistent-preview-filter",
             ),
-            ("filter.preview.required", "true"),
         ] {
             text(&git, &directory, ["config", "--local", 键, 值], 4096)
                 .await
                 .unwrap();
         }
+        use std::io::Write;
+        let mut 配置 = std::fs::OpenOptions::new()
+            .append(true)
+            .open(directory.join(".git/config"))
+            .unwrap();
+        配置
+            .write_all(b"\n[filter \"preview\"]\n required\n")
+            .unwrap();
+        drop(配置);
         std::fs::write(directory.join(新路径), "visible raw text\n").unwrap();
         let 状态 = repository(&git, &directory).await.unwrap().unwrap();
         assert!(

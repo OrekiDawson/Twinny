@@ -43,6 +43,23 @@ export function 合并远端活动(上次: 远端活动记录, 页: 远端活动
   }
   return { ...上次, 条目, 待衔接: 缺失条目, 游标: Math.max(上次.游标, 页.nextCursor), 缺失: 上次.缺失 || 页.lost };
 }
+type 远端会话页<会话> = { project: string; sessions: 会话[]; nextCursor: string | null };
+
+export function 合并远端会话页<会话 extends { id: string }>(
+  已读: 远端会话页<会话> | null, 本页: 远端会话页<会话>, 游标: string | null,
+): 远端会话页<会话> {
+  if (!已读 || 已读.project !== 本页.project) return 本页;
+  const 下页边界 = 本页.nextCursor;
+  const 保留 = 已读.sessions.filter(条目 =>
+    (游标 !== null && 条目.id <= 游标) || (下页边界 !== null && 条目.id > 下页边界));
+  const 已加载的末尾 = 已读.nextCursor ?? 已读.sessions.at(-1)?.id;
+  const nextCursor = 下页边界 && 已加载的末尾 && 下页边界 < 已加载的末尾 ? 已读.nextCursor : 下页边界;
+  const 合并 = new Map([...保留, ...本页.sessions].map(条目 => [条目.id, 条目]));
+  // 服务端按规范会话 ID 分页；未复核的历史保留到对应区间刷新。
+  return { ...本页, nextCursor, sessions: [...合并.values()].sort((甲, 乙) =>
+    甲.id === 乙.id ? 0 : 甲.id < 乙.id ? -1 : 1) };
+}
+
 type 远端任务记录 = { 页: Map<string | null, 远端任务页>; 上次历史游标: string | null | undefined; 任务: 远端任务[] };
 const 远端任务终态 = new Set(["completed", "cancelled", "runtimeUnsupported", "commandSandboxUnavailable", "rejected"]);
 const 远端任务最多页数 = 32; // 宿主最多保存 256 条回执，每页最多八条。
@@ -64,6 +81,30 @@ export function 远端任务重试键(目标: string[], 操作: 远端任务操�
 }
 
 export async function 读取远端任务记录(
+  上次: 远端任务记录 | null,
+  读页: (游标: string | null) => Promise<远端任务页>,
+  仍在观察: () => boolean,
+): Promise<远端任务记录 | null> {
+  const 历史游标失效 = Symbol();
+  const 取页 = async (游标: string | null, 已重试: boolean) => {
+    try {
+      return await 读页(游标);
+    } catch (故障) {
+      if (游标 !== null && 故障 === "accessDenied") {
+        throw 已重试 ? "runtimeUnavailable" : 历史游标失效;
+      }
+      throw 故障;
+    }
+  };
+  try {
+    return await 扫描任务页(上次, 游标 => 取页(游标, false), 仍在观察);
+  } catch (故障) {
+    if (故障 !== 历史游标失效) throw 故障;
+    return 扫描任务页(null, 游标 => 取页(游标, true), 仍在观察);
+  }
+}
+
+async function 扫描任务页(
   上次: 远端任务记录 | null,
   读页: (游标: string | null) => Promise<远端任务页>,
   仍在观察: () => boolean,

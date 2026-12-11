@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { updateLive, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝,
+import { updateLive, 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝,
   type LiveEvent, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
 
 test("renders incremental output and preserves failed and approval states", () => {
@@ -51,6 +51,26 @@ test("轮询重新读取远端任务首页并更新第九轮", async () => {
   assert.deepEqual(请求, [null, "8", null, "8"]);
   assert.equal(后续结果?.任务.length, 9);
   assert.equal(后续结果?.任务.at(-1)?.turnStatus, "completed");
+});
+
+test("宿主淘汰历史回执后重新查询首页，只有首页拒绝才报告撤权", async () => {
+  const 请求: Array<string | null> = [];
+  const 读页 = async (游标: string | null): Promise<远端任务页> => {
+    请求.push(游标);
+    if (游标 === "已淘汰") throw "accessDenied";
+    return { sessionId: "远端", tasks: [], nextCursor: 请求.length === 1 ? "已淘汰" : null };
+  };
+  assert.deepEqual((await 读取远端任务记录(null, 读页, () => true))?.任务, []);
+  assert.deepEqual(请求, [null, "已淘汰", null]);
+
+  const 首页拒绝 = async (): Promise<远端任务页> => { throw "accessDenied"; };
+  await assert.rejects(读取远端任务记录(null, 首页拒绝, () => true), 故障 => 故障 === "accessDenied");
+
+  const 历史持续变化 = async (游标: string | null): Promise<远端任务页> => {
+    if (游标) throw "accessDenied";
+    return { sessionId: "远端", tasks: [], nextCursor: "已淘汰" };
+  };
+  await assert.rejects(读取远端任务记录(null, 历史持续变化, () => true), 故障 => 故障 === "runtimeUnavailable");
 });
 
 test("离开远端会话时停止分页，循环游标也会结束查询", async () => {
@@ -147,4 +167,17 @@ test("轮流复核未知历史，每次仍查询末页的活动轮次", async ()
   assert.deepEqual(请求, [null, "旧任务一", "旧任务二", "旧任务三", "已完成", null, "已完成", null, "旧任务一", "已完成"]);
   assert.equal(后续结果?.任务[0].state, "completed");
   assert.deepEqual(第三次结果?.任务, 后续结果?.任务);
+});
+
+test("分段刷新远端会话时保留未复核历史和手动分页游标", () => {
+  const 页 = (ids: string[], nextCursor: string | null) =>
+    ({ project: "WowType", sessions: ids.map(id => ({ id })), nextCursor });
+  const 已展开 = 页(["1", "2", "3", "4", "5", "6"], "6");
+  const 刷新首页 = 合并远端会话页(已展开, 页(["0", "2"], "2"), null);
+  assert.deepEqual(刷新首页, 页(["0", "2", "3", "4", "5", "6"], "6"));
+  const 刷新历史 = 合并远端会话页(刷新首页, 页(["3", "5"], "5"), "2");
+  assert.deepEqual(刷新历史, 页(["0", "2", "3", "5", "6"], "6"));
+  const 确认新末页 = 合并远端会话页(刷新历史, 页(["7"], null), "5");
+  assert.deepEqual(确认新末页, 页(["0", "2", "3", "5", "7"], null));
+  assert.deepEqual(合并远端会话页(确认新末页, 页([], null), null), 页([], null));
 });
