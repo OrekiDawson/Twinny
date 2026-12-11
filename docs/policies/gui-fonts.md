@@ -11,7 +11,7 @@
 ## 构建
 
 - [锁定清单](../../scripts/gui-fonts.json)记录官网地址、压缩包和原始文件的 SHA-256 与字节数。构建脚本仅从校验通过的缓存提取已锁定成员。更新资源前核对上游版本和适用许可。
-- 构建机器需要 Python 3.8 或更新版本。从仓库根目录执行 `python scripts/prepare_gui_fonts.py --out <资源目录>` 准备待打包的字体。缓存默认在用户目录下 `.cache/twinny/font-sources`，也可用 `--cache` 或 `TWINNY_FONT_CACHE` 指定。用 `--seed <已取得的官方资源目录>` 导入压缩包和许可证。离线构建可追加 `--offline` 或设置 `TWINNY_FONT_OFFLINE=1`，缺少已校验资源时构建失败。
+- 过渡期按[工程工具规范](ci-release.md#工程工具的-rust-迁移)使用锁定的 Python 工具链。从仓库根目录执行 `uv run --locked python scripts/prepare_gui_fonts.py --out <资源目录>` 准备待打包的字体。缓存默认在用户目录下 `.cache/twinny/font-sources`，也可用 `--cache` 或 `TWINNY_FONT_CACHE` 指定。用 `--seed <已取得的官方资源目录>` 导入压缩包和许可证。离线构建可追加 `--offline` 或设置 `TWINNY_FONT_OFFLINE=1`，缺少已校验资源时构建失败。
 - 生成的字体资源随应用包交付，从应用私有资源目录或同源应用资源加载。首启不向字体供应商或 CDN 下载。发行资产不得附带单独的 MiSans 字体下载项。各端共用清单和缓存校验逻辑，平台适配层按原生机制加载及映射。Android 和其他发布容器的接入随相应入口验收。
 
 ## 证据
