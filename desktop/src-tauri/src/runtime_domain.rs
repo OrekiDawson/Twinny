@@ -35,7 +35,9 @@ impl 运行域 {
         选择目录("cache", 应用目录(&系统路径.app_cache_dir()?)?)?;
         #[cfg(target_os = "macos")]
         选择目录("logs", 应用目录(&系统路径.app_log_dir()?)?)?;
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(windows)]
+        let 日志目录 = 准备子目录(&数据目录, "logs")?;
+        #[cfg(target_os = "linux")]
         准备子目录(&数据目录, "logs")?;
         let 配置域根 = 准备子目录(&数据目录, "profiles")?;
         let 配置域名称 = std::env::var("TWINNY_PROFILE").unwrap_or_else(|_| "default".into());
@@ -80,9 +82,18 @@ impl 运行域 {
             指定引擎,
         };
         #[cfg(windows)]
-        if 运行域.指定引擎.is_none() && 运行域.内嵌运行时.join("bin/codex.exe").is_file()
+        if 运行域.指定引擎.is_none()
+            && 运行域.内嵌运行时.join("bin/codex.exe").is_file()
+            && let Err(错误) = 初始化受限沙箱配置(&运行域.引擎配置目录)
         {
-            初始化受限沙箱配置(&运行域.引擎配置目录)?;
+            use std::io::Write;
+            if let Ok(mut 日志) = fs::OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(日志目录.join("sandbox-initialization.log"))
+            {
+                let _ = writeln!(日志, "受限沙箱初始化失败：{错误}");
+            }
         }
         Ok(运行域)
     }
@@ -151,7 +162,16 @@ fn 初始化受限沙箱配置(配置域: &Path) -> io::Result<()> {
         .write_all(b"[windows]\nsandbox = \"mxc\"\n")
         .and_then(|()| 文件.sync_all());
     drop(文件);
-    let 发布 = 写入.and_then(|()| twinny_core::持久发布新文件(&暂存, &配置));
+    let 发布 = 写入.and_then(|()| {
+        twinny_core::持久发布新文件(&暂存, &配置).or_else(|错误| {
+            if 错误.kind() == io::ErrorKind::PermissionDenied {
+                // 可创建但不可重命名的目录可以尝试原子创建同一个已落盘文件的链接。
+                fs::hard_link(&暂存, &配置)
+            } else {
+                Err(错误)
+            }
+        })
+    });
     let _ = fs::remove_file(暂存);
     match 发布 {
         Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => Ok(()),
