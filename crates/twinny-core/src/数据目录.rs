@@ -55,7 +55,7 @@ pub struct 受管配置域 {
     pub 引擎目录: PathBuf,
 }
 
-pub fn 准备受管配置域(
+fn 受管配置域路径(
     数据根: &Path,
     配置域根: &Path,
     名称: &str,
@@ -67,13 +67,27 @@ pub fn 准备受管配置域(
             "invalid Twinny profile",
         ));
     }
-    let 目录 = 准备子目录(配置域根, 名称)?;
+    let 目录 = 配置域根.join(名称);
     // 沿用默认域的原生 sessions 和已有自定义数据根、独立域的存放位置。
     let 引擎目录 = if 名称 == "default" && !自定义数据根 {
         数据根.to_path_buf()
     } else {
-        准备子目录(&目录, "codex")?
+        目录.join("codex")
     };
+    Ok(受管配置域 {
+        目录, 引擎目录
+    })
+}
+
+pub fn 准备受管配置域(
+    数据根: &Path,
+    配置域根: &Path,
+    名称: &str,
+    自定义数据根: bool,
+) -> io::Result<受管配置域> {
+    let 受管 = 受管配置域路径(数据根, 配置域根, 名称, 自定义数据根)?;
+    let 目录 = 准备独立目录(受管.目录)?;
+    let 引擎目录 = 准备独立目录(受管.引擎目录)?;
     准备子目录(&引擎目录, "sessions")?;
     Ok(受管配置域 {
         目录, 引擎目录
@@ -81,7 +95,30 @@ pub fn 准备受管配置域(
 }
 
 pub fn 打开指定受管配置域(名称: &str) -> io::Result<受管配置域> {
-    if !核验配置域名称(名称) {
+    let 数据根 = 解析数据根()?;
+    核验独立目录(&数据根)?;
+    let 配置域根 = 解析配置域根(&数据根)?;
+    let 受管 = 受管配置域路径(
+        &数据根,
+        &配置域根,
+        名称,
+        std::env::var_os("TWINNY_DATA_DIR").is_some(),
+    )?;
+    if !已有目录(&受管.目录)?
+        || !已有目录(&受管.引擎目录.join("sessions"))?
+        || (名称.starts_with("import-")
+            && crate::codex::会话导入::读取导入概要(&受管.目录)?.is_none())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "Twinny profile not found",
+        ));
+    }
+    Ok(受管)
+}
+
+pub fn 初始化指定受管配置域(名称: &str) -> io::Result<受管配置域> {
+    if !核验配置域名称(名称) || 名称.starts_with("import-") {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid Twinny profile",
@@ -90,16 +127,6 @@ pub fn 打开指定受管配置域(名称: &str) -> io::Result<受管配置域> 
     let 自定义数据根 = std::env::var_os("TWINNY_DATA_DIR").is_some();
     let 数据根 = 准备数据根()?;
     let 配置域根 = 准备独立目录(解析配置域根(&数据根)?)?;
-    if 名称.starts_with("import-") {
-        let 导入目录 = 配置域根.join(名称);
-        核验目录祖先(&导入目录)?;
-        if crate::codex::会话导入::读取导入概要(&导入目录)?.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "imported Twinny profile not found",
-            ));
-        }
-    }
     准备受管配置域(&数据根, &配置域根, 名称, 自定义数据根)
 }
 
@@ -165,20 +192,25 @@ fn 已有目录(目录: &Path) -> io::Result<bool> {
 }
 
 pub fn 准备独立目录(路径: PathBuf) -> io::Result<PathBuf> {
+    核验独立目录(&路径)?;
+    fs::create_dir_all(&路径)?;
+    let 规范路径 = 路径.canonicalize()?;
+    核验目录祖先(&规范路径)?;
+    Ok(规范路径)
+}
+
+fn 核验独立目录(路径: &Path) -> io::Result<()> {
     if !路径.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "expected absolute Twinny directory",
         ));
     }
-    核验目录祖先(&路径)?;
+    核验目录祖先(路径)?;
     if let Some(外部路径) = std::env::var_os("CODEX_HOME").filter(|路径| !路径.is_empty()) {
-        核验外部域隔离(&路径, &std::path::absolute(外部路径)?)?;
+        核验外部域隔离(路径, &std::path::absolute(外部路径)?)?;
     }
-    fs::create_dir_all(&路径)?;
-    let 规范路径 = 路径.canonicalize()?;
-    核验目录祖先(&规范路径)?;
-    Ok(规范路径)
+    Ok(())
 }
 
 pub fn 核验外部域隔离(受管目录: &Path, 外部目录: &Path) -> io::Result<()> {

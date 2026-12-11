@@ -167,7 +167,7 @@ pub(crate) fn 读取有效启动配置域(
     配置: &Path, 配置域根: &Path
 ) -> io::Result<String> {
     let 名称 = 读取启动配置域(配置)?;
-    if !配置域可选(配置域根, &名称) {
+    if 可选配置域(配置域根, &名称).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "所选启动配置域不可用",
@@ -176,24 +176,31 @@ pub(crate) fn 读取有效启动配置域(
     Ok(名称)
 }
 
-pub(crate) fn 配置域可选(根: &Path, 名称: &str) -> bool {
+pub(crate) fn 可选配置域(
+    根: &Path,
+    名称: &str,
+) -> Option<Option<twinny_core::codex::会话导入::导入概要>> {
     if !核验配置域名称(名称) {
-        return false;
+        return None;
     }
     if 名称 == "default" {
-        return true;
+        return Some(None);
     }
     let 目录 = 根.join(名称);
     if !目录.symlink_metadata().is_ok_and(|属性| 属性.is_dir()) {
-        return false;
+        return None;
     }
     if 名称.starts_with("import-") {
-        return twinny_core::codex::会话导入::读取导入概要(&目录).is_ok_and(|记录| 记录.is_some());
+        return twinny_core::codex::会话导入::读取导入概要(&目录)
+            .ok()
+            .flatten()
+            .map(Some);
     }
     let 引擎目录 = 目录.join("codex");
     [&引擎目录, &引擎目录.join("sessions")]
         .into_iter()
         .all(|路径| 路径.symlink_metadata().is_ok_and(|属性| 属性.is_dir()))
+        .then_some(None)
 }
 
 fn 读取启动配置域(配置: &Path) -> io::Result<String> {
@@ -288,10 +295,10 @@ mod tests {
             .unwrap()
             .join(format!("twinny-select-managed-{}", std::process::id()));
         fs::create_dir(&目录).unwrap();
-        assert!(!配置域可选(&目录, "wowtype"));
-        assert!(!配置域可选(&目录, "../unrelated"));
+        assert!(可选配置域(&目录, "wowtype").is_none());
+        assert!(可选配置域(&目录, "../unrelated").is_none());
         fs::create_dir_all(目录.join("wowtype/codex/sessions")).unwrap();
-        assert!(配置域可选(&目录, "wowtype"));
+        assert!(可选配置域(&目录, "wowtype").is_some());
         let 启动 = 目录.join("selection");
         fs::write(
             &启动, "wowtype
@@ -300,7 +307,7 @@ mod tests {
         .unwrap();
         assert_eq!(读取有效启动配置域(&启动, &目录).unwrap(), "wowtype");
         fs::create_dir_all(目录.join("import-invalid/codex/sessions")).unwrap();
-        assert!(!配置域可选(&目录, "import-invalid"));
+        assert!(可选配置域(&目录, "import-invalid").is_none());
         fs::remove_dir_all(目录).unwrap();
     }
 

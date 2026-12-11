@@ -11,10 +11,10 @@ use tauri::Emitter;
 use twinny_core::codex::{
     app_server::AppServerProcess,
     goal_management,
-    会话导入::{会话导入暂存, 暂存会话导入, 读取导入概要},
+    会话导入::{会话导入暂存, 暂存会话导入},
 };
 
-use crate::runtime_domain::{读取有效启动配置域, 运行域, 配置域可选};
+use crate::runtime_domain::{可选配置域, 读取有效启动配置域, 运行域};
 
 #[derive(Default)]
 pub(crate) struct 配置域修改(tokio::sync::Mutex<()>);
@@ -58,13 +58,11 @@ pub(crate) async fn native_profiles(
             let Ok(名称) = 项.file_name().into_string() else {
                 continue;
             };
-            if 名称 == "default" || !配置域可选(&配置域根, &名称) {
+            if 名称 == "default" {
                 continue;
             }
-            let 记录 = if 名称.starts_with("import-") {
-                读取导入概要(&项.path()).map_err(|_| "profile_unavailable")?
-            } else {
-                None
+            let Some(记录) = 可选配置域(&配置域根, &名称) else {
+                continue;
             };
             配置域.push(配置域条目 {
                 id: 名称,
@@ -119,7 +117,7 @@ pub(crate) async fn select_native_profile(
     let 根 = domain.配置域根.clone();
     let 启动 = domain.启动配置文件.clone();
     tokio::task::spawn_blocking(move || {
-        if !配置域可选(&根, &id) {
+        if 可选配置域(&根, &id).is_none() {
             return Err("profile_invalid");
         }
         保存启动选择(&启动, &id).map_err(|_| "profile_save_failed")

@@ -2,10 +2,13 @@ use std::{ffi::OsStr, path::Path};
 
 use twinny_core::{
     agent_link::{本机查询, 项目范围},
-    data_directory::打开指定受管配置域,
+    data_directory::{初始化指定受管配置域, 打开指定受管配置域},
 };
 
-const 用法: &str = "twinny-agent-link <--codex-home absolute-directory|--managed-profile name> --project <absolute directory> <device|sessions|session|goal> [argument]";
+const 用法: &str = concat!(
+    "twinny-agent-link <--codex-home 绝对目录|--managed-profile 配置域名称> --project <项目绝对目录> <device|sessions|session|goal> [参数]\n",
+    "twinny-agent-link profile init <配置域名称>",
+);
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() {
@@ -17,6 +20,15 @@ async fn main() {
 
 async fn 运行() -> Result<(), Box<dyn std::error::Error>> {
     let 参数: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [对象, 操作, 名称] = 参数.as_slice()
+        && 对象 == "profile"
+        && 操作 == "init"
+    {
+        let 名称 = 解析_utf8(名称)?;
+        初始化指定受管配置域(名称)?;
+        println!("{}", serde_json::json!({"profile":名称,"ready":true}));
+        return Ok(());
+    }
     if 参数 == ["--help"] {
         println!("{用法}");
         #[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
@@ -111,8 +123,8 @@ mod 局域网查询 {
         "twinny-agent-link lan rename <device-dir> <peer-key> <device-name>\n",
         "twinny-agent-link lan unpair <device-dir> <peer-key>\n",
         "twinny-agent-link lan <read-access|create-access|run-access> <device-dir> <peer-key> <project-id> <allow|revoke>\n",
-        "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home|--managed-profile name> <codex-executable> <approved-session-id>...\n",
-        "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home|--managed-profile name> <codex-executable> [<approved-session-id>...]\n",
+        "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <Codex 目录|--managed-profile 配置域名称> <codex-executable> <approved-session-id>...\n",
+        "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <Codex 目录|--managed-profile 配置域名称> <codex-executable> [<approved-session-id>...]\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
         "twinny-agent-link lan sessions <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> [--cursor <cursor>]\n",
         "twinny-agent-link lan tasks <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> [--cursor <cursor>]\n",
