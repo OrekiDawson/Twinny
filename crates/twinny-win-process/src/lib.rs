@@ -1,5 +1,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(all(windows, feature = "device-identity"))]
+pub mod device_identity;
+
 #[cfg(windows)]
 #[path = "Windows进程.rs"]
 #[allow(non_snake_case)]
@@ -9,6 +12,8 @@ mod Windows进程;
 #[path = "Windows用户启动通道.rs"]
 mod windows_user_launch;
 
+#[cfg(all(windows, feature = "device-identity"))]
+pub use windows_user_launch::{创建设备目录, 打开设备目录, 核验设备存储权限};
 #[cfg(windows)]
 pub use windows_user_launch::{启动入口, 用户启动通道};
 
