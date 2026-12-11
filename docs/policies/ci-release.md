@@ -132,7 +132,7 @@ WSL 不替代原生平台正式验收或 GitHub Actions。
 
 ## 工程工具的 Rust 迁移
 
-按[任务书的交付顺序](../tasks/2026-12-04-twinny-native-delivery.md#2-开发范围与优先级)，优先用 Cargo 工作区的 `xtask` 统一自有构建、迁移守卫及回归、源码与架构检查、测试验收、仓库维护、打包、签名、产物校验和发行命令。沿用必要的第三方工具和平台引导。每组对照现行实现验证成功产物、结构化输出、失败退出状态与适用门禁，再切换实际本地及 CI/CD 调用方。同一原子 PR 删除对应 Python 实现及其失效测试、依赖；保留仍有价值的回归覆盖。最后一个调用方迁移后，清理自有工具的 Python、uv、`.python-version`、`pyproject.toml`、`uv.lock` 与相关 CI 配置。
+按[任务书的交付顺序](../tasks/2026-12-04-twinny-native-delivery.md#2-开发范围与优先级)，优先用 Cargo 工作区的 `xtask` 统一自有构建、迁移守卫及回归、源码与架构检查、测试验收、仓库维护、打包、签名、产物校验和发行命令。沿用必要的第三方工具和平台引导。每组对照现行实现验证成功产物、结构化输出、失败退出状态与适用门禁，再切换实际本地及 CI/CD 调用方。同一原子 PR 将适用回归用例迁到 Rust，并删除已取代的 Python 实现、测试及无用依赖。现有 Python 工具继续承担当前交付所需的维护。最后一个调用方迁移后，清理自有工具的 Python、uv、`.python-version`、`pyproject.toml`、`uv.lock` 与相关 CI 配置。
 
 过渡期间，现有 Python 工具继续用 uv 锁定 CPython 3.14 补丁版本。保留 `.python-version`、`pyproject.toml` 的版本及依赖声明和 `uv.lock`。CI、CD 及隔离演练通过 `setup-uv` 读取同一精确版本，使用缓存及 `uv sync --locked`。本地与工作流通过 `uv run --locked` 执行，依赖变更时同步更新锁文件。不要求系统预装 Python、全局 pip 或手工虚拟环境。在 Windows、Linux、macOS 核验缓存及网络异常行为。
 

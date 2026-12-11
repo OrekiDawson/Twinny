@@ -93,7 +93,7 @@ Rust 核心业务单元、集成及端到端测试优先使用 Rust、Cargo Test
 
 相关 PR 须说明不能直接通过 Rust 迁移解决的原因；优先收口历史业务 PR，保留必要修复及有效测试，不盲目关闭或降低门禁，全部迁移后才彻底退役 Node/npm/pnpm/Sidecar 生产运行时。
 
-GUI、构建及 CI/CD 基础设施不受此语言限制；Twinny 应用及轻量管理 CLI 的版本检测、安装更新与回滚等生产业务须 Rust 原生化；独立一键安装引导可使用脚本，预编译安装不要求预装 Rust。
+Twinny 应用及轻量管理 CLI 的版本检测、安装、更新与回滚由 Rust 实现。自有工程工具的迁移及例外见[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)。独立一键安装可使用最小平台引导脚本。预编译安装无需预装 Rust。
 
 Windows MSVC ABI 与 VS link.exe，项目级初始化避免 Coreutils 冲突；Linux GNU ABI、macOS Apple 工具链，原生 CI，Thin LTO 与独立符号。
 

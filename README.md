@@ -59,7 +59,7 @@ Codex 写代码，Kody 从另一头看差异。Twinny 的 Rust 核心通过 GitH
 
 ## 工作台如何运转
 
-**Rust / Tokio** 负责宿主逻辑和异步工作，**官方 Codex App Server** 负责执行、会话与审批协议。桌面预览使用 **Tauri 2、React、TypeScript** 和 **Material Design 3**，让项目、任务和审查各有自己的位置。公开桥接 Alpha 仍需 Node.js。下一步先退役旧后端，让 Windows 和 Linux 用户能运行原生版本，并用它跨机开发 WowType。之后再把仓库自有的 Python 构建、检查和发行工具逐步移入 Rust `xtask`。[架构文档](./docs/architecture/twinny.md) · [Codex App Server](https://developers.openai.com/codex/app-server)
+**Rust / Tokio** 负责宿主逻辑和异步工作，**官方 Codex App Server** 负责执行、会话与审批协议。桌面预览使用 **Tauri 2、React、TypeScript** 和 **Material Design 3**，让项目、任务和审查各有自己的位置。公开桥接 Alpha 仍需 Node.js。下一步先退役旧后端，让 Windows 和 Linux 用户能运行原生版本，并用它跨机开发 WowType。原生版的目标是让用户装好就能用，运行时无需 Python 或 Node.js。完成双机交付后，我再用 Rust `xtask` 逐步接管仓库自有的 Python 构建、检查和发行工具。[架构文档](./docs/architecture/twinny.md) · [Codex App Server](https://developers.openai.com/codex/app-server)
 
 我选了 [WowType](https://github.com/Gloridust/WowType) 做第一个长期用 Twinny 开发的真实项目。输入法有具体的需求、目标平台和回归问题。一次开发如果卡在改文件、接续会话或查审查意见上，这些问题也会回到 Twinny 的开发优先级里。WowType 的有效改动照常走自己的测试、审查和交付流程。
 

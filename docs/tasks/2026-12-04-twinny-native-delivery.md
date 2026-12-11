@@ -17,7 +17,7 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 | P0 个人助理与分布式 Agent | 交付[个人助理工作台](../architecture/twinny.md#个人助理与-github-备份)及独立身份和生命周期，覆盖任务、授权、历史、记忆、提醒及能力管理，保留独立工作区和主动降权。[飞书与微信](../architecture/twinny.md#个人助理通信渠道)从 GUI 真实绑定并共用助理主会话及后台任务。通过 [Agent Link](../architecture/agent-link.md) 交付本机和远程会话管理、双向子 Agent 派生、后台执行、历史与结果、项目认领、设备权限和协调。先本机闭环，再以 Windows 与 Debian 打通局域网最小闭环。达到 [双机接入条件](../architecture/agent-link.md#首个真实双机验收) 后立即用 WowType 正式需求验收，再用于 Twinny。独立排期推进双平台增量。单个平台非阻塞问题不暂停另一平台开发。 |
 | P1 与 P2 | P1 高级会话与内容管理、个人助理扩展、macOS 原生安装、共享 Web、Maid Native 路线的 Android、容器与集群发行、Nix 可复现构建和跨平台交互。P2 语音、高级多模态及低频体验。按专题滚动推进，保留长期全平台范围。 |
 
-交付顺序为旧 TS/Node 生产后端退役、Windows／Linux 原生交付与 WowType 局域网真实开发闭环、自有 Python 工程工具逐组迁移、工具链与 CI 清理。后两步按[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)验收，不作为前两步的交付门禁。
+优先收口旧 TS/Node 生产后端，同时推进 Windows／Linux 原生交付与 WowType 局域网真实开发。后端退役与双平台真实闭环均达标后，按[工程工具规范](../policies/ci-release.md#工程工具的-rust-迁移)逐组迁移自有 Python 工具，最后清理工具链及相关 CI。当前 P0 交付继续使用已验证的工程工具。
 
 ## 3. 核心功能与交付
 
