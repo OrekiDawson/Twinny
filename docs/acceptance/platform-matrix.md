@@ -65,7 +65,7 @@ Windows、Linux 将应用菜单整合到工作台顶部，去掉冗余品牌文�
 
 Linux 首选 [XDG Desktop Portal FileChooser](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.FileChooser.html)，让宿主决定后端。区分取消与明确的后端失败，失败后根据会话环境及安装组件使用相应 GTK 或 Qt 兜底；保持当前父窗口权限及焦点，Wayland 与 X11 / XWayland 按实际能力适配。保留中文、Unicode、空格、链接、挂载点及移动存储，支持单文件、多文件、目录、保存与过滤。禁止改写用户全局配置或要求安装另一桌面环境。
 
-实测 Windows 11 和 macOS，Linux 分别验收 KDE Plasma Wayland、KDE Plasma X11 及 GNOME Wayland，按兼容阶段补充 Cinnamon、Xfce、MATE、Deepin、UKUI、LXQt。Windows 与 Linux 各用目标桌面实机验收。WSLg 仅作为开发回归环境。
+Windows 11 与 Linux 各在目标桌面实机验收。Linux 分别验收 KDE Plasma Wayland、KDE Plasma X11 及 GNOME Wayland，按兼容阶段补充 Cinnamon、Xfce、MATE、Deepin、UKUI、LXQt。仅在 Debian 笔记本不可用时使用 WSLg 做开发回归。macOS GUI 和系统集成按[设备调度规则](../policies/development.md#设备调度与平台验收)在真实 Mac 验收，未执行项记为 NOT RUN。
 
 #### 输入法与文本编辑
 
@@ -190,7 +190,7 @@ Release 实机记录点击反馈、框架首帧、可操作本地控件和分类
   Linux 通常以 Bash、macOS 通常以 Zsh、BSD 以可用的 Bourne/POSIX sh 作为平台兼容基线，而非硬编码系统默认值；不得仅因实际默认 Shell 与平台兼容基线不同而回退； Fish、csh、tcsh、ksh 等其他 Shell 作为次优先兼容对象，优先通过自动检测及通用兼容解释器保证核心功能，不要求用户更换默认 Shell；小众操作系统仅尽力复用现有 Unix/POSIX 通用实现及可行的源码编译兜底，不新增专属平台适配、专用发行渠道或强制 CI 矩阵，不承诺未经验证的兼容性，也不因此阻塞主流平台交付；通用引导脚本采用 POSIX sh 兼容语法，需要 Bash 或 Zsh 专有特性时明确声明解释器，不假定 /bin/sh 指向 Bash，不擅自修改用户默认 Shell。
   Windows 为重点兼容平台，针对 Win32 进程创建与无窗口运行、进程树回收（适用时使用 Job Object）、PowerShell/CMD/Git Bash、盘符/UNC/长路径、权限、文件锁及后台任务进行专项适配。
   平台差异集中于 Rust 平台适配层，优先使用标准库、Tokio 和成熟跨平台库，不在业务核心散布平台分支或重复实现业务。
-- 本地并行开发使用 Windows 台式机与 Linux 笔记本，两端使用原生工具链与独立工作树、缓存和产物。Windows 实测 PowerShell、CMD、Git Bash。WSL2 可用 Linux 文件系统作构建、打包和开发回归；Linux 桌面验收使用真实 KDE 和适用 GNOME 环境。优先复现实际 CI 失败，完成最小充分验证后推送。继续执行 macOS 实机适用检查、三平台原生 CI/CD、Kody 及发行门禁。
+- 本地并行开发使用 Windows 台式机与 Linux 笔记本，两端使用原生工具链与独立工作树、缓存和产物。Windows 实测 PowerShell、CMD、Git Bash。仅在 Debian 笔记本不可用时由 WSL2 的 Linux 文件系统临时承担构建、打包和开发回归。Linux 桌面验收使用真实 KDE 和适用 GNOME 环境。优先复现实际 CI 失败，完成最小充分验证后推送。继续执行三平台原生 CI/CD、Kody 及发行门禁，macOS 实机检查按设备调度规则执行。
 - 默认以普通用户权限运行，优先使用用户级目录、凭据安全存储和当前用户后台任务；不把 sudo、管理员权限或 UAC 作为正常启动条件。只有确需系统级操作时才说明原因并对单项操作申请最小权限。
 - Windows 安装、可写数据、兼容迁移与卸载按 [Windows 安装与发行](../windows-installation.md) 执行。
 - Windows 便携版同时提供 7z 与 ZIP 两种压缩发行产物，内容来自同一已验证构建，分别提供 SHA-256 并在 CD 验证解压完整性、内容一致性与解压后直接运行；不要求安装专用解压工具作为产品运行依赖。便携版遵循独立数据、重复安装及运行冲突检测规范。

@@ -6,6 +6,8 @@
 
 Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖独立会话、产品级桌面交互、跨设备协作及可持续交付。采用 GUI First，Windows 与 Linux 同为 P0，在原定交付周期内并行推进日常可用版本。Windows 台式机和 Debian 13 KDE 笔记本分别承担实际开发、构建、运行及验收。面向用户的新能力优先从 GUI 交付，保留 CLI 外部 Agent 联络、稳定程序化控制和无头运行。已适用的运维需求和 [可靠性专题](2026-12-01-twinny-reliability.md) 继续执行。使用隔离任务验证，不修改 AD MOD 业务或抢占其他项目会话。当前聊天按[真实项目驱动开发](../policies/development.md#双项目总控与真实项目驱动开发)统一负责 Twinny 基础设施和 [WowType 正式产品](https://github.com/OrekiDawson/WowType/blob/codex/goal-delivery-governance/docs/TASKBOOK.md)的调度与交付。
 
+本轮按[设备调度规则](../policies/development.md#设备调度与平台验收)继续 Windows 台式机和 Debian 笔记本的双端原生工作，只有 Debian 不可用时才由 WSL2 接管。VMware macOS 已退出调度。macOS 保留交付目标，编译、自动化测试和打包继续走 GitHub Actions，GUI、系统集成与 Apple Silicon 实机检查在取得真实 Mac 后执行，未跑项记为 NOT RUN。现有 Goal、计时和交付目标继续有效。
+
 ## 2. 开发范围与优先级
 
 | 优先级 | 交付范围与权威专题 |
@@ -33,7 +35,7 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 ## 5. 验收与完成条件
 
 - Windows 与 Linux 实机完成安装、升级、恢复、交互及稳定性检查，使用实际任务和可追溯产物。正常付费模型与异常 Provider 分域验收，DeepSeek 遵循 [预算和资格条件](../policies/供应商认证与安全规则.md#真实模型与异常-provider-验收)。双 Provider 已获授权时验证真实双向恢复。目标 Provider 未授权时按实际完成度记录，不静默回退。
-- Windows 与 Linux GUI 验收真实执行、附件和中文路径、审批允许与拒绝、Steer、并发、网络异常和恢复。深浅主题、宽窄屏、DPI、键盘、输入法及原生平台行为按 [界面与平台验收](../acceptance/platform-matrix.md) 执行。截图和协议运行证据分别保留。验证项目、会话和个人助理切换时应用菜单稳定、会话标题正确、项目操作可达及原生窗口管理可用。按平台规范验收多显示器混合 DPI 的首次及再次居中、设置路由返回后的工作台状态、关于的真实版本和更新，以及 Release 设置的响应时间和离线操作。Linux 以 KDE Plasma 为首验，覆盖 Wayland、X11 及 GNOME 兼容；macOS 保留其目标平台验收。共享功能按[双平台实机矩阵](../acceptance/platform-matrix.md#阶段任务安装平台与版本)分别记录。
+- Windows 与 Linux GUI 验收真实执行、附件和中文路径、审批允许与拒绝、Steer、并发、网络异常和恢复。深浅主题、宽窄屏、DPI、键盘、输入法及原生平台行为按 [界面与平台验收](../acceptance/platform-matrix.md) 执行。截图和协议运行证据分别保留。验证项目、会话和个人助理切换时应用菜单稳定、会话标题正确、项目操作可达及原生窗口管理可用。按平台规范验收多显示器混合 DPI 的首次及再次居中、设置路由返回后的工作台状态、关于的真实版本和更新，以及 Release 设置的响应时间和离线操作。Linux 以 KDE Plasma 为首验，覆盖 Wayland、X11 及 GNOME 兼容；macOS 保留其目标平台验收，实机环节按设备调度规则留证。共享功能按[双平台实机矩阵](../acceptance/platform-matrix.md#阶段任务安装平台与版本)分别记录。
 - 通过个人助理真实创建、恢复和协调任务，验证历史、状态、审批与异常入口，关窗及重启后核对实际持久性。飞书及微信用授权账号验收绑定/解绑、双向收发、媒体、来源标签、会话同步、权限拒绝及后台恢复。对照真实入站协议，在持久入队与确认游标之间注入崩溃，核验重启后接续及去重；跨渠道检查受限数据未外发。
 - 在隔离配置域通过真实运行时验收 MCP 与 Skills 发现、迁移、依赖处理、启停及调用，逐项记录迁移、等效、重新授权或不可用状态。分别注入 MCP 与 Skills 更新失败，核验回滚后原配置仍在、同一操作仍可执行。验证权限、历史及跨设备秘密隔离。
 - Twinny 的[最小局域网真实开发链路](../policies/供应商认证与安全规则.md#wowtype-真实开发验收)可用后，尽早自主恢复 WowType 正式开发，从 Twinny 运行 [真实开发验收](../policies/供应商认证与安全规则.md#wowtype-真实开发验收)。核对常规指定请求组合及已授权的 DeepSeek 官方切换专项，逐步验收多机、跨会话与助理协作。有效开发成果走 WowType 的交付流程；阻塞性 Twinny 缺陷先修复并复验，非阻塞性缺陷并行处理。验收总控重启后能恢复两项目各自的调度状态。
