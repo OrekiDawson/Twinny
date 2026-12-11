@@ -1,5 +1,7 @@
 # Twinny 长期开发规范
 
+- 默认数据根统一为用户主目录下可见的 `~/Twinny`（Windows `%USERPROFILE%\Twinny`），会话位于 `~/Twinny/sessions`；配置、受管 CODEX_HOME、日志及其他用户数据独立于外部 Codex，避免深层隐藏目录。设置提供打开目录、自定义位置及安全迁移；保留源数据、会话、Goal 和项目关联，敏感凭据使用系统安全存储。MSIX 必须验证实际可写性，不静默回退隐藏目录。
+
 开始或恢复工作时读取本文件和 [Twinny 任务书](docs/tasks/2026-12-04-twinny-native-delivery.md)，并加载改动对应的专题。按 [持续开发](docs/policies/development.md#长期规范持续开发与协作) 每小时重读，规则刷新沿用当前 Goal 和计时。
 
 ## 架构与技术原则
