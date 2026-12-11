@@ -116,6 +116,51 @@ struct 工作树 {
     unavailable: bool,
 }
 
+pub async fn 核验关联工作树(项目: &Path, 目标: &Path) -> Result<PathBuf, &'static str> {
+    let (导航, 根, 项目共同目录, 目标共同目录) = tokio::try_join!(
+        查询本地仓库导航(项目),
+        查询工作树根(目标),
+        查询共同仓库目录(项目),
+        查询共同仓库目录(目标),
+    )?;
+    if 根 != 目标 {
+        return Err("worktree_unavailable");
+    }
+    let 已登记 = tokio::task::spawn_blocking(move || {
+        let 同仓库 = 项目共同目录 == 目标共同目录
+            || same_file::is_same_file(&项目共同目录, &目标共同目录).unwrap_or(false);
+        let 匹配 = 同仓库
+            && 导航
+                .worktrees
+                .into_iter()
+                .filter(|工作树| !工作树.unavailable)
+                .any(|工作树| {
+                    工作树.directory == 根
+                        || same_file::is_same_file(&工作树.directory, &根).unwrap_or(false)
+                });
+        匹配.then_some(根)
+    })
+    .await
+    .map_err(|_| "worktree_unavailable")?;
+    已登记.ok_or("worktree_unavailable")
+}
+
+async fn 查询共同仓库目录(目录: &Path) -> Result<PathBuf, &'static str> {
+    let git = resolve("git", 目录).await.ok_or("git_missing")?;
+    let 输出 = text(
+        &git,
+        目录,
+        ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        64 * 1024,
+    )
+    .await?;
+    let 路径 = PathBuf::from(输出.trim_end_matches(['\r', '\n']));
+    if !路径.is_absolute() {
+        return Err("invalid_status");
+    }
+    Ok(路径)
+}
+
 pub async fn 查询工作树根(目录: &Path) -> Result<PathBuf, &'static str> {
     let git = resolve("git", 目录).await.ok_or("git_missing")?;
     let 根 = repository_root(&git, 目录)
@@ -719,6 +764,17 @@ mod tests {
         .unwrap();
         let 导航 = 查询本地仓库导航(&主工作树).await.unwrap();
         assert_eq!(导航.worktrees.len(), 2);
+        let 实际工作树 = 附加工作树.canonicalize().unwrap();
+        assert_eq!(
+            核验关联工作树(&主工作树, &实际工作树).await.unwrap(),
+            实际工作树
+        );
+        assert!(
+            核验关联工作树(&主工作树, &目录.join("已移除"))
+                .await
+                .is_err()
+        );
+
         assert!(
             导航
                 .worktrees

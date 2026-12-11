@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { SettingsSelect } from "./SettingsSelect";
+import { projectName } from "./ProjectPicker";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 
@@ -31,12 +32,17 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
   const [显示本地导航, 切换本地导航] = useState(false);
   const [仓库导航, 设置仓库导航] = useState<本地导航 | "loading" | "failed">("loading");
   const [新分支名称, 设置新分支名称] = useState("");
-  const [failure, setFailure] = useState<"unavailable" | "actionFailed" | "diffFailed" | "branchInvalid" | "branchNeedsCommit" | "branchMissing" | "branchRunning" | null>(null);
+  const [failure, setFailure] = useState<"unavailable" | "actionFailed" | "diffFailed" | "branchInvalid" | "branchNeedsCommit" | "branchMissing" | "branchRunning" | "worktreeUnavailable" | null>(null);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [message, setMessage] = useState("");
   const [diff, setDiff] = useState<{ path: string; text: string } | null>(null);
   const pending = useRef(false);
+  const 工作台已挂载 = useRef(true);
+  useEffect(() => {
+    工作台已挂载.current = true;
+    return () => { 工作台已挂载.current = false; };
+  }, []);
 
   useEffect(() => {
     if (!directory) return;
@@ -72,6 +78,23 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
     );
     return () => { 活动 = false; };
   }, [directory, refresh, 显示本地导航]);
+
+  async function 核验并打开工作树(目标目录: string) {
+    if (!directory || pending.current) return;
+    pending.current = true;
+    setBusy(true);
+    setFailure(null);
+    try {
+      const 路径 = await invoke<string>("source_open_worktree", { directory, target: 目标目录 });
+      if (工作台已挂载.current) 打开工作树(路径);
+    } catch {
+      setFailure("worktreeUnavailable");
+      setRefresh(版本 => 版本 + 1);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+    }
+  }
 
   async function showDiff(path: string, staged: boolean) {
     if (!directory || pending.current) return;
@@ -163,11 +186,11 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
                   {项目执行中 && <p role="status">{labels.branchRunning}</p>}
                   <h2>{labels.worktrees}</h2>
                   <ul className="source-file-list" aria-label={labels.worktrees}>{仓库导航.worktrees.map(工作树 => <li key={工作树.directory}>
-                    <span dir="auto">{工作树.directory}{工作树.branch && <> · {工作树.branch}</>}</span>
+                    <span dir="auto" title={工作树.directory}>{projectName(工作树.directory)}{工作树.branch && <> · {工作树.branch}</>}</span>
                     {工作树.current ? <span>{labels.currentWorktree}</span>
                       : 工作树.unavailable ? <span>{labels.worktreeUnavailable}</span>
                       : <button type="button" className="quiet-button" disabled={busy}
-                        onClick={() => 打开工作树(工作树.directory)}>{labels.openWorktree}</button>}
+                        onClick={() => void 核验并打开工作树(工作树.directory)}>{labels.openWorktree}</button>}
                   </li>)}</ul>
                 </>}
             </details>
