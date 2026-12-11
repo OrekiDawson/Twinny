@@ -12,7 +12,8 @@ import {
   type SecretStore
 } from "../config/index.js";
 import { ProfileCodexAppServerPool, type CodexAppServer } from "../codex/index.js";
-import { ConversationManager, type CodexBridge, type ConversationQueueOptions } from "../conversation/manager.js";
+import { 打开飞书附件授权, type 原生附件授权 } from "../codex/原生桥接传输.js";
+import { ConversationManager, type CodexBridge, type ConversationQueueOptions, type 飞书附件授权 } from "../conversation/manager.js";
 import {
   LarkEventConsumer,
   LarkFileDownloader,
@@ -159,9 +160,10 @@ export class TwinnyRuntime {
       if (!appSecret) {
         throw new Error(`Lark app secret is missing: auth.json lark_app_secret or keychain:${appSecretAccount}`);
       }
+      const 原生桥接程序 = resolveNativeBridgeBinary();
       this.codexPool = new ProfileCodexAppServerPool({
         binary: this.config.codex.binary,
-        nativeBridgeBinary: resolveNativeBridgeBinary(),
+        nativeBridgeBinary: 原生桥接程序,
         profiles: this.config.profiles,
         masqueradeAsCodexCli: this.config.codex.masqueradeAsCodexCli,
         requestTimeoutMs: this.options.requestTimeoutMs ?? 10 * 60 * 1000
@@ -227,6 +229,7 @@ export class TwinnyRuntime {
         larkUsers,
         larkChats,
         larkFiles,
+        附件授权: async (...参数) => 接入附件上传(await 打开飞书附件授权(原生桥接程序, ...参数), openApiClient),
         larkMessages,
         larkDocs,
         larkDocComments: larkDocs,
@@ -856,6 +859,21 @@ function resolveNativeBridgeBinary(): string {
   if (!target) throw new Error(`Unsupported native bridge platform: ${process.platform}:${process.arch}`);
   const name = `twinny-app-server-bridge${process.platform === "win32" ? ".exe" : ""}`;
   return fileURLToPath(new URL(`../../dist/native/${target}/${name}`, import.meta.url));
+}
+
+export function 接入附件上传(授权: 原生附件授权, 客户端: LarkOpenApiClient): 飞书附件授权 {
+  return {
+    关闭: 授权.关闭,
+    async 发送(文件, 类型, 生成 = false) {
+      const { fileName, fileType, body, contentType } = await 授权.读取(文件, 生成);
+      const 字段名 = 类型 === "img" ? "image" : "file";
+      const 字段 = 类型 === "img" ? { image_type: "message" } : { file_type: 类型 === "video" ? "mp4" : fileType, file_name: fileName };
+      const 结果 = await 客户端.uploadMultipart(`/im/v1/${字段名}s`, 字段, [{ fieldName: 字段名, fileName, body, contentType }]);
+      const 标识 = (结果 as { data?: Record<string, unknown> } | null)?.data?.[`${字段名}_key`];
+      if (typeof 标识 !== "string" || !标识.trim()) throw new Error("飞书未返回附件标识");
+      return { 标识, 文件名: fileName };
+    }
+  };
 }
 
 export async function createRuntime(config: TwinnyConfig, options: TwinnyRuntimeOptions = {}): Promise<TwinnyRuntime> {

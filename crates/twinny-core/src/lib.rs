@@ -23,6 +23,7 @@ pub mod command_router;
 pub mod process;
 #[path = "供应商目录.rs"]
 pub mod provider_catalog;
+pub mod workspace_file;
 
 #[path = "个人助理目录.rs"]
 pub mod personal_workspace;
