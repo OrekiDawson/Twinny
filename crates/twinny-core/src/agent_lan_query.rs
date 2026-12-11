@@ -18,7 +18,9 @@ use crate::{
     agent_creation_receipts::{创建回执库, 创建预留},
     agent_lan_pairing::{LanPairingEndpoint, LanPairingError, VerifiedPeer},
     agent_lan_turn::{合法轮次, 操作身份, 运行宿主},
-    agent_link::{Codex运行组合, 本机查询, 联络错误, 规范会话标识, 项目范围},
+    agent_link::{
+        Codex运行组合, 会话摘要, 本机查询, 联络错误, 规范会话标识, 项目范围
+    },
     agent_trust::{DeviceCapability, DeviceTrustStore},
 };
 
@@ -28,6 +30,8 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(24);
 const MAX_ACTIVE_REQUESTS: usize = 4;
 const REQUEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
+// 供应商与模型字符串的 JSON 转义也需计入响应上限。
+const 会话页大小: usize = 3;
 
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(
@@ -37,6 +41,10 @@ const REQUEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
     deny_unknown_fields
 )]
 pub enum RemoteQuery {
+    Sessions {
+        project: String,
+        cursor: Option<String>,
+    },
     Session {
         project: String,
         session_id: String,
@@ -83,8 +91,9 @@ pub enum RemoteQuery {
 }
 
 impl RemoteQuery {
-    fn target(&self) -> (&str, &str) {
+    fn target(&self) -> (&str, Option<&str>) {
         match self {
+            Self::Sessions { project, cursor } => (project, cursor.as_deref()),
             Self::Session {
                 project,
                 session_id,
@@ -92,12 +101,12 @@ impl RemoteQuery {
             | Self::Goal {
                 project,
                 session_id,
-            } => (project, session_id),
+            } => (project, Some(session_id)),
             Self::Create {
                 project,
                 request_id,
                 ..
-            } => (project, request_id),
+            } => (project, Some(request_id)),
             Self::Run {
                 project,
                 request_id,
@@ -122,7 +131,7 @@ impl RemoteQuery {
                 project,
                 request_id,
                 ..
-            } => (project, request_id),
+            } => (project, Some(request_id)),
         }
     }
 
@@ -146,6 +155,14 @@ impl RemoteQuery {
             _ => true,
         }
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct 项目会话页 {
+    project: String,
+    sessions: Vec<会话摘要>,
+    next_cursor: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Serialize, Deserialize)]
@@ -345,12 +362,18 @@ impl RemoteProject {
         if !合法项目标识(project) || project != self.project {
             return QueryReply::AccessDenied;
         }
-        let Ok(id) = 规范会话标识(id) else {
+        let Ok(id) = id.map(规范会话标识).transpose() else {
             return QueryReply::AccessDenied;
         };
         if !request.合法参数() {
             return QueryReply::AccessDenied;
         }
+        if matches!(request, RemoteQuery::Sessions { .. }) {
+            return self.列出项目会话(peer, id.as_deref()).await;
+        }
+        let Some(id) = id else {
+            return QueryReply::AccessDenied;
+        };
         if let RemoteQuery::Create { name, .. } = &request {
             return self.创建会话(peer, id, name).await;
         }
@@ -406,6 +429,45 @@ impl RemoteProject {
         match result {
             Ok(metadata) => QueryReply::Completed(metadata),
             Err(联络错误::SessionUnavailable) => QueryReply::AccessDenied,
+            Err(联络错误::运行时不支持此查询) => QueryReply::RuntimeUnsupported,
+            Err(联络错误::TimedOut) => QueryReply::TimedOut,
+            Err(_) => QueryReply::RuntimeUnavailable,
+        }
+    }
+
+    async fn 列出项目会话(&self, 对端: &VerifiedPeer, 游标: Option<&str>) -> QueryReply {
+        if !self.获准(对端, DeviceCapability::SessionsRead).await {
+            return QueryReply::AccessDenied;
+        }
+        let mut 已授权 = self.sessions.clone();
+        if let Some(回执库) = self.创建回执.clone() {
+            let 设备 = 对端.device_id();
+            let Ok(Ok(持久会话)) =
+                tokio::task::spawn_blocking(move || 回执库.对端已建会话(设备)).await
+            else {
+                return QueryReply::RuntimeUnavailable;
+            };
+            for 标识 in 持久会话 {
+                let Ok(标识) = 规范会话标识(&标识) else {
+                    return QueryReply::RuntimeUnavailable;
+                };
+                已授权.insert(标识);
+            }
+        }
+        let (本页, 下页) = 划分会话页(已授权, 游标);
+        let 会话 = self.scope.查询登记会话(&self.program, &本页).await;
+        if !self.获准(对端, DeviceCapability::SessionsRead).await {
+            return QueryReply::AccessDenied;
+        }
+        match 会话 {
+            Ok(sessions) => match serde_json::to_value(项目会话页 {
+                project: self.project.clone(),
+                sessions,
+                next_cursor: 下页,
+            }) {
+                Ok(结果) => QueryReply::Completed(结果),
+                Err(_) => QueryReply::RuntimeUnavailable,
+            },
             Err(联络错误::运行时不支持此查询) => QueryReply::RuntimeUnsupported,
             Err(联络错误::TimedOut) => QueryReply::TimedOut,
             Err(_) => QueryReply::RuntimeUnavailable,
@@ -554,7 +616,10 @@ pub async fn query(
     if !合法项目标识(project) {
         return Err(RemoteQueryError::InvalidRequest);
     }
-    let id = 规范会话标识(id).map_err(|_| RemoteQueryError::InvalidRequest)?;
+    let id = id
+        .map(规范会话标识)
+        .transpose()
+        .map_err(|_| RemoteQueryError::InvalidRequest)?;
     if !request.合法参数() {
         return Err(RemoteQueryError::InvalidRequest);
     }
@@ -576,12 +641,19 @@ pub async fn query(
         let reply = serde_json::from_slice::<QueryReply>(&response)
             .map_err(|_| RemoteQueryError::InvalidRequest)?;
         if let QueryReply::Completed(result) = &reply {
+            if matches!(request, RemoteQuery::Sessions { .. }) {
+                return if 核对会话列表(result, project, id.as_deref()) {
+                    Ok(reply)
+                } else {
+                    Err(RemoteQueryError::InvalidRequest)
+                };
+            }
             let key = match request {
                 RemoteQuery::Session { .. } => "id",
                 RemoteQuery::Goal { .. } => "sessionId",
                 _ => "requestId",
             };
-            if result[key].as_str() != Some(id.as_str()) {
+            if id.is_none() || result[key].as_str() != id.as_deref() {
                 return Err(RemoteQueryError::InvalidRequest);
             }
             if let Some(会话) = request.task_session()
@@ -611,6 +683,40 @@ pub async fn query(
     })
     .await
     .map_err(|_| RemoteQueryError::TimedOut)?
+}
+
+fn 划分会话页(
+    已授权: BTreeSet<String>, 游标: Option<&str>
+) -> (Vec<String>, Option<String>) {
+    let mut 后续 = 已授权
+        .into_iter()
+        .filter(|标识| 游标.is_none_or(|游标| 标识.as_str() > 游标));
+    let 本页 = 后续.by_ref().take(会话页大小).collect::<Vec<_>>();
+    let 下页 = 后续.next().and_then(|_| 本页.last().cloned());
+    (本页, 下页)
+}
+
+fn 核对会话列表(结果: &Value, 项目: &str, 游标: Option<&str>) -> bool {
+    let Ok(页) = 项目会话页::deserialize(结果) else {
+        return false;
+    };
+    if 页.project != 项目 || 页.sessions.len() > 会话页大小 {
+        return false;
+    }
+    let mut 最后标识 = 游标;
+    for 会话 in &页.sessions {
+        if !规范会话标识(&会话.id).is_ok_and(|标识| 标识 == 会话.id)
+            || 最后标识.is_some_and(|前项| 会话.id.as_str() <= 前项)
+        {
+            return false;
+        }
+        最后标识 = Some(&会话.id);
+    }
+    页.next_cursor.as_deref().is_none_or(|后续| {
+        规范会话标识(后续).is_ok_and(|标识| 标识 == 后续)
+            && 游标.is_none_or(|游标| 后续 > 游标)
+            && 最后标识.is_none_or(|前项| 后续 >= 前项)
+    })
 }
 
 fn encode(value: &impl Serialize, limit: usize) -> Result<Vec<u8>, RemoteQueryError> {
@@ -656,6 +762,28 @@ fn 合法任务文本(文本: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 会话分页只接受本项目按标识递进的响应() {
+        let 标识 = |项: u32| format!("019c0000-0000-7000-8000-{项:012}");
+        let 已授权 = [1, 2, 3, 4].into_iter().map(标识).collect();
+        let (首批, 游标) = 划分会话页(已授权, None);
+        assert_eq!(首批, [标识(1), 标识(2), 标识(3)]);
+        assert_eq!(游标, Some(标识(3)));
+        let 页 = serde_json::json!({
+            "project": "demo",
+            "sessions": [{"id": 标识(4), "provider": null, "model": null, "observation": "stored"}],
+            "nextCursor": null
+        });
+        assert!(核对会话列表(&页, "demo", 游标.as_deref()));
+        assert!(!核对会话列表(&页, "other", 游标.as_deref()));
+        let mut 旧页 = 页.clone();
+        旧页["sessions"][0]["id"] = serde_json::json!(标识(3));
+        assert!(!核对会话列表(&旧页, "demo", 游标.as_deref()));
+        let mut 旧游标 = 页;
+        旧游标["nextCursor"] = serde_json::json!(标识(3));
+        assert!(!核对会话列表(&旧游标, "demo", 游标.as_deref()));
+    }
 
     #[test]
     fn 客户端拒绝错位或无法前进的结果页() {

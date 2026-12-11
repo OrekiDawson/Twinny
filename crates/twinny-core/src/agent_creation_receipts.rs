@@ -100,6 +100,15 @@ impl 创建回执库 {
             .any(|项| 项.对端 == 对端 && 项.会话.as_deref() == Some(会话)))
     }
 
+    pub(crate) fn 对端已建会话(&self, 对端: DeviceId) -> io::Result<Vec<String>> {
+        let (_锁, 记录) = self.0.加锁读取::<回执>()?;
+        Ok(记录
+            .into_iter()
+            .filter(|项| 项.对端 == 对端)
+            .filter_map(|项| 项.会话)
+            .collect())
+    }
+
     pub(crate) fn 包含指定会话(
         &self,
         对端: DeviceId,
@@ -244,6 +253,7 @@ mod tests {
             重启.预留(对端, 请求, "测试会话", None).unwrap(),
             创建预留::未知
         ));
+        assert!(重启.对端已建会话(对端).unwrap().is_empty());
         assert!(matches!(
             重启.预留(对端, 请求, "不同名称", None).unwrap(),
             创建预留::冲突
@@ -259,6 +269,8 @@ mod tests {
         ));
         assert!(记录.包含会话(对端, 会话).unwrap());
         assert!(!记录.包含会话([12; 32], 会话).unwrap());
+        assert_eq!(记录.对端已建会话(对端).unwrap(), [会话]);
+        assert!(记录.对端已建会话([12; 32]).unwrap().is_empty());
         fs::remove_dir_all(根).unwrap();
     }
 }

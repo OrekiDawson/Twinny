@@ -50,17 +50,17 @@ pub enum 联络错误 {
     会话持久化未确认,
 }
 
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct 会话摘要 {
-    id: String,
+    pub(crate) id: String,
     provider: Option<String>,
     model: Option<String>,
     #[serde(rename = "observation")]
     观测状态: 会话观测,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
+#[derive(Debug, PartialEq, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum 会话观测 {
     Stored,
@@ -163,6 +163,38 @@ impl 项目范围 {
         结果.map_err(|_| 联络错误::TimedOut)?
     }
 
+    #[cfg(feature = "agent-link-lan")]
+    pub(crate) async fn 查询登记会话(
+        &self,
+        程序: &Path,
+        会话: &[String],
+    ) -> Result<Vec<会话摘要>, 联络错误> {
+        if 会话.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut 引擎 = AppServerProcess::spawn(程序, &self.工作目录, Some(&self.配置域))
+            .await
+            .map_err(|_| 联络错误::RuntimeUnavailable)?;
+        let 结果 = tokio::time::timeout(查询时限, async {
+            self.初始化并核对域(&mut 引擎).await?;
+            let mut 摘要 = Vec::with_capacity(会话.len());
+            for (序号, 标识) in 会话.iter().enumerate() {
+                match self.读取本项目会话(&mut 引擎, 2 + 序号 as u64, 标识).await {
+                    Ok(会话) => 摘要.push(会话),
+                    Err(联络错误::SessionUnavailable) => {}
+                    Err(错误) => return Err(错误),
+                }
+            }
+            Ok(摘要)
+        })
+        .await;
+        引擎
+            .terminate_and_wait()
+            .await
+            .map_err(|_| 联络错误::CleanupUnconfirmed)?;
+        结果.map_err(|_| 联络错误::TimedOut)?
+    }
+
     async fn 从引擎查询(
         &self,
         引擎: &mut AppServerProcess,
@@ -229,24 +261,10 @@ impl 项目范围 {
             }
             本机查询::Session { id } | 本机查询::Goal { id } => {
                 let 会话标识 = 规范会话标识(id)?;
-                let 响应 = 请求(
-                    引擎,
-                    2,
-                    "thread/read",
-                    json!({"threadId":会话标识,"includeTurns":false}),
-                )
-                .await?;
-                let 元数据 = &响应["thread"];
-                if 元数据["id"].as_str() != Some(会话标识.as_str())
-                    || !匹配会话项目(&元数据["cwd"], &self.工作目录)
-                {
-                    return Err(联络错误::SessionUnavailable);
-                }
+                let 会话 = self.读取本项目会话(引擎, 2, &会话标识).await?;
                 if matches!(查询, 本机查询::Session { .. }) {
-                    return serde_json::to_value(
-                        解析会话(元数据).ok_or(联络错误::RuntimeUnavailable)?,
-                    )
-                    .map_err(|_| 联络错误::RuntimeUnavailable);
+                    return serde_json::to_value(会话)
+                        .map_err(|_| 联络错误::RuntimeUnavailable);
                 }
                 let 响应 = 请求(引擎, 3, "thread/goal/get", json!({"threadId":会话标识})).await?;
                 let 目标 = 响应.get("goal").ok_or(联络错误::RuntimeUnavailable)?;
@@ -272,6 +290,28 @@ impl 项目范围 {
                 )
             }
         }
+    }
+
+    async fn 读取本项目会话(
+        &self,
+        引擎: &mut AppServerProcess,
+        编号: u64,
+        标识: &str,
+    ) -> Result<会话摘要, 联络错误> {
+        let 响应 = 请求(
+            引擎,
+            编号,
+            "thread/read",
+            json!({"threadId":标识,"includeTurns":false}),
+        )
+        .await?;
+        let 元数据 = &响应["thread"];
+        if 元数据["id"].as_str() != Some(标识)
+            || !匹配会话项目(&元数据["cwd"], &self.工作目录)
+        {
+            return Err(联络错误::SessionUnavailable);
+        }
+        解析会话(元数据).ok_or(联络错误::RuntimeUnavailable)
     }
 
     #[cfg(feature = "agent-link-lan")]
