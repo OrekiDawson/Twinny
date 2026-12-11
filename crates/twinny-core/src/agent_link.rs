@@ -47,7 +47,7 @@ pub enum 联络错误 {
     CleanupUnconfirmed,
     #[cfg(feature = "agent-link-lan")]
     #[error("the new session's durable state could not be confirmed")]
-    CreationUnconfirmed,
+    会话持久化未确认,
 }
 
 #[derive(Debug, Serialize)]
@@ -295,17 +295,16 @@ impl 项目范围 {
             let 线程 = &响应["thread"];
             if 线程["ephemeral"] != false || !匹配会话项目(&线程["cwd"], &self.工作目录)
             {
-                return Err(联络错误::CreationUnconfirmed);
+                return Err(联络错误::会话持久化未确认);
             }
-            let 标识 =
-                规范会话标识(线程["id"].as_str().ok_or(联络错误::CreationUnconfirmed)?)
-                    .map_err(|_| 联络错误::CreationUnconfirmed)?;
+            let 标识 = 规范会话标识(线程["id"].as_str().ok_or(联络错误::会话持久化未确认)?)
+                .map_err(|_| 联络错误::会话持久化未确认)?;
             crate::codex::thread::核对新会话模型设置(
-                参数.as_object().ok_or(联络错误::CreationUnconfirmed)?,
+                参数.as_object().ok_or(联络错误::会话持久化未确认)?,
                 &标识,
                 &响应,
             )
-            .map_err(|_| 联络错误::CreationUnconfirmed)?;
+            .map_err(|_| 联络错误::会话持久化未确认)?;
             请求(
                 &mut 引擎,
                 3,
@@ -324,7 +323,7 @@ impl 项目范围 {
         // thread/start 回执不证明会话落盘。用新的官方进程读回同一个会话。
         self.查询(程序, 本机查询::Session { id: &标识 })
             .await
-            .map_err(|_| 联络错误::CreationUnconfirmed)?;
+            .map_err(|_| 联络错误::会话持久化未确认)?;
         Ok(标识)
     }
 }

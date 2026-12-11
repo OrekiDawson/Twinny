@@ -38,6 +38,7 @@ const 正文上限: usize = 1536;
 const 分页字节: usize = 512;
 const 结果存储预算: u64 = 128 * 1024 * 1024;
 const 回执数量: usize = 256;
+const 授权复查间隔: Duration = Duration::from_secs(1);
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +78,12 @@ struct 回执 {
 enum 控制动作 {
     插话(String),
     中断,
+}
+
+enum 请求类别 {
+    运行,
+    插话,
+    取消(String),
 }
 
 struct 控制请求 {
@@ -149,7 +156,10 @@ impl 运行宿主 {
         let 指纹 = 内容指纹(None, &文本);
         let mut 活动 = self.活动.lock().await;
         let 是否有空闲 = 活动.is_none() && !*self.停止.borrow();
-        match self.预留(&身份, 指纹, false, 是否有空闲, None).await {
+        match self
+            .预留(&身份, 指纹, 请求类别::运行, 是否有空闲, None)
+            .await
+        {
             Ok(None) => {}
             Ok(Some(回执)) => {
                 return Self::回送(回执, 活动.as_ref());
@@ -189,9 +199,9 @@ impl 运行宿主 {
     async fn 控制(
         &self, 身份: 操作身份, 轮次: String, 动作: 控制动作
     ) -> QueryReply {
-        let 指纹 = match &动作 {
-            控制动作::插话(文本) => 内容指纹(Some(&轮次), 文本),
-            控制动作::中断 => 内容指纹(Some(&轮次), ""),
+        let (指纹, 类别) = match &动作 {
+            控制动作::插话(文本) => (内容指纹(Some(&轮次), 文本), 请求类别::插话),
+            控制动作::中断 => (内容指纹(Some(&轮次), ""), 请求类别::取消(轮次.clone())),
         };
         let 活动 = self.活动.lock().await;
         let 任务 = 活动
@@ -199,7 +209,7 @@ impl 运行宿主 {
             .filter(|任务| 任务.身份.对端 == 身份.对端 && 任务.身份.会话 == 身份.会话);
         let 发送 = 任务.and_then(|任务| 任务.控制.try_reserve().ok());
         let 所属任务 = 任务.map(|任务| 任务.身份.请求.clone());
-        match self.预留(&身份, 指纹, true, 发送.is_some(), 所属任务).await {
+        match self.预留(&身份, 指纹, 类别, 发送.is_some(), 所属任务).await {
             Ok(None) => {}
             Ok(Some(回执)) => return Self::回送(回执, 活动.as_ref()),
             Err(错误) => return 错误,
@@ -232,7 +242,7 @@ impl 运行宿主 {
     pub(crate) async fn 结果(&self, 身份: 操作身份, 偏移: u64) -> QueryReply {
         let 文件 = self.文件.clone();
         let 结果 = tokio::task::spawn_blocking(move || -> Result<_, QueryReply> {
-            let (_锁, 记录) = 文件
+            let (锁, 记录) = 文件
                 .加锁读取::<回执>()
                 .map_err(|_| QueryReply::RuntimeUnavailable)?;
             let Some(回执) = 记录.into_iter().find(|项| 项.身份 == 身份 && !项.控制)
@@ -251,6 +261,7 @@ impl 运行宿主 {
             let 文件名 = serde_json::to_vec(&身份).map_err(|_| QueryReply::RuntimeUnavailable)?;
             let 文件 =
                 File::open(文件.关联文件(&文件名)).map_err(|_| QueryReply::ResultUnavailable)?;
+            drop(锁);
             let 分页 = 读取结果页(文件, 长度, 偏移).map_err(|错误| {
                 if 错误.kind() == io::ErrorKind::InvalidInput {
                     QueryReply::InvalidResultOffset
@@ -294,13 +305,14 @@ impl 运行宿主 {
         &self,
         身份: &操作身份,
         指纹: [u8; 32],
-        控制: bool,
+        类别: 请求类别,
         允许新请求: bool,
         所属任务: Option<String>,
     ) -> Result<Option<回执>, QueryReply> {
         let 身份 = 身份.clone();
         let 文件 = self.文件.clone();
         tokio::task::spawn_blocking(move || {
+            let 控制 = !matches!(类别, 请求类别::运行);
             let (_锁, mut 记录) = 文件
                 .加锁读取::<回执>()
                 .map_err(|_| QueryReply::RuntimeUnavailable)?;
@@ -316,7 +328,24 @@ impl 运行宿主 {
                     Err(QueryReply::RequestConflict)
                 };
             }
-            if !允许新请求 || 记录.len() >= 回执数量 {
+            let 上限 = if let 请求类别::取消(轮次) = 类别 {
+                if 记录.len() == 回执数量 - 1
+                    && !记录.iter().any(|项| {
+                        !项.控制
+                            && Some(项.身份.请求.as_str()) == 所属任务.as_deref()
+                            && 项.身份.对端 == 身份.对端
+                            && 项.身份.会话 == 身份.会话
+                            && matches!(&项.状态, 状态::Running(正在运行) if *正在运行 == 轮次)
+                    })
+                {
+                    return Err(QueryReply::AccessDenied);
+                }
+                回执数量
+            } else {
+                // 为正在运行的任务保留一个可持久化取消请求的位置。
+                回执数量 - 1
+            };
+            if !允许新请求 || 记录.len() >= 上限 {
                 return Err(QueryReply::CapacityExceeded);
             }
             记录.push(回执 {
@@ -477,6 +506,16 @@ impl 运行宿主 {
         let mut 编号 = 6;
         let mut 待确认: Option<待确认控制> = None;
         let mut 待中断: Option<等待中断终态> = None;
+        let mut 撤权截止 = None;
+        let 等待撤权 = async {
+            loop {
+                tokio::time::sleep(授权复查间隔).await;
+                if !项目.任务仍获准(信任, 身份.对端).await {
+                    break;
+                }
+            }
+        };
+        tokio::pin!(等待撤权);
         loop {
             if 待确认.is_none()
                 && let Some(结果) = 聚合.结果()
@@ -503,6 +542,23 @@ impl 运行宿主 {
             tokio::select! {
                 biased;
                 _ = async { let _ = 停止.wait_for(|已停止| *已停止).await; } => return 状态::OutcomeUnknown,
+                _ = 等待截止(撤权截止) => return 状态::OutcomeUnknown,
+                _ = &mut 等待撤权, if 撤权截止.is_none() => {
+                    if 待中断.is_none() && !待确认.as_ref().is_some_and(|项| 项.中断) {
+                        let Ok(请求) = 构造轮次请求(
+                            &身份.会话,
+                            轮次动作::取消 { 轮次: 轮次.into() },
+                            serde_json::Map::new(),
+                        ) else {
+                            return 状态::OutcomeUnknown;
+                        };
+                        let 帧 = json!({"id":编号, "method":请求.方法, "params":请求.参数});
+                        if !matches!(timeout(操作时限, 引擎.send(&帧)).await, Ok(Ok(()))) {
+                            return 状态::OutcomeUnknown;
+                        }
+                    }
+                    撤权截止 = Some(Instant::now() + 操作时限);
+                }
                 _ = 等待截止(截止) => {
                     if let Some(项) = 待确认.take() {
                         let _ = self.更新(&项.身份, 状态::OutcomeUnknown).await;
@@ -514,7 +570,7 @@ impl 运行宿主 {
                         let _ = self.更新(&项.身份, 状态::OutcomeUnknown).await;
                     }
                 }
-                请求项 = 控制.recv(), if 待确认.is_none() => {
+                请求项 = 控制.recv(), if 待确认.is_none() && 撤权截止.is_none() => {
                     let Some(请求项) = 请求项 else { return 状态::OutcomeUnknown };
                     if 请求项.轮次 != 轮次 || 待中断.is_some() || !项目.任务仍获准(信任, 身份.对端).await {
                         let _ = self.更新(&请求项.身份, 状态::Rejected).await;
@@ -741,6 +797,96 @@ fn 控制回执(响应: &Value, 轮次: &str, 中断: bool) -> 状态 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 回执接近容量时保留当前轮次的有效取消() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-lan-capacity-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 宿主 = 运行宿主::打开(&目录, b"capacity").unwrap();
+        let 任务 = 操作身份 {
+            对端: [1; 32],
+            会话: "session".into(),
+            请求: "task".into(),
+        };
+        let 既有: Vec<_> = (0..回执数量 - 2)
+            .map(|编号| 回执 {
+                身份: 操作身份 {
+                    请求: format!("previous-{编号}"),
+                    ..任务.clone()
+                },
+                指纹: [0; 32],
+                控制: false,
+                所属任务: None,
+                状态: 状态::Rejected,
+            })
+            .collect();
+        {
+            let (_锁, _) = 宿主.文件.加锁读取::<回执>().unwrap();
+            宿主.文件.保存(&既有).unwrap();
+        }
+        assert!(matches!(
+            宿主.预留(&任务, [1; 32], 请求类别::运行, true, None).await,
+            Ok(None)
+        ));
+        宿主
+            .更新(&任务, 状态::Running("active".into()))
+            .await
+            .unwrap();
+        let 控制 = 操作身份 {
+            请求: "control".into(),
+            ..任务.clone()
+        };
+        let 所属任务 = Some(任务.请求);
+        assert!(matches!(
+            宿主
+                .预留(&控制, [2; 32], 请求类别::插话, true, 所属任务.clone())
+                .await,
+            Err(QueryReply::CapacityExceeded)
+        ));
+        assert!(matches!(
+            宿主
+                .预留(
+                    &控制,
+                    [2; 32],
+                    请求类别::取消("stale".into()),
+                    true,
+                    所属任务.clone()
+                )
+                .await,
+            Err(QueryReply::AccessDenied)
+        ));
+        assert!(matches!(
+            宿主
+                .预留(
+                    &控制,
+                    [3; 32],
+                    请求类别::取消("active".into()),
+                    true,
+                    所属任务.clone()
+                )
+                .await,
+            Ok(None)
+        ));
+        assert!(matches!(
+            宿主
+                .预留(
+                    &控制,
+                    [3; 32],
+                    请求类别::取消("active".into()),
+                    false,
+                    所属任务
+                )
+                .await,
+            Ok(Some(_))
+        ));
+        drop(宿主);
+        std::fs::remove_dir_all(目录).unwrap();
+    }
 
     #[test]
     fn 拒绝跨轮次插话且保留协议不支持状态() {
