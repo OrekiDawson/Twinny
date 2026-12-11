@@ -322,18 +322,30 @@ struct TurnState { active: HashSet<String>, unknown: HashSet<String> }
 
 struct TurnRegistry { state: Mutex<TurnState>, journals: Vec<PathBuf> }
 
+#[derive(Default)]
+struct TurnLocks(Vec<std::fs::File>);
+
+impl Drop for TurnLocks {
+    fn drop(&mut self) {
+        // Closing a descriptor alone can leave a Linux flock held by a concurrent fork.
+        for file in &self.0 {
+            let _ = file.unlock();
+        }
+    }
+}
+
 impl TurnRegistry {
     fn lock_file(journal: &std::path::Path, name: &str) -> Result<std::fs::File, &'static str> {
         let path = journal.with_extension(format!("jsonl.{name}"));
         std::fs::OpenOptions::new().read(true).write(true).create(true).open(path).map_err(|_| "turn_guard_unavailable")
     }
 
-    fn journal_lock(&self) -> Result<Vec<std::fs::File>, &'static str> {
-        let mut files = Vec::new();
+    fn journal_lock(&self) -> Result<TurnLocks, &'static str> {
+        let mut files = TurnLocks::default();
         for journal in &self.journals {
             let file = Self::lock_file(journal, "turn-journal.lock")?;
             file.lock().map_err(|_| "turn_guard_unavailable")?;
-            files.push(file);
+            files.0.push(file);
         }
         Ok(files)
     }
@@ -363,13 +375,13 @@ impl TurnRegistry {
         Ok(combined)
     }
 
-    fn thread_lock(&self, id: &str) -> Result<Vec<std::fs::File>, &'static str> {
+    fn thread_lock(&self, id: &str) -> Result<TurnLocks, &'static str> {
         let hash = id.bytes().fold(0xcbf29ce484222325u64, |hash, byte| (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3));
-        let mut files = Vec::new();
+        let mut files = TurnLocks::default();
         for journal in &self.journals {
             let file = Self::lock_file(journal, &format!("turn-{hash:016x}.lock"))?;
             file.try_lock().map_err(|_| "turn_busy")?;
-            files.push(file);
+            files.0.push(file);
         }
         Ok(files)
     }
@@ -421,7 +433,7 @@ fn turn_state(id: String, registry: tauri::State<'_, TurnRegistry>) -> Result<&'
     Ok(if registry.read_unknown()?.contains_key(&id) { "unknown" } else { "ready" })
 }
 
-struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: Vec<std::fs::File> }
+struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: TurnLocks }
 
 impl TurnLease<'_> {
     fn mark_unknown(&self) -> Result<(), &'static str> {
@@ -444,11 +456,10 @@ impl TurnLease<'_> {
 
 impl Drop for TurnLease<'_> {
     fn drop(&mut self) {
-        // Explicit unlock also releases a descriptor inherited briefly across fork.
-        for file in &self._file {
-            let _ = file.unlock();
+        if let Ok(mut state) = self.registry.state.lock() {
+            drop(std::mem::take(&mut self._file));
+            state.active.remove(&self.id);
         }
-        if let Ok(mut state) = self.registry.state.lock() { state.active.remove(&self.id); }
     }
 }
 
