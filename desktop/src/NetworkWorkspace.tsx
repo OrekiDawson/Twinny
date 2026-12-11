@@ -19,6 +19,7 @@ type Project = {
   activityAvailable?: boolean;
   queueAvailable?: boolean;
   executionOs?: string;
+  executionPermission?: "workspaceWrite" | null;
   runtimeSelection: { provider: string; model: string; reasoningEffort: string } | null;
 };
 type Session = { id: string; title?: string; observation: string };
@@ -491,11 +492,14 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
             <h2 title={session.id}>{session.title || session.id}</h2>
             {当前可运行 && !任务不可读 && <button type="button" className="quiet-button"
               aria-expanded={提权说明 === session}
-              onClick={() => 显示提权说明(提权说明 === session ? null : session)}>{提权界面.label}</button>}
+              onClick={() => 显示提权说明(提权说明 === session ? null : session)}>
+              {当前项目?.executionPermission === "workspaceWrite" ? t.workspacePermission : t.executionPermission}
+            </button>}
           </div>
-          {提权说明 === session && 当前可运行 && !任务不可读 && <p role="status">
-            {提权界面.setup === "unknown" ? elevation.unknownHost + " " : ""}{elevation.remoteSetup}
-          </p>}
+          {提权说明 === session && 当前可运行 && !任务不可读 && <div role="status">
+            <p>{当前项目?.executionPermission === "workspaceWrite" ? t.workspacePermissionDetail : t.unknownPermissionDetail}</p>
+            <p>{提权界面.setup === "unknown" ? elevation.unknownHost + " " : ""}{elevation.remoteSetup}</p>
+          </div>}
           {任务不可读 && <p role="status">{t.taskAccessDenied}</p>}
           {当前项目 && !任务不可读 && 任务读取状态 === "暂不可用" && <p role="status">{t.statusUnavailable}</p>}
           {操作可用 && 等待回执 && <p role="status">{t.states[等待回执.状态]}</p>}

@@ -499,6 +499,7 @@ impl RemoteProject {
                 "project": self.project, "canCreate": can_create, "canRun": can_run, "activityAvailable": can_run,
                 "queueAvailable": can_run && self.支持持久排队(),
                 "runtimeSelection": self.运行组合,
+                "executionPermission": can_run.then_some("workspaceWrite"),
                 "executionOs": std::env::consts::OS,
             }));
         };
@@ -848,7 +849,9 @@ pub async fn query(
                     && result["canCreate"].is_boolean()
                     && result["canRun"].is_boolean()
                     && result.get("queueAvailable").is_none_or(Value::is_boolean)
-                {
+                    && result.get("executionPermission").is_none_or(|权限| {
+                        权限.is_null() || (result["canRun"] == true && 权限 == "workspaceWrite")
+                    }) {
                     Ok(reply)
                 } else {
                     Err(RemoteQueryError::InvalidRequest)
@@ -1180,7 +1183,7 @@ mod tests {
         assert!(!新组合项目.支持持久排队());
         let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
         assert!(
-            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == true)
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == true && 值["executionPermission"] == "workspaceWrite")
         );
         let 撤回 = || RemoteQuery::CancelQueued {
             project: "demo".into(),
@@ -1190,7 +1193,7 @@ mod tests {
         权限(false);
         let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
         assert!(
-            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == false)
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == false && 值["executionPermission"].is_null())
         );
         assert_eq!(
             新组合项目.dispatch(&获准设备, 撤回()).await,
