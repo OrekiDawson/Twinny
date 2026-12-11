@@ -189,8 +189,10 @@ mod 测试 {
     fn 新数据根仅包含正式目录并沿用已有配置域和配对位置() {
         let mut 随机 = [0; 8];
         getrandom::fill(&mut 随机).unwrap();
-        let 根 =
-            std::env::temp_dir().join(format!("twinny-layout-{:016x}", u64::from_le_bytes(随机)));
+        let 根 = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("twinny-layout-{:016x}", u64::from_le_bytes(随机)));
         let 根 = 准备独立目录(根).unwrap();
         for 名称 in 数据子目录 {
             准备子目录(&根, 名称).unwrap();
