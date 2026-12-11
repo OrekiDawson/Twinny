@@ -1,8 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { SettingsSelect } from "./SettingsSelect";
 import { projectName } from "./ProjectPicker";
+import { PlatformUX } from "./DialogActions";
+import { 项目路径显示 } from "./platformUx";
 import { containsComposingInput } from "./composition";
 import type messages from "./messages.json";
 
@@ -26,6 +28,7 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
   directory: string | null; labels: Labels; 项目执行中: boolean;
   打开工作树: (工作树目录: string) => void; 分支变更回调: () => void;
 }) {
+  const 平台 = useContext(PlatformUX);
   const [data, setData] = useState<Snapshot | null>(null);
   const [github, setGitHub] = useState<GitHubState | "unknown" | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
@@ -190,7 +193,7 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
                   {项目执行中 && <p role="status">{labels.branchRunning}</p>}
                   <h2>{labels.worktrees}</h2>
                   <ul className="source-file-list" aria-label={labels.worktrees}>{仓库导航.worktrees.map(工作树 => <li key={工作树.directory}>
-                    <span dir="auto" title={工作树.directory}>{projectName(工作树.directory)}{工作树.branch && <> · {工作树.branch}</>}</span>
+                    <span dir="auto" title={项目路径显示(工作树.directory, 平台)}>{projectName(工作树.directory)}{工作树.branch && <> · {工作树.branch}</>}</span>
                     {工作树.current ? <span>{labels.currentWorktree}</span>
                       : 工作树.unavailable ? <span>{labels.worktreeUnavailable}</span>
                       : <button type="button" className="quiet-button" disabled={busy}

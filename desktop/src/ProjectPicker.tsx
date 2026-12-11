@@ -1,8 +1,9 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput, isCompositionKey } from "./composition";
 import { Icon } from "./Icon";
-import { DialogActions, showConfirmation } from "./DialogActions";
+import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
+import { 项目路径显示 } from "./platformUx";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"];
@@ -19,6 +20,7 @@ export function ProjectPicker({
   name: string; root: string | null; defaultRoot: string | null;
   chooseRoot: () => Promise<string | null>; save: (name: string, root: string | null) => void;
 }) {
+  const 平台 = useContext(PlatformUX);
   const [open, setOpen] = useState(false);
   const [custom, setCustom] = useState<{ name: string; root: string | null } | null>(null);
   const [choosing, setChoosing] = useState(false);
@@ -92,7 +94,7 @@ export function ProjectPicker({
     }}>
     <button type="button" ref={button} className="quiet-button icon-label project-picker-trigger"
       aria-label={labels.chatDestination + " · " + (selectedPath ? projectName(selectedPath) : labels.newProject)}
-      aria-expanded={open} aria-controls={open ? panelId : undefined} title={selectedPath ?? labels.chatDestination}
+      aria-expanded={open} aria-controls={open ? panelId : undefined} title={selectedPath ? 项目路径显示(selectedPath, 平台) : labels.chatDestination}
       disabled={busy} onClick={() => setOpen(!open)}
       onKeyDown={event => { if (!open && event.key === "ArrowDown") { event.preventDefault(); setOpen(true); } }}>
       <Icon name="project" /><span className="button-label">{selectedPath ? projectName(selectedPath) : labels.newProject}</span>
@@ -112,7 +114,7 @@ export function ProjectPicker({
         <p>{labels.recentProjects}</p>
         {projects.map(directory => <button type="button" className="quiet-button icon-label"
           key={directory} disabled={busy} aria-current={directory === selectedPath ? "true" : undefined}
-          title={directory} onClick={() => pick("project:" + directory)}>
+          title={项目路径显示(directory, 平台)} onClick={() => pick("project:" + directory)}>
           <Icon name="project" /><span className="button-label">{projectName(directory)}</span>
         </button>)}
       </div>}
@@ -132,7 +134,7 @@ export function ProjectPicker({
           onChange={event => setCustom({ ...custom, name: event.target.value })} />
         <div className="project-picker-location">
           <span>{labels.projectLocation}</span>
-          <small className="settings-path" title={customLocation ?? undefined}>
+          <small className="settings-path" title={customLocation ? 项目路径显示(customLocation, 平台) : undefined}>
             {customLocation ? projectName(customLocation) : labels.projectStorage.unavailable}
           </small>
         </div>

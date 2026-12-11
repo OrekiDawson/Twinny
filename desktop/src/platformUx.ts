@@ -37,6 +37,15 @@ export function integratedMenuShortcut(event: Pick<KeyboardEvent, "key" | "altKe
   return null;
 }
 
+export function 项目路径显示(路径: string, 平台: DesktopPlatform): string {
+  if (平台 !== "windows") return 路径;
+  const 网络前缀 = "\\\\?\\UNC\\";
+  if (路径.slice(0, 网络前缀.length).toUpperCase() === 网络前缀) {
+    return "\\\\" + 路径.slice(网络前缀.length);
+  }
+  return /^\\\\\?\\[a-z]:\\/i.test(路径) ? 路径.slice(4) : 路径;
+}
+
 export function absoluteProjectPath(项目路径: string, 目标平台: DesktopPlatform): boolean {
   return 目标平台 === "windows"
     ? /^(?:[a-z]:[\\/]|\\\\[^\\/])/i.test(项目路径)

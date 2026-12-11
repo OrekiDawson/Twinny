@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { absoluteProjectPath, desktopPlatform, elevationPresentation, integratedMenuShortcut, orderConfirmation, sessionPermissionModes, 去重项目路径 } from "../src/platformUx.ts";
+import { absoluteProjectPath, desktopPlatform, elevationPresentation, integratedMenuShortcut, orderConfirmation, sessionPermissionModes, 去重项目路径, 项目路径显示 } from "../src/platformUx.ts";
 
 test("confirmation order matches the host policy in DOM order", () => {
   for (const os of ["windows", "linux"]) {
@@ -44,4 +44,11 @@ test("最近项目合并同一 Windows 本地路径并保留当前项目的路�
   const 特殊路径 = "\\\\?\\C:\\项目\\WowType.";
   assert.deepEqual(去重项目路径([工作树, 别名, 其他项目, 特殊路径], "windows"), [工作树, 其他项目, 特殊路径]);
   assert.deepEqual(去重项目路径(["/项目/WowType", "/项目/wowtype", "/项目/WowType"], "linux"), ["/项目/WowType", "/项目/wowtype"]);
+});
+
+
+test("Windows 项目提示采用盘符及网络路径的原生显示格式", () => {
+  assert.equal(项目路径显示(String.raw`\\?\C:\项目\WowType`, "windows"), String.raw`C:\项目\WowType`);
+  assert.equal(项目路径显示(String.raw`\\?\unc\server\share\项目`, "windows"), String.raw`\\server\share\项目`);
+  assert.equal(项目路径显示(String.raw`\\?\C:\项目\WowType`, "linux"), String.raw`\\?\C:\项目\WowType`);
 });

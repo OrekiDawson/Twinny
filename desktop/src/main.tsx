@@ -27,7 +27,7 @@ import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
-import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, 去重项目路径, type DesktopPlatform } from "./platformUx";
+import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, 去重项目路径, 项目路径显示, type DesktopPlatform } from "./platformUx";
 import { ElevationSetupDialog } from "./NativeSudoDiagnostics";
 import "./style.css";
 
@@ -1263,7 +1263,7 @@ function App() {
             <Icon name="openProject" /><span className="button-label">{t.openLaunchTarget}</span>
           </button>}
           {projects.length > 0 && <ul className="project-list">{projects.map(directory => <li key={directory}>
-            <button type="button" className="project-row icon-label" title={directory} aria-current={project === directory ? "true" : undefined}
+            <button type="button" className="project-row icon-label" title={项目路径显示(directory, platform)} aria-current={project === directory ? "true" : undefined}
               disabled={busy} onClick={() => openScope({ mode: "project", directory })}>
               <Icon name="project" filled={project === directory} /><span className="button-label">{projectName(directory)}</span>
             </button>
