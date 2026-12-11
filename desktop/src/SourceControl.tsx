@@ -123,7 +123,7 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
     setFailure(null);
     try {
       await invoke("source_change", { directory, action });
-      if (action.kind === "commit") setMessage("");
+      if (action.kind === "commit") setMessage(草稿 => 草稿 === action.message ? "" : 草稿);
       if (action.kind === "createBranch") 设置新分支名称("");
       if (切换分支 || action.kind === "commit") 分支变更回调();
       setDiff(null);

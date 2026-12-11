@@ -78,7 +78,7 @@ jobs:
             *) exit "$result" ;;
           esac
           set +e
-          git diff --quiet HEAD^1 HEAD -- crates desktop configs locales scripts/prepare_gui_fonts.py .github/workflows/rust-ci.yml .gitattributes
+          git diff --quiet HEAD^1 HEAD -- Cargo.toml Cargo.lock crates desktop configs locales scripts/prepare_gui_fonts.py .github/workflows/rust-ci.yml .gitattributes
           result=$?
           set -e
           case "$result" in

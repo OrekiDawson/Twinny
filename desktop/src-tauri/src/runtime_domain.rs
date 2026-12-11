@@ -5,9 +5,11 @@ use std::{
 
 use tauri::Manager;
 #[cfg(test)]
-use twinny_core::data_directory::{准备独立目录, 核验外部域隔离};
+use twinny_core::data_directory::核验外部域隔离;
 use twinny_core::{
-    data_directory::{准备子目录, 准备数据根},
+    data_directory::{
+        准备子目录, 准备数据根, 准备独立目录, 解析设备信任目录, 解析配置域根
+    },
     project_directory::待建绝对路径,
 };
 
@@ -39,7 +41,7 @@ impl 运行域 {
         let 配置目录 = 数据目录.join("config");
         #[cfg(windows)]
         let 日志目录 = 数据目录.join("logs");
-        let 配置域根 = 准备子目录(&数据目录, "profiles")?;
+        let 配置域根 = 准备独立目录(解析配置域根(&数据目录)?)?;
         let 迁移候选 = if 自定义数据.is_none() {
             let 旧产品数据 = 原应用数据.with_file_name(if cfg!(target_os = "linux") {
                 "twinny"
@@ -138,19 +140,8 @@ impl 运行域 {
         })
     }
 
-    pub fn 设备信任目录(&self) -> PathBuf {
-        let 目标 = self.数据目录.join("agent-link");
-        if matches!(目标.symlink_metadata(), Err(错误) if 错误.kind() == io::ErrorKind::NotFound)
-            && let Some(旧数据) = &self.旧数据目录
-        {
-            let 旧目录 = 旧数据.join("agent-link");
-            if matches!(旧目录.symlink_metadata(), Ok(属性) if 属性.is_dir() && !属性.file_type().is_symlink())
-            {
-                // 配对私钥留在原 Twinny 路径，供现有后台服务继续使用。
-                return 旧目录;
-            }
-        }
-        目标
+    pub fn 设备信任目录(&self) -> io::Result<PathBuf> {
+        解析设备信任目录(&self.数据目录, self.旧数据目录.as_deref())
     }
 
     pub fn 引擎程序(&self) -> Result<PathBuf, &'static str> {

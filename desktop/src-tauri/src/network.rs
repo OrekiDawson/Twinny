@@ -15,9 +15,10 @@ fn device_directory(window: &tauri::WebviewWindow) -> Result<PathBuf, &'static s
             .then_some(path)
             .ok_or("trust_unavailable");
     }
-    Ok(window
+    window
         .state::<crate::运行域>()
-        .设备信任目录())
+        .设备信任目录()
+        .map_err(|_| "trust_unavailable")
 }
 
 #[tauri::command]

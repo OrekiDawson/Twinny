@@ -753,9 +753,9 @@ function App() {
     selectedChat.current = null;
     setHistory(null);
     setHistoryError(false);
+    setDraftPermission(null);
     if (!保留草稿) {
       setPrompt("");
-      setDraftPermission(null);
       discardDraftAttachments(draftAttachments.map(file => file.id));
       setAttachmentError(null);
     }
@@ -1078,6 +1078,7 @@ function App() {
       clearChat(true);
       setScope(null);
     }
+    if (draftTarget !== value) setDraftPermission(null);
     setSessionError(null);
     setDestination(value);
   };

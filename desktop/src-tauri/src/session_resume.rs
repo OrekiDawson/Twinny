@@ -216,7 +216,7 @@ async fn reconnect(
             || !model_settings(result).is_some_and(|actual| {
                 actual.provider == selection.provider && selection.matches(Some(&actual.model), actual.effort.as_deref())
             })
-            || permission.is_some_and(|permission| !permission.核对线程权限(result))
+            || permission.is_some_and(|permission| !permission.核对线程权限(result, cwd))
         {
             return Err("result_unknown");
         }
@@ -257,7 +257,7 @@ async fn reconnect(
         let mut history = parse_history(history, resumed_id).map_err(|_| "result_unknown")?;
         if history.status.as_deref() != Some("idle") { return Err("result_unknown"); }
         history.model_settings = model_settings(result);
-        history.permission = 个人助理权限::从线程回执读取(result);
+        history.permission = 个人助理权限::从线程回执读取(result, cwd);
         history.planning = result.pointer("/collaborationMode/mode").and_then(Value::as_str) == Some("plan");
         lease.complete()?;
         Ok(ReconnectResult::Connected { history, branch_title })

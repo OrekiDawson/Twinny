@@ -63,16 +63,36 @@ impl 个人助理权限 {
     }
 
     /// 核对官方 thread/start 响应的 result，保留宿主及组织限制。
-    pub fn 核对线程权限(self, 结果: &Value) -> bool {
+    pub fn 核对线程权限(self, 结果: &Value, 工作目录: &Path) -> bool {
         let (_, 审批, 沙箱类型) = self.codex策略();
-        结果.get("approvalPolicy").and_then(Value::as_str) == Some(审批)
-            && 结果.pointer("/sandbox/type").and_then(Value::as_str) == Some(沙箱类型)
+        if 结果.get("approvalPolicy").and_then(Value::as_str) != Some(审批)
+            || 结果.pointer("/sandbox/type").and_then(Value::as_str) != Some(沙箱类型)
+        {
+            return false;
+        }
+        self != Self::工作区写入
+            || (结果
+                .pointer("/sandbox/networkAccess")
+                .and_then(Value::as_bool)
+                == Some(false)
+                && 结果
+                    .pointer("/sandbox/writableRoots")
+                    .and_then(Value::as_array)
+                    .is_some_and(|目录| {
+                        目录.iter().all(|路径| {
+                            路径.as_str().map(Path::new).is_some_and(|路径| {
+                                路径.is_absolute()
+                                    && (路径 == 工作目录
+                                        || same_file::is_same_file(路径, 工作目录).unwrap_or(false))
+                            })
+                        })
+                    }))
     }
 
-    pub fn 从线程回执读取(结果: &Value) -> Option<Self> {
+    pub fn 从线程回执读取(结果: &Value, 工作目录: &Path) -> Option<Self> {
         [Self::工作区写入, Self::只读, Self::完整访问]
             .into_iter()
-            .find(|权限| 权限.核对线程权限(结果))
+            .find(|权限| 权限.核对线程权限(结果, 工作目录))
     }
 
     pub fn 更新线程权限(self, 会话: &str, 工作目录: &Path) -> Value {
@@ -103,9 +123,11 @@ impl 个人助理目录 {
     pub fn 从环境解析() -> io::Result<Self> {
         let 数据覆盖 = match std::env::var_os("TWINNY_HOME") {
             Some(路径) => 路径,
-            None => crate::data_directory::解析数据根()?
-                .join("profiles/default")
-                .into_os_string(),
+            None => {
+                crate::data_directory::解析配置域根(&crate::data_directory::解析数据根()?)?
+                    .join("default")
+                    .into_os_string()
+            }
         };
         Self::解析(
             dirs::home_dir().as_deref(),
@@ -272,9 +294,23 @@ mod tests {
     #[test]
     fn 核对已解包官方线程权限() {
         let 结果 = json!({"thread":{"id":"assistant-thread"}, "approvalPolicy":"never", "sandbox":{"type":"dangerFullAccess"}});
-        assert!(个人助理权限::完整访问.核对线程权限(&结果));
-        assert!(!个人助理权限::只读.核对线程权限(&结果));
-        assert!(!个人助理权限::完整访问.核对线程权限(&json!({"result":结果})));
+        let 工作目录 = std::env::temp_dir().canonicalize().unwrap();
+        assert!(个人助理权限::完整访问.核对线程权限(&结果, &工作目录));
+        assert!(!个人助理权限::只读.核对线程权限(&结果, &工作目录));
+        assert!(!个人助理权限::完整访问.核对线程权限(&json!({"result":结果}), &工作目录));
+
+        let mut 受限 = json!({"approvalPolicy":"on-request","sandbox":{
+            "type":"workspaceWrite", "networkAccess":false, "writableRoots":[工作目录],
+        }});
+        assert_eq!(
+            个人助理权限::从线程回执读取(&受限, &工作目录),
+            Some(个人助理权限::工作区写入)
+        );
+        受限["sandbox"]["networkAccess"] = json!(true);
+        assert_eq!(个人助理权限::从线程回执读取(&受限, &工作目录), None);
+        受限["sandbox"]["networkAccess"] = json!(false);
+        受限["sandbox"]["writableRoots"] = json!([工作目录, 工作目录.join("不在批准范围的目录")]);
+        assert_eq!(个人助理权限::从线程回执读取(&受限, &工作目录), None);
     }
 
     #[test]

@@ -271,7 +271,7 @@ pub async fn diff(directory: &Path, path: &str, staged: bool) -> Result<String, 
     let root = repository_root(&git, directory)
         .await?
         .ok_or("not_a_repository")?;
-    let 预览参数 = 只读预览参数(&git, &root).await?;
+    let (预览参数, _) = 只读预览参数(&git, &root).await?;
     let mut arguments = vec![
         "--literal-pathspecs",
         "diff",
@@ -347,7 +347,14 @@ pub async fn change(directory: &Path, action: ChangeAction) -> Result<(), &'stat
                     vec!["--literal-pathspecs", "restore", "--staged", "--", path]
                 } else {
                     // An unborn branch has no tree to restore the index from.
-                    vec!["--literal-pathspecs", "rm", "--cached", "--", path]
+                    vec![
+                        "--literal-pathspecs",
+                        "rm",
+                        "--cached",
+                        "--force",
+                        "--",
+                        path,
+                    ]
                 }
             };
             if let Some(old) = file.from.as_deref()
@@ -407,7 +414,11 @@ async fn repository(git: &Path, directory: &Path) -> Result<Option<Repository>, 
     let Some(root) = repository_root(git, directory).await? else {
         return Ok(None);
     };
-    let mut 状态 = changes(git, &root).await?;
+    let (预览参数, 已配置过滤器) = 只读预览参数(git, &root).await?;
+    let mut 状态 = 读取变更(git, &root, &预览参数).await?;
+    if 已配置过滤器.is_empty() {
+        return Ok(Some(状态));
+    }
     let 候选 = 状态
         .files
         .iter()
@@ -421,51 +432,54 @@ async fn repository(git: &Path, directory: &Path) -> Result<Option<Repository>, 
         输入.extend_from_slice(文件.path.as_bytes());
         输入.push(0);
     }
-    let (退出, 属性) = run_with_input(
+    let 属性 = run_with_input(
         git,
         &root,
         ["check-attr", "-z", "--stdin", "filter"],
         4 * 1024 * 1024,
         输入,
     )
-    .await?;
-    if !退出.success() {
-        return Err("repository_unavailable");
-    }
-    let 属性 = String::from_utf8(属性).map_err(|_| "unsupported_paths")?;
-    let mut 字段 = 属性.split_terminator('\0');
-    let mut 待核实 = std::collections::BTreeSet::new();
-    for 文件 in 候选 {
-        if 字段.next() != Some(文件.path.as_str()) || 字段.next() != Some("filter") {
-            return Err("invalid_status");
+    .await
+    .ok()
+    .filter(|(退出, _)| 退出.success())
+    .and_then(|(_, 属性)| String::from_utf8(属性).ok());
+    let 待核实 = 属性.as_deref().and_then(|属性| {
+        let mut 字段 = 属性.split_terminator('\0');
+        let mut 待核实 = std::collections::BTreeSet::new();
+        for 文件 in &候选 {
+            if 字段.next() != Some(文件.path.as_str()) || 字段.next() != Some("filter") {
+                return None;
+            }
+            let 值 = 字段.next()?;
+            if !matches!(值, "unspecified" | "unset") && 已配置过滤器.contains(值) {
+                待核实.insert(文件.path.clone());
+            }
         }
-        let 值 = 字段.next().ok_or("invalid_status")?;
-        if !matches!(值, "unspecified" | "unset") {
-            待核实.insert(文件.path.clone());
-        }
-    }
-    if 字段.next().is_some() {
-        return Err("invalid_status");
-    }
+        字段.next().is_none().then_some(待核实)
+    });
     for 文件 in &mut 状态.files {
-        文件.工作区待核实 = 待核实.contains(&文件.path);
+        if 文件.worktree == 'M' {
+            文件.工作区待核实 = 待核实.as_ref().is_none_or(|名单| 名单.contains(&文件.path));
+        }
     }
     Ok(Some(状态))
 }
 
 async fn changes(git: &Path, root: &Path) -> Result<Repository, &'static str> {
-    let 预览参数 = 只读预览参数(git, root).await?;
+    let (预览参数, _) = 只读预览参数(git, root).await?;
     读取变更(git, root, &预览参数).await
 }
 
-async fn 只读预览参数(git: &Path, root: &Path) -> Result<Vec<String>, &'static str> {
+async fn 只读预览参数(
+    git可执行文件路径: &Path,
+    工作树根目录: &Path,
+) -> Result<(Vec<String>, std::collections::BTreeSet<String>), &'static str> {
     let (状态, 输出) = run(
-        git,
-        root,
+        git可执行文件路径,
+        工作树根目录,
         [
             "config",
             "--null",
-            "--name-only",
             "--get-regexp",
             "^filter[.].+[.](clean|smudge|process|required)$",
         ],
@@ -482,8 +496,13 @@ async fn 只读预览参数(git: &Path, root: &Path) -> Result<Vec<String>, &'st
         "core.fsmonitor=false".to_owned(),
     ];
     let mut 已处理 = std::collections::BTreeSet::new();
+    let mut 有清理设置 = std::collections::BTreeMap::new();
     for 配置项 in 配置项.split_terminator('\0') {
-        let (过滤器, _) = 配置项.rsplit_once('.').ok_or("invalid_status")?;
+        let (键, 值) = 配置项.split_once('\n').ok_or("invalid_status")?;
+        let (过滤器, 项) = 键.rsplit_once('.').ok_or("invalid_status")?;
+        if matches!(项, "clean" | "process") {
+            有清理设置.insert((过滤器, 项), !值.is_empty());
+        }
         if 过滤器.contains(['=', '\n', '\r']) {
             return Err("invalid_status");
         }
@@ -493,7 +512,11 @@ async fn 只读预览参数(git: &Path, root: &Path) -> Result<Vec<String>, &'st
             }
         }
     }
-    Ok(参数)
+    let 已配置过滤器 = 有清理设置
+        .into_iter()
+        .filter_map(|((过滤器, _), 存在)| 存在.then(|| 过滤器["filter.".len()..].to_owned()))
+        .collect();
+    Ok((参数, 已配置过滤器))
 }
 
 async fn 读取变更(
@@ -762,6 +785,7 @@ mod tests {
                 .unwrap()
                 .contains("+working content")
         );
+        std::fs::write(directory.join(path), "updated after staging\n").unwrap();
         change(&directory, ChangeAction::Unstage { path: path.into() })
             .await
             .unwrap();
@@ -769,7 +793,7 @@ mod tests {
         assert_eq!(未暂存.files[0].index, '?');
         assert_eq!(
             std::fs::read_to_string(directory.join(path)).unwrap(),
-            "working content\n"
+            "updated after staging\n"
         );
         change(&directory, ChangeAction::Stage { path: path.into() })
             .await

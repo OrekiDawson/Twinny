@@ -1360,7 +1360,7 @@ async fn 创建活动线程(
         }
         let response = process.request(3, "thread/start", 参数)
             .await.map_err(|_| "request_failed")?;
-        if 选定权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果))) {
+        if 选定权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果, &directory))) {
             return Err(if 项目权限.is_some() { "project_permission_unavailable" } else { "assistant_permission_unavailable" });
         }
         let id = response.pointer("/result/thread/id").and_then(Value::as_str)
@@ -1373,7 +1373,7 @@ async fn 创建活动线程(
         {
             return Err("modelSelectionChanged");
         }
-        let permission = response.get("result").and_then(个人助理权限::从线程回执读取);
+        let permission = response.get("result").and_then(|结果| 个人助理权限::从线程回执读取(结果, &directory));
         let mut history = parse_history(response, &id)?;
         history.permission = permission;
         if confirmed.is_some() { history.model_settings = confirmed; }
