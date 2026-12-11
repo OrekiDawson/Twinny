@@ -6,6 +6,7 @@ import messages from "./messages.json";
 export type ThemePreference = "system" | "light" | "dark";
 export type Locale = keyof typeof messages;
 export type LanguagePreference = "system" | Locale;
+export type SessionPermission = "workspaceWrite" | "readOnly" | "fullAccess";
 export type ThemeState = {
   preference: ThemePreference;
   defaultPreference: ThemePreference;
@@ -15,6 +16,7 @@ export type ThemeState = {
   locale: Locale;
   projectRoot: string | null;
   projectRootIsDefault: boolean;
+  newChatPermission: SessionPermission | null;
 };
 
 export function useAppearance() {

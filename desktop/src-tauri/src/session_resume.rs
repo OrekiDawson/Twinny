@@ -92,6 +92,7 @@ pub(crate) async fn reconnect_session(
         进程: process,
         请求编号: 20,
         助理权限: permission,
+        已核实权限: history.permission,
         工作目录: cwd,
         配置域: None,
         模型: history.model_settings.clone(),
@@ -252,6 +253,7 @@ async fn reconnect(
         let mut history = parse_history(history, resumed_id).map_err(|_| "result_unknown")?;
         if history.status.as_deref() != Some("idle") { return Err("result_unknown"); }
         history.model_settings = model_settings(result);
+        history.permission = 个人助理权限::从线程回执读取(result);
         history.planning = result.pointer("/collaborationMode/mode").and_then(Value::as_str) == Some("plan");
         lease.complete()?;
         Ok(ReconnectResult::Connected { history, branch_title })

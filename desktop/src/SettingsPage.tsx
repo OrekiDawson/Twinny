@@ -167,6 +167,27 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
       <section id="projects" aria-label={labels.projectStorage.group} hidden={page !== "projects"}>
         <div className="setting-row">
           <div>
+            <label htmlFor="new-chat-permission">{labels.sessionPermission.defaultTitle}</label>
+            <small id="new-chat-permission-description" className="settings-path">{labels.sessionPermission.defaultNotice}</small>
+          </div>
+          <div className="setting-controls">
+            <SettingsSelect id="new-chat-permission" label={labels.sessionPermission.defaultTitle}
+              description="new-chat-permission-description" disabled={!appearance || saving}
+              value={appearance?.newChatPermission ?? "inherit"}
+              options={[
+                { value: "inherit", label: labels.sessionPermission.runtimeDefault },
+                { value: "workspaceWrite", label: labels.sessionPermission.workspaceWrite },
+                { value: "readOnly", label: labels.sessionPermission.readOnly },
+                { value: "fullAccess", label: labels.sessionPermission.fullAccess },
+              ]}
+              onChange={value => void updateSettings("set_new_chat_permission", { permission: value === "inherit" ? null : value })} />
+            <ResetSettingButton label={labels.appearance.reset} setting={labels.sessionPermission.defaultTitle}
+              atDefault={!appearance?.newChatPermission} disabled={!appearance || saving}
+              onReset={() => void updateSettings("set_new_chat_permission", { permission: null })} />
+          </div>
+        </div>
+        <div className="setting-row">
+          <div>
             {labels.projectStorage.root}
             <small className="settings-path">{appearance?.projectRoot ?? (appearance || unavailable
               ? labels.projectStorage.unavailable : labels.loadingLocalSettings)}</small>

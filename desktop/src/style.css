@@ -408,3 +408,12 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   border-radius: var(--shape-menu);
   padding: var(--space-3);
 }
+
+.composer-context .settings-select {
+  min-width: 0;
+}
+
+.composer-permission {
+  padding-inline: var(--space-2);
+  color: var(--on-surface-variant);
+}

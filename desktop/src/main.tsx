@@ -22,8 +22,9 @@ import { NetworkWorkspace } from "./NetworkWorkspace";
 import { LanFirstUse } from "./NetworkSettings";
 import { SourceControl } from "./SourceControl";
 import { SubagentPanel } from "./SubagentPanel";
+import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
-import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
+import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
 import { desktopPlatform, type DesktopPlatform } from "./platformUx";
 import "./style.css";
@@ -57,7 +58,7 @@ type RunningTurn = {
 };
 type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
 type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
-  can_send: boolean; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
+  can_send: boolean; permission?: SessionPermission | null; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
   planning: boolean; executable_plan: PlanTarget | null; subagent_events?: SubagentEvent[];
   entries: { kind: string; text: string; plan_target?: PlanTarget; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
 function readSettingsRoute(): SettingsCategory | null {
@@ -243,7 +244,7 @@ function App() {
   const [networkSidebar, setNetworkSidebar] = useState<HTMLDivElement | null>(null);
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
-  const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
+  const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "projectSandboxNotReady" | "projectPermissionUnavailable" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
   const [projects, setProjects] = useState(recentProjects);
   const [picking, setPicking] = useState(false);
   const [等待打开启动目标, 设置等待打开启动目标] = useState(false);
@@ -251,6 +252,7 @@ function App() {
   const 启动队列查询 = useRef(0);
   const [destination, setDestination] = useState("new");
   const [draftProjectName, setDraftProjectName] = useState("");
+  const [draftPermission, setDraftPermission] = useState<SessionPermission | null>(null);
   const [draftProjectRoot, setDraftProjectRoot] = useState<string | null>(null);
   const [searchVisible, setSearchVisible] = useState(false);
   const [search, setSearch] = useState("");
@@ -687,6 +689,7 @@ function App() {
     setHistoryError(false);
     if (!保留草稿) {
       setPrompt("");
+      setDraftPermission(null);
       discardDraftAttachments(draftAttachments.map(file => file.id));
       setAttachmentError(null);
     }
@@ -700,6 +703,8 @@ function App() {
     switch (error) {
       case "assistant_permission_unavailable": return "assistantPermissionUnavailable";
       case "assistant_sandbox_not_ready": return "assistantSandboxNotReady";
+      case "project_sandbox_not_ready": return "projectSandboxNotReady";
+      case "project_permission_unavailable": return "projectPermissionUnavailable";
       case "directory_missing": return "directoryMissing";
       case "directory_denied": return "directoryDenied";
       case "directory_invalid": return "directoryInvalid";
@@ -754,6 +759,7 @@ function App() {
     setDestination("new");
     setSearchVisible(false);
     setDraftProjectName("");
+    setDraftPermission(null);
     setDraftProjectRoot(null);
     promptInput.current?.focus();
   }
@@ -788,7 +794,11 @@ function App() {
         setDestination(`project:${directory}`);
         target = { mode: "project", directory };
       }
-      const chat = await invoke<History>("new_chat", { scope: target, model: modelSelection });
+      const chat = await invoke<History>("new_chat", {
+        scope: target, model: modelSelection,
+        permission: target.mode === "project" ? draftPermission : null,
+      });
+      setDraftPermission(null);
       openScope(target, true, false);
       selectedChat.current = chat.id;
       setHistory(chat);
@@ -979,12 +989,29 @@ function App() {
       setModelProblem(null);
     }} />;
 
+  const draftPermissionControl = scope?.mode !== "personalAssistant" && <SettingsSelect
+    id="draft-session-permission" label={t.sessionPermission.title} value={draftPermission ?? "inherit"}
+    disabled={!canSend || busy}
+    options={[
+      { value: "inherit", label: appearance?.newChatPermission
+        ? t.sessionPermission[appearance.newChatPermission] + " · " + t.sessionPermission.newChatDefault
+        : t.sessionPermission.runtimeDefault },
+      { value: "workspaceWrite", label: t.sessionPermission.workspaceWrite },
+      { value: "readOnly", label: t.sessionPermission.readOnly },
+      { value: "fullAccess", label: t.sessionPermission.fullAccess },
+    ]}
+    onChange={value => {
+      if (value === "workspaceWrite" || value === "readOnly" || value === "fullAccess") setDraftPermission(value);
+      else setDraftPermission(null);
+    }} />;
+
   const firstComposer = <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
     attachments={attachmentControls} goalMode={goalMode} selectGoal={chooseGoalMode} cancelGoal={cancelGoalMode}
     planMode={planMode} selectPlan={choosePlanMode} cancelPlan={() => setPlanMode(false)}
     发送受限={false} 新聊天 首条提示={assistantHome ? t.assistantTaskPrompt : undefined}
     输入框={promptInput} 发送={() => void startNewChat()}>
     {destinationControl}
+    {draftPermissionControl}
     {modelControl}
   </Composer>;
 
@@ -1198,6 +1225,9 @@ function App() {
             发送受限={!!turnError || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
             发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
+            {history.permission && <span className="composer-permission" aria-label={t.sessionPermission.title}>
+              {t.sessionPermission[history.permission]}
+            </span>}
             {modelControl}
           </Composer>
         </div>}

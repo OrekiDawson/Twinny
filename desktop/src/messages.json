@@ -1,5 +1,17 @@
 {
   "en-US": {
+    "sessionPermission": {
+      "title": "Session permissions",
+      "defaultTitle": "New session permissions",
+      "defaultNotice": "Applies when creating a project session. Existing sessions keep their permissions.",
+      "newChatDefault": "New session default",
+      "runtimeDefault": "Use Codex settings",
+      "workspaceWrite": "Workspace access",
+      "readOnly": "Read only",
+      "fullAccess": "Full access (current user)"
+    },
+    "projectSandboxNotReady": "The sandbox is unavailable for this project session.",
+    "projectPermissionUnavailable": "Codex couldn’t confirm the requested session permissions.",
     "sourceControl": {
       "title": "Source control",
       "chooseProject": "Select a project to view its changes.",
@@ -607,6 +619,18 @@
     "projectDefaultUnavailable": "The default project location is unavailable. Choose a project location."
   },
   "zh-CN": {
+    "sessionPermission": {
+      "title": "会话权限",
+      "defaultTitle": "新会话权限",
+      "defaultNotice": "创建项目会话时使用的权限模式。已有会话的权限保持不变。",
+      "newChatDefault": "新会话默认",
+      "runtimeDefault": "跟随 Codex 设置",
+      "workspaceWrite": "工作区访问",
+      "readOnly": "只读",
+      "fullAccess": "完全访问（当前用户）"
+    },
+    "projectSandboxNotReady": "此项目会话的沙箱尚未就绪。",
+    "projectPermissionUnavailable": "Codex 未能确认所选的会话权限。",
     "sourceControl": {
       "title": "源代码管理",
       "chooseProject": "请先选择项目。",

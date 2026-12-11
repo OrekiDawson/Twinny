@@ -303,6 +303,7 @@ struct SessionHistory {
     preserve_draft: bool,
     model_settings: Option<ModelChoice>,
     model_selection_applied: Option<bool>,
+    permission: Option<个人助理权限>,
     executable_plan: Option<计划执行目标>,
     planning: bool,
     entries: Vec<HistoryEntry>,
@@ -515,7 +516,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
     Ok(SessionHistory {
         id: id.into(), status: thread.pointer("/status/type").and_then(Value::as_str).map(str::to_owned),
         recovered_turn_status: None, recovered_user_text: None, recovered_draft_matches: false,
-        can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None,
+        can_send: false, preserve_draft: false, model_settings: model_settings(thread), model_selection_applied: None, permission: None,
         executable_plan: plan_interaction::最新可执行计划(thread, expected_id), planning: false, entries, subagent_events,
     })
 }
@@ -539,7 +540,10 @@ fn model_settings(value: &Value) -> Option<ModelChoice> {
 #[tauri::command]
 async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>) -> Result<SessionHistory, &'static str> {
     let mut 历史 = resume_session_checked(id, &registry).await?;
-    历史.can_send = 运行时.0.lock().await.contains_key(&历史.id);
+    if let Some(thread) = 运行时.0.lock().await.get(&历史.id) {
+        历史.can_send = true;
+        历史.permission = thread.已核实权限;
+    }
     Ok(历史)
 }
 
@@ -747,6 +751,7 @@ struct 活动线程 {
     进程: AppServerProcess,
     请求编号: u64,
     助理权限: Option<个人助理权限>,
+    已核实权限: Option<个人助理权限>,
     工作目录: PathBuf,
     配置域: Option<PathBuf>,
     模型: Option<ModelChoice>,
@@ -919,6 +924,7 @@ async fn send_turn(
                 return Err(错误);
             }
             历史.can_send = true;
+            历史.permission = 线程.已核实权限;
             运行时.0.lock().await.insert(id, 线程);
             Ok(历史)
         }
@@ -1214,14 +1220,22 @@ async fn assistant_permission(
 
 #[tauri::command]
 async fn new_chat(
-    scope: ChatScope, model: Option<ModelChoice>, window: tauri::WebviewWindow,
+    scope: ChatScope, model: Option<ModelChoice>, permission: Option<个人助理权限>, window: tauri::WebviewWindow,
     运行时: tauri::State<'_, 活动聊天>, app: tauri::AppHandle,
 ) -> Result<SessionHistory, &'static str> {
     attachments::check_window(&window)?;
     let 生命周期 = app.state::<desktop_lifecycle::生命周期>();
     let _命令名额 = 生命周期.接收命令()?;
+    let 项目权限 = if matches!(&scope, ChatScope::Project { .. }) {
+        match permission {
+            Some(permission) => Some(permission),
+            None => app.state::<appearance::Appearance>().新会话权限()?,
+        }
+    } else {
+        None
+    };
     let (目录, 助理权限) = 准备聊天范围(scope).await?;
-    let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限, model.as_ref()).await?;
+    let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限, 项目权限, model.as_ref()).await?;
     历史.can_send = true;
     运行时.0.lock().await.insert(历史.id.clone(), 线程);
     Ok(历史)
@@ -1240,9 +1254,10 @@ async fn 准备聊天范围(scope: ChatScope) -> Result<(PathBuf, Option<个人�
 
 async fn 创建活动线程(
     directory: PathBuf, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
-    selection: Option<&ModelChoice>,
+    项目权限: Option<个人助理权限>, selection: Option<&ModelChoice>,
 ) -> Result<(SessionHistory, 活动线程), &'static str> {
-    let mut 参数 = if let Some(权限) = 助理权限 {
+    let 选定权限 = 助理权限.or(项目权限);
+    let mut 参数 = if let Some(权限) = 选定权限 {
         权限.codex新线程参数(&directory).map_err(directory_error)?
     } else {
         json!({"cwd": directory.to_str().ok_or("directory_invalid")?})
@@ -1260,13 +1275,14 @@ async fn 创建活动线程(
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
             .await.map_err(|_| "connection_failed")?;
         #[cfg(windows)]
-        if let Some(权限) = 助理权限 {
-            权限.核验受限沙箱(&mut process, 2).await?;
+        if let Some(权限) = 选定权限 {
+            权限.核验受限沙箱(&mut process, 2).await
+                .map_err(|error| if 项目权限.is_some() { "project_sandbox_not_ready" } else { error })?;
         }
         let response = process.request(3, "thread/start", 参数)
             .await.map_err(|_| "request_failed")?;
-        if 助理权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果))) {
-            return Err("assistant_permission_unavailable");
+        if 选定权限.is_some_and(|权限| !response.get("result").is_some_and(|结果| 权限.核对线程权限(结果))) {
+            return Err(if 项目权限.is_some() { "project_permission_unavailable" } else { "assistant_permission_unavailable" });
         }
         let id = response.pointer("/result/thread/id").and_then(Value::as_str)
             .filter(|id| !id.is_empty()).ok_or("request_failed")?.to_owned();
@@ -1278,14 +1294,17 @@ async fn 创建活动线程(
         {
             return Err("modelSelectionChanged");
         }
+        let permission = response.get("result").and_then(个人助理权限::从线程回执读取);
         let mut history = parse_history(response, &id)?;
+        history.permission = permission;
         if confirmed.is_some() { history.model_settings = confirmed; }
         Ok(history)
     }).await.unwrap_or(Err("timeout"));
     match result {
         Ok(历史) => {
             let 模型 = 历史.model_settings.clone();
-            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 模型, 计划模式: false }))
+            let 已核实权限 = 历史.permission;
+            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 已核实权限, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 模型, 计划模式: false }))
         }
         Err(错误) => {
             process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
@@ -1298,7 +1317,7 @@ async fn 创建活动线程(
 async fn new_chat_in(
     目录: PathBuf, codex目录: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
 ) -> Result<SessionHistory, &'static str> {
-    let (历史, mut 线程) = 创建活动线程(目录, codex目录, 助理权限, None).await?;
+    let (历史, mut 线程) = 创建活动线程(目录, codex目录, 助理权限, None, None).await?;
     线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
     Ok(历史)
 }
@@ -1852,7 +1871,7 @@ fn main() {
             #[cfg(windows)]
             desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, request_quit, respond_to_quit, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, network::paired_devices, network::agent_query, source_control::source_snapshot, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, request_quit, respond_to_quit, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, network::paired_devices, network::agent_query, source_control::source_snapshot, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, session_resume::reconnect_session, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, project_repositories, read_kody, kody_workbench_context, open_external_link, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

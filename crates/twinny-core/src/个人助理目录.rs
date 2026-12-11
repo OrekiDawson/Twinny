@@ -68,6 +68,12 @@ impl 个人助理权限 {
         结果.get("approvalPolicy").and_then(Value::as_str) == Some(审批)
             && 结果.pointer("/sandbox/type").and_then(Value::as_str) == Some(沙箱类型)
     }
+
+    pub fn 从线程回执读取(结果: &Value) -> Option<Self> {
+        [Self::工作区写入, Self::只读, Self::完整访问]
+            .into_iter()
+            .find(|权限| 权限.核对线程权限(结果))
+    }
 }
 
 pub struct 个人助理目录 {

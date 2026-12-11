@@ -88,6 +88,7 @@ struct Preferences {
     theme: ThemePreference,
     language: LanguagePreference,
     project_root: Option<PathBuf>,
+    new_chat_permission: Option<twinny_core::personal_workspace::个人助理权限>,
 }
 
 pub struct Appearance {
@@ -107,6 +108,7 @@ pub struct ThemeState {
     locale: &'static str,
     project_root: Option<PathBuf>,
     project_root_is_default: bool,
+    new_chat_permission: Option<twinny_core::personal_workspace::个人助理权限>,
 }
 
 fn 项目根目录显示路径(path: PathBuf) -> PathBuf {
@@ -197,6 +199,12 @@ impl Appearance {
             .map_err(|_| "appearance_unavailable")? = 更新;
         Ok(())
     }
+
+    pub(crate) fn 新会话权限(
+        &self,
+    ) -> Result<Option<twinny_core::personal_workspace::个人助理权限>, &'static str> {
+        Ok(self.偏好快照()?.new_chat_permission)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -252,6 +260,7 @@ pub async fn theme_state(
         language: preferences.language,
         default_language: LanguagePreference::default(),
         locale: preferences.language.locale(&system_locale),
+        new_chat_permission: preferences.new_chat_permission,
         project_root_is_default: preferences.project_root.is_none(),
         project_root: preferences
             .project_root
@@ -263,6 +272,25 @@ pub async fn theme_state(
             "dark"
         },
     })
+}
+
+#[tauri::command]
+pub async fn set_new_chat_permission(
+    app: AppHandle,
+    window: WebviewWindow,
+    permission: Option<twinny_core::personal_workspace::个人助理权限>,
+) -> Result<(), &'static str> {
+    super::attachments::check_window(&window)?;
+    let writer = app.clone();
+    tokio::task::spawn_blocking(move || {
+        writer
+            .state::<Appearance>()
+            .更新偏好(|preferences| preferences.new_chat_permission = permission)
+    })
+    .await
+    .map_err(|_| "appearance_unavailable")??;
+    app.emit(CHANGE_EVENT, ())
+        .map_err(|_| "appearance_update_unavailable")
 }
 
 #[tauri::command]
@@ -364,6 +392,7 @@ mod tests {
         let preferences: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert_eq!(preferences.theme, ThemePreference::Light);
         assert_eq!(preferences.language, LanguagePreference::System);
+        assert!(preferences.new_chat_permission.is_none());
         assert_eq!(preferences.language.locale("zh-Hans-SG"), "zh-CN");
         assert_eq!(preferences.language.locale("zh-Hant-TW"), "en-US");
         assert_eq!(preferences.language.locale("ja-JP"), "en-US");
