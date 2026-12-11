@@ -159,6 +159,8 @@ jobs:
           path: |
             artifacts/codex-twinny-bridge-${{ steps.version.outputs.version }}.tgz
             artifacts/SHA256SUMS
+            artifacts/twinny-agent-link-${{ steps.version.outputs.version }}-*.zip
+            artifacts/SHA256SUMS-agent-link
           if-no-files-found: error
           retention-days: 90
 
@@ -194,11 +196,17 @@ jobs:
         env:
           RELEASE_VERSION: ${{ needs.build.outputs.version }}
         run: |
-          uv run --locked python scripts/发行渠道.py artifact "$env:RELEASE_VERSION" artifacts
+          uv run --locked python scripts/发行渠道.py artifact "$env:RELEASE_VERSION" artifacts --agent-link
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/verify-offline-package.mjs "artifacts/codex-twinny-bridge-$env:RELEASE_VERSION.tgz"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         shell: pwsh
+
+      - name: 验证便携 Agent Link 独立启动
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        uses: ./.github/actions/smoke-agent-link
+        with:
+          version: ${{ needs.build.outputs.version }}
 
   provider_acceptance:
     name: 核对候选 Provider 验收
@@ -308,4 +316,4 @@ jobs:
       - name: 发布 GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: uv run --locked python scripts/发行渠道.py github "${{ needs.build.outputs.version }}" artifacts
+        run: uv run --locked python scripts/发行渠道.py github "${{ needs.build.outputs.version }}" artifacts --agent-link
