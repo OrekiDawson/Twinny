@@ -1834,6 +1834,7 @@ fn main() {
             launch_intent::接收重复启动(app.handle(), 启动);
             Ok(())
         })
+        .manage(twinny_core::agent_lan_client::LanClient::default())
         .manage(Kody服务::default())
         .manage(活动聊天::default())
         .manage(模型目录查询::default())

@@ -33,6 +33,19 @@
       "steer": "Steer",
       "send": "Send task",
       "statusUnavailable": "Live status unavailable. Waiting to reconnect…",
+      "activityTitle": "Task activity",
+      "activityUnavailable": "Live activity unavailable. Waiting to reconnect…",
+      "activityGap": "Earlier activity is no longer available.",
+      "activityTruncated": "Preview shortened.",
+      "activity": {
+        "diff": "File diff",
+        "commandStarted": "Running command",
+        "commandFinished": "Command finished",
+        "fileChangeStarted": "Changing files",
+        "fileChangeFinished": "File change finished",
+        "toolStarted": "Running tool",
+        "toolFinished": "Tool finished"
+      },
       "states": {
         "accepted": "Accepted by device",
         "running": "Running",
@@ -556,6 +569,19 @@
       "steer": "插话",
       "send": "发送任务",
       "statusUnavailable": "实时状态暂不可用，正在等待重连…",
+      "activityTitle": "执行过程",
+      "activityUnavailable": "暂时无法更新执行过程，正在等待重连…",
+      "activityGap": "较早的执行记录已超出保留范围。",
+      "activityTruncated": "预览已截短。",
+      "activity": {
+        "diff": "文件差异",
+        "commandStarted": "执行命令",
+        "commandFinished": "命令已结束",
+        "fileChangeStarted": "正在修改文件",
+        "fileChangeFinished": "文件修改已结束",
+        "toolStarted": "调用工具",
+        "toolFinished": "工具调用已结束"
+      },
       "states": {
         "accepted": "设备已受理",
         "running": "执行中",

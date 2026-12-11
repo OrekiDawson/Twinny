@@ -7,6 +7,8 @@ pub mod Kody服务;
 mod agent_creation_receipts;
 #[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
 pub mod agent_device_identity;
+#[cfg(feature = "agent-link-lan")]
+mod agent_lan_activity;
 #[cfg(all(feature = "agent-link-lan", any(windows, unix)))]
 pub mod agent_lan_client;
 #[cfg(feature = "agent-link-lan")]

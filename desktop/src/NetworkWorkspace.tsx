@@ -11,6 +11,7 @@ type Project = {
   project: string;
   canCreate: boolean;
   canRun: boolean;
+  activityAvailable?: boolean;
   runtimeSelection: { provider: string; model: string; reasoningEffort: string } | null;
 };
 type Session = { id: string; title?: string; observation: string };
@@ -18,6 +19,28 @@ type SessionPage = { project: string; sessions: Session[]; nextCursor: string | 
 type Task = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
 type TaskPage = { sessionId: string; tasks: Task[]; nextCursor: string | null };
 type Output = { output: { text: string; nextOffset: number | null } };
+type ActivityKind = "messageDelta" | "messageFinal" | "commandStarted" | "commandFinished"
+  | "fileChangeStarted" | "fileChangeFinished" | "toolStarted" | "toolFinished" | "diff";
+type ActivityEvent = { cursor: number; text: string; kind: ActivityKind; itemId: string | null; truncated: boolean };
+type ActivityPage = { activity: { events: ActivityEvent[]; nextCursor: number; hasMore: boolean; lost: boolean } };
+type Timeline = { requestId: string; cursor: number; lost: boolean; items: Map<string, ActivityEvent> };
+
+function advanceTimeline(previous: Timeline, events: ActivityEvent[], cursor: number, lost: boolean): Timeline {
+  const items = new Map(previous.items);
+  for (const event of events) {
+    if (event.cursor <= previous.cursor) continue;
+    const key = event.kind === "diff" ? "diff" : `item:${event.itemId ?? event.cursor}`;
+    const old = items.get(key);
+    if (event.kind === "messageFinal" && event.truncated && old?.kind === "messageDelta") continue;
+    const text = event.kind === "messageDelta" && old?.kind === "messageDelta" ? old.text + event.text : event.text;
+    items.set(key, { ...event, text: text.slice(-32000), truncated: event.truncated || text.length > 32000 });
+    if (items.size > 200) {
+      const first = items.keys().next();
+      if (!first.done) items.delete(first.value);
+    }
+  }
+  return { ...previous, items, cursor, lost: previous.lost || lost };
+}
 
 async function query<T>(device: Peer, request: object) {
   const reply = await invoke<{ status: string; result: T }>("agent_query", { deviceId: device.deviceId, request });
@@ -52,6 +75,11 @@ export function NetworkWorkspace({ labels: t, visible, sidebar }: { labels: Labe
   const turnRetry = useRef<{ key: string; id: string } | null>(null);
   const sessionLoad = useRef(0);
   const taskLoad = useRef(0);
+  const [timeline, setTimeline] = useState<Timeline | null>(null);
+  const [activityUnavailable, setActivityUnavailable] = useState(false);
+  const task = tasks?.tasks.find(inFlight);
+  const activityRequest = task?.requestId ?? tasks?.tasks.find(item => item.outputAvailable)?.requestId;
+  const isExecuting = !!task;
 
   function showError(error: unknown) {
     setProblem(typeof error === "string" && Object.hasOwn(t.errors, error)
@@ -129,8 +157,42 @@ export function NetworkWorkspace({ labels: t, visible, sidebar }: { labels: Labe
     return () => { active = false; window.clearTimeout(timer); };
   }, [selection, session, sessionRefresh]);
 
+  useEffect(() => {
+    if (!visible || !selection?.activityAvailable || !session || !activityRequest) return;
+    const project = selection;
+    const sessionId = session.id;
+    const requestId = activityRequest;
+    let active = true;
+    let timer: number | undefined;
+    let current: Timeline = { requestId, cursor: 0, lost: false, items: new Map() };
+    setActivityUnavailable(false);
+    async function readActivity() {
+      try {
+        const { activity } = await query<ActivityPage>(project.device, {
+          operation: "activity", project: project.project, sessionId, requestId, after: current.cursor,
+        });
+        if (!active) return;
+        setActivityUnavailable(false);
+        if (activity.events.length) {
+          current = advanceTimeline(current, activity.events, activity.nextCursor, activity.lost);
+          setTimeline(current);
+        }
+        if (activity.hasMore || isExecuting)
+          timer = window.setTimeout(() => void readActivity(), activity.hasMore ? 0 : 1200);
+      } catch {
+        if (!active) return;
+        setActivityUnavailable(true);
+        if (isExecuting) timer = window.setTimeout(() => void readActivity(), 2500);
+      }
+    }
+    void readActivity();
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [visible, selection, session, activityRequest, isExecuting]);
+
   function selectSession(value: Session | null) {
     setSession(value);
+    setTimeline(null);
+    setActivityUnavailable(false);
     setTasks(null);
     setOutput(null);
     setTaskRefreshFailed(false);
@@ -198,7 +260,6 @@ export function NetworkWorkspace({ labels: t, visible, sidebar }: { labels: Labe
       nextOffset: result.output.nextOffset }));
   }
 
-  const task = tasks?.tasks.find(inFlight);
   const canSteer = !!task?.turnId && !taskRefreshFailed;
   const awaitingDispatch = !!pendingTurn && pendingTurn.sessionId === session?.id;
   const runtime = selection?.runtimeSelection;
@@ -256,6 +317,18 @@ export function NetworkWorkspace({ labels: t, visible, sidebar }: { labels: Labe
                 onClick={() => void act(() => loadOutput(selection, session, item.requestId))}>{t.result}</button>}
             </li>;
           })}</ul>}
+          {activityUnavailable && isExecuting && <p role="status">{t.activityUnavailable}</p>}
+          {timeline?.requestId === activityRequest && timeline && timeline.items.size > 0 && <section aria-label={t.activityTitle}>
+            <h3>{t.activityTitle}</h3>
+            {timeline.lost && <p role="status">{t.activityGap}</p>}
+            <ol className="network-tasks">{[...timeline.items.values()].map(event => <li key={event.kind === "diff" ? "diff" : event.itemId ?? event.cursor}>
+              {event.kind === "messageDelta" || event.kind === "messageFinal" ? <p className="message" dir="auto">{event.text}</p>
+                : event.kind === "diff" ? <details>
+                  <summary>{t.activity.diff}</summary><pre className="network-output" dir="auto">{event.text}</pre>
+                </details> : <span>{t.activity[event.kind]}{event.text && <> · {event.text}</>}</span>}
+              {event.truncated && <p>{t.activityTruncated}</p>}
+            </li>)}</ol>
+          </section>}
           {output && <>
             <pre className="network-output" dir="auto">{output.text}</pre>
             {output.nextOffset !== null && <button type="button" className="quiet-button" disabled={busy}

@@ -1,7 +1,7 @@
 //! 接收端持有官方 App Server 与任务回执，网络连接只递交和观察操作。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::File,
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -20,6 +20,7 @@ use tokio::{
 
 use crate::{
     agent_creation_receipts::回执文件,
+    agent_lan_activity::Activity,
     agent_lan_query::{QueryReply, RemoteProject},
     agent_link::{匹配会话项目, 请求},
     agent_pairing::DeviceId,
@@ -230,6 +231,7 @@ struct 历史快照 {
 struct 任务槽 {
     历史快照: HashMap<历史范围, Weak<()>>,
     任务: Option<活动任务>,
+    活动流: VecDeque<(操作身份, Activity)>,
 }
 
 impl 任务槽 {
@@ -331,6 +333,10 @@ impl 运行宿主 {
         }
         let (发送, 接收) = mpsc::channel(4);
         let (完成, 结束) = watch::channel(false);
+        if 活动.活动流.len() == 8 {
+            活动.活动流.pop_front();
+        }
+        活动.活动流.push_back((身份.clone(), Activity::default()));
         活动.替换(Some(活动任务 {
             身份: 身份.clone(),
             控制: 发送,
@@ -513,6 +519,17 @@ impl 运行宿主 {
         let 活动 = self.活动.lock().await.核对历史快照(范围, &标记);
         Ok(活动.ok().map(|活动请求| 历史快照 {
             记录, 活动请求
+        }))
+    }
+
+    pub(crate) async fn activity(&self, identity: 操作身份, cursor: u64) -> QueryReply {
+        let active = self.活动.lock().await;
+        let Some((_, activity)) = active.活动流.iter().find(|(owner, _)| *owner == identity)
+        else {
+            return QueryReply::ResultUnavailable;
+        };
+        QueryReply::Completed(json!({
+            "requestId": identity.请求, "sessionId": identity.会话, "activity": activity.read(cursor),
         }))
     }
 
@@ -970,6 +987,9 @@ impl 运行宿主 {
                 }
                 事件 = 引擎.next_event() => match 事件 {
                     Ok(AppServerEvent::Notification(通知)) => {
+                        if let Some((_, activity)) = self.活动.lock().await.活动流.back_mut() {
+                            activity.record(&通知, &身份.会话, 轮次);
+                        }
                         if 聚合.记录通知(通知).is_err() { return 状态::OutcomeUnknown; }
                     }
                     Ok(AppServerEvent::Response(响应)) => {

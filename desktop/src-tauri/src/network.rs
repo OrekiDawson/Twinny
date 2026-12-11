@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use tauri::Manager;
 use twinny_core::{
-    agent_lan_client::query_paired,
+    agent_lan_client::LanClient,
     agent_lan_discovery::{已配对节点, 查询已配对节点},
     agent_lan_query::{QueryReply, RemoteQuery},
 };
@@ -37,7 +37,8 @@ pub async fn agent_query(
     window: tauri::WebviewWindow,
     device_id: String,
     request: RemoteQuery,
+    client: tauri::State<'_, LanClient>,
 ) -> Result<QueryReply, &'static str> {
     let directory = device_directory(&window)?;
-    query_paired(&directory, &device_id, &request).await
+    client.query(&directory, &device_id, &request).await
 }

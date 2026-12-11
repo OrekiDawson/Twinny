@@ -451,6 +451,17 @@ pub async fn connect_paired(
     peer: PublicKey,
     approved_addresses: &[IpAddr],
 ) -> Result<VerifiedPeer, DiscoveryError> {
+    resolve_paired(endpoint, trust, peer, approved_addresses)
+        .await
+        .map(|(connection, _)| connection)
+}
+
+pub(crate) async fn resolve_paired(
+    endpoint: &LanPairingEndpoint,
+    trust: Arc<DeviceTrustStore>,
+    peer: PublicKey,
+    approved_addresses: &[IpAddr],
+) -> Result<(VerifiedPeer, SocketAddr), DiscoveryError> {
     LanPairingEndpoint::authorize(endpoint.id(), &trust, peer).await?;
     let discovery = LanDiscovery::browse(endpoint, approved_addresses)?;
     tokio::time::timeout(Duration::from_secs(16), async {
@@ -475,7 +486,7 @@ pub async fn connect_paired(
                 )
                 .await
                 {
-                    Ok(Ok(connection)) => return Ok(connection),
+                    Ok(Ok(connection)) => return Ok((connection, address)),
                     Ok(Err(
                         error
                         @ (LanPairingError::PeerNotPaired | LanPairingError::DeviceStorage(_)),

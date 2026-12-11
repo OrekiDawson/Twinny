@@ -83,6 +83,12 @@ pub enum RemoteQuery {
         request_id: String,
         offset: u64,
     },
+    Activity {
+        project: String,
+        session_id: String,
+        request_id: String,
+        after: u64,
+    },
     Steer {
         project: String,
         session_id: String,
@@ -136,6 +142,11 @@ impl RemoteQuery {
                 request_id,
                 ..
             }
+            | Self::Activity {
+                project,
+                request_id,
+                ..
+            }
             | Self::Steer {
                 project,
                 request_id,
@@ -154,6 +165,7 @@ impl RemoteQuery {
             Self::Run { session_id, .. }
             | Self::Task { session_id, .. }
             | Self::Result { session_id, .. }
+            | Self::Activity { session_id, .. }
             | Self::Steer { session_id, .. }
             | Self::Cancel { session_id, .. } => Some(session_id),
             _ => None,
@@ -387,7 +399,7 @@ impl RemoteProject {
                 return QueryReply::AccessDenied;
             }
             return QueryReply::Completed(serde_json::json!({
-                "project": self.project, "canCreate": can_create, "canRun": can_run,
+                "project": self.project, "canCreate": can_create, "canRun": can_run, "activityAvailable": can_run,
                 "runtimeSelection": self.运行组合,
             }));
         };
@@ -436,7 +448,9 @@ impl RemoteProject {
             if !self.获准(peer, DeviceCapability::TasksRun).await
                 || (!matches!(
                     request,
-                    RemoteQuery::Task { .. } | RemoteQuery::Result { .. }
+                    RemoteQuery::Task { .. }
+                        | RemoteQuery::Result { .. }
+                        | RemoteQuery::Activity { .. }
                 ) && !self.由该设备按指定组合创建(peer, &会话).await)
             {
                 return QueryReply::AccessDenied;
@@ -452,6 +466,7 @@ impl RemoteProject {
                 }
                 RemoteQuery::Task { .. } => 宿主.查询(身份).await,
                 RemoteQuery::Result { offset, .. } => 宿主.结果(身份, offset).await,
+                RemoteQuery::Activity { after, .. } => 宿主.activity(身份, after).await,
                 RemoteQuery::Steer { turn_id, text, .. } => 宿主.插话(身份, turn_id, text).await,
                 RemoteQuery::Cancel { turn_id, .. } => 宿主.取消(身份, turn_id).await,
                 _ => unreachable!(),
@@ -753,6 +768,11 @@ pub async fn query(
             }
             if let RemoteQuery::Result { offset, .. } = request
                 && !核对结果页(&result["output"], *offset)
+            {
+                return Err(RemoteQueryError::InvalidRequest);
+            }
+            if let RemoteQuery::Activity { after, .. } = request
+                && !crate::agent_lan_activity::valid_page(&result["activity"], *after)
             {
                 return Err(RemoteQueryError::InvalidRequest);
             }
