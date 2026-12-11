@@ -24,6 +24,11 @@ class 分段截断响应(下载响应):
         return 数据
 
 
+class 首块截断响应(下载响应):
+    def read(self, size=-1):
+        raise IncompleteRead(super().read(size), 1)
+
+
 class 字体续传测试(unittest.TestCase):
     def 验证下载(self, 响应, 预期请求, 应当成功=True):
         数据 = b"verified-font"
@@ -38,7 +43,7 @@ class 字体续传测试(unittest.TestCase):
                     下载校验后的字体("https://example.com/font.zip", 文件, len(数据), 摘要)
                     self.assertEqual(文件.read_bytes(), 数据)
                 else:
-                    with self.assertRaises(OSError):
+                    with self.assertRaises((OSError, ValueError)):
                         下载校验后的字体("https://example.com/font.zip", 文件, len(数据), 摘要)
                     self.assertEqual(list(文件.parent.iterdir()), [])
                 self.assertEqual(
@@ -49,6 +54,12 @@ class 字体续传测试(unittest.TestCase):
     def test_从已收到的字节续传(self):
         self.验证下载(
             [分段截断响应(b"verif"), 下载响应(b"ied-font", 206, "bytes 5-12/13")],
+            [None, "bytes=5-"],
+        )
+
+    def test_首次读取异常自带字节时按已收长度续传(self):
+        self.验证下载(
+            [首块截断响应(b"verif"), 下载响应(b"ied-font", 206, "bytes 5-12/13")],
             [None, "bytes=5-"],
         )
 

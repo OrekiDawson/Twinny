@@ -63,9 +63,9 @@ def copy_verified(source, target, size, expected):
             temporary.unlink(missing_ok=True)
 
 
-def 下载校验后的字体(url, target, size, digest):
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryFile(dir=target.parent) as partial:
+def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
+    目标路径.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=目标路径.parent) as partial:
         for attempt in range(3):
             offset = partial.tell()
             headers = {"Accept-Encoding": "identity"}
@@ -81,30 +81,39 @@ def 下载校验后的字体(url, target, size, digest):
                             download.headers.get("Content-Range", ""),
                         )
                         if not range_header or not (
-                            int(range_header[1]) == offset <= int(range_header[2]) < size
-                            and int(range_header[3]) == size
+                            int(range_header[1]) == offset <= int(range_header[2]) < 锁定字节数
+                            and int(range_header[3]) == 锁定字节数
                         ):
                             partial.seek(0)
                             partial.truncate()
-                            raise ValueError(f"Unexpected download range for {target.name}")
+                            raise ValueError(f"Unexpected download range for {目标路径.name}")
                     elif offset:
                         # A server may ignore Range and send the entire archive.
                         partial.seek(0)
                         partial.truncate()
-                    while chunk := download.read(min(CHUNK_SIZE, size - partial.tell() + 1)):
-                        if partial.tell() + len(chunk) > size:
+                    上限 = int(range_header[2]) + 1 if download.status == 206 else 锁定字节数
+                    while True:
+                        try:
+                            数据块 = download.read(min(CHUNK_SIZE, 上限 - partial.tell() + 1))
+                            截断 = False
+                        except IncompleteRead as 错误:
+                            数据块 = 错误.partial
+                            截断 = True
+                        if partial.tell() + len(数据块) > 上限:
                             partial.seek(0)
                             partial.truncate()
-                            raise ValueError(f"{target.name} exceeds its locked size")
-                        partial.write(chunk)
-                if partial.tell() != size:
+                            raise ValueError(f"{目标路径.name} exceeds its advertised byte range")
+                        partial.write(数据块)
+                        if 截断 or not 数据块:
+                            break
+                if partial.tell() != 锁定字节数:
                     raise ValueError(
-                        f"Incomplete download for {target.name} "
-                        f"(received {partial.tell()} of {size} bytes)"
+                        f"Incomplete download for {目标路径.name} "
+                        f"(received {partial.tell()} of {锁定字节数} bytes)"
                     )
                 partial.seek(0)
                 try:
-                    copy_verified(partial, target, size, digest)
+                    copy_verified(partial, 目标路径, 锁定字节数, 预期摘要)
                 except ValueError:
                     partial.seek(0)
                     partial.truncate()
@@ -116,9 +125,9 @@ def 下载校验后的字体(url, target, size, digest):
                     partial.truncate()
                 if attempt == 2:
                     if isinstance(error, IncompleteRead):
-                        raise OSError(f"Incomplete download for {target.name}: {error}") from error
+                        raise OSError(f"Incomplete download for {目标路径.name}: {error}") from error
                     raise
-                print(f"Retrying {target.name}: {error}", file=sys.stderr)
+                print(f"Retrying {目标路径.name}: {error}", file=sys.stderr)
                 time.sleep(2 ** attempt)
 
 
