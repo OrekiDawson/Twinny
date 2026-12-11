@@ -25,7 +25,7 @@
 
 ## Git、CI、Kody 与持续交付
 
-- PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。PR 额度和依赖维护分别见 [开发与协作](docs/policies/development.md#长期规范pr-范围锁定与超期强制收口)和[依赖维护](docs/policies/ci-release.md#依赖维护)。
+- PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。双项目按各自[仓库额度](docs/policies/development.md#双项目总控与真实项目驱动开发)调度，依赖更新见[依赖维护](docs/policies/ci-release.md#依赖维护)。
 - 合并时核验最新 HEAD 的 CI、Rust、Socket 和真实验收，按发行规则确认 GitHub Kody 审查覆盖当前有效差异。Kody 工作台依赖 [Rust 核验的独立审查证据](docs/architecture/twinny.md#kody-命令交付与验收)。重要 GUI 使用独立 UI/UX 专项复审。见 [CI 与发行](docs/policies/ci-release.md)、[规则快照](docs/kody-rules.md) 和 [分支保护](docs/main分支保护验收.md)。
 
 ## 跨平台与发布
