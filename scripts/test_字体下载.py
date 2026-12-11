@@ -1,0 +1,74 @@
+import hashlib
+from http.client import IncompleteRead
+import io
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from prepare_gui_fonts import 下载校验后的字体
+
+
+class 下载响应(io.BytesIO):
+    def __init__(self, 内容, 状态=200, 范围=None):
+        super().__init__(内容)
+        self.status = 状态
+        self.headers = {} if 范围 is None else {"Content-Range": 范围}
+
+
+class 分段截断响应(下载响应):
+    def read(self, size=-1):
+        数据 = super().read(size)
+        if not 数据:
+            raise IncompleteRead(b"", 1)
+        return 数据
+
+
+class 字体续传测试(unittest.TestCase):
+    def 验证下载(self, 响应, 预期请求, 应当成功=True):
+        数据 = b"verified-font"
+        摘要 = hashlib.sha256(数据).hexdigest()
+        with tempfile.TemporaryDirectory() as 临时:
+            文件 = Path(临时) / "font.zip"
+            with (
+                patch("prepare_gui_fonts.urlopen", side_effect=响应) as 下载,
+                patch("prepare_gui_fonts.time.sleep"),
+            ):
+                if 应当成功:
+                    下载校验后的字体("https://example.com/font.zip", 文件, len(数据), 摘要)
+                    self.assertEqual(文件.read_bytes(), 数据)
+                else:
+                    with self.assertRaises(OSError):
+                        下载校验后的字体("https://example.com/font.zip", 文件, len(数据), 摘要)
+                    self.assertEqual(list(文件.parent.iterdir()), [])
+                self.assertEqual(
+                    [调用.args[0].get_header("Range") for 调用 in 下载.call_args_list],
+                    预期请求,
+                )
+
+    def test_从已收到的字节续传(self):
+        self.验证下载(
+            [分段截断响应(b"verif"), 下载响应(b"ied-font", 206, "bytes 5-12/13")],
+            [None, "bytes=5-"],
+        )
+
+    def test_服务端忽略续传时重头校验(self):
+        self.验证下载(
+            [下载响应(b"verif"), 下载响应(b"verified-font")],
+            [None, "bytes=5-"],
+        )
+
+    def test_摘要不符及反复截断不留下文件(self):
+        self.验证下载(
+            [下载响应(b"wrong-content"), 下载响应(b"verif"),
+             分段截断响应(b"ie", 206, "bytes 5-12/13")],
+            [None, None, "bytes=5-"],
+            应当成功=False,
+        )
+
+    def test_错误字节范围丢弃旧数据(self):
+        self.验证下载(
+            [下载响应(b"verif"), 下载响应(b"ied-font", 206, "bytes 4-12/13"),
+             下载响应(b"verified-font")],
+            [None, "bytes=5-", None],
+        )

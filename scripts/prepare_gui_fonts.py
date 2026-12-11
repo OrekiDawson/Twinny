@@ -7,10 +7,11 @@ from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import time
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from zipfile import BadZipFile, ZipFile
 
@@ -62,6 +63,65 @@ def copy_verified(source, target, size, expected):
             temporary.unlink(missing_ok=True)
 
 
+def 下载校验后的字体(url, target, size, digest):
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryFile(dir=target.parent) as partial:
+        for attempt in range(3):
+            offset = partial.tell()
+            headers = {"Accept-Encoding": "identity"}
+            if attempt:
+                headers["Cache-Control"] = "no-cache"
+            if offset:
+                headers["Range"] = f"bytes={offset}-"
+            try:
+                with urlopen(Request(url, headers=headers), timeout=45) as download:
+                    if download.status == 206:
+                        range_header = re.fullmatch(
+                            r"bytes (\d+)-(\d+)/(\d+)",
+                            download.headers.get("Content-Range", ""),
+                        )
+                        if not range_header or not (
+                            int(range_header[1]) == offset <= int(range_header[2]) < size
+                            and int(range_header[3]) == size
+                        ):
+                            partial.seek(0)
+                            partial.truncate()
+                            raise ValueError(f"Unexpected download range for {target.name}")
+                    elif offset:
+                        # A server may ignore Range and send the entire archive.
+                        partial.seek(0)
+                        partial.truncate()
+                    while chunk := download.read(min(CHUNK_SIZE, size - partial.tell() + 1)):
+                        if partial.tell() + len(chunk) > size:
+                            partial.seek(0)
+                            partial.truncate()
+                            raise ValueError(f"{target.name} exceeds its locked size")
+                        partial.write(chunk)
+                if partial.tell() != size:
+                    raise ValueError(
+                        f"Incomplete download for {target.name} "
+                        f"(received {partial.tell()} of {size} bytes)"
+                    )
+                partial.seek(0)
+                try:
+                    copy_verified(partial, target, size, digest)
+                except ValueError:
+                    partial.seek(0)
+                    partial.truncate()
+                    raise
+                return
+            except (URLError, TimeoutError, ValueError, IncompleteRead) as error:
+                if isinstance(error, HTTPError) and error.code == 416:
+                    partial.seek(0)
+                    partial.truncate()
+                if attempt == 2:
+                    if isinstance(error, IncompleteRead):
+                        raise OSError(f"Incomplete download for {target.name}: {error}") from error
+                    raise
+                print(f"Retrying {target.name}: {error}", file=sys.stderr)
+                time.sleep(2 ** attempt)
+
+
 def prepare(cache, output, offline, seed):
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     for source in manifest:
@@ -80,23 +140,7 @@ def prepare(cache, output, offline, seed):
             elif offline:
                 raise ValueError(f"Offline build requires verified {cached.name} in {cache}")
             else:
-                # A truncated CDN response is retried with revalidation; only pinned
-                # bytes are ever published to the source cache.
-                for attempt in range(3):
-                    try:
-                        headers = {"Accept-Encoding": "identity"}
-                        if attempt:
-                            headers["Cache-Control"] = "no-cache"
-                        with urlopen(Request(source["url"], headers=headers), timeout=45) as download:
-                            copy_verified(download, cached, size, digest)
-                        break
-                    except (URLError, TimeoutError, ValueError, IncompleteRead) as error:
-                        if attempt == 2:
-                            if isinstance(error, IncompleteRead):
-                                raise OSError(f"Incomplete download for {cached.name}: {error}") from error
-                            raise
-                        print(f"Retrying {cached.name}: {error}", file=sys.stderr)
-                        time.sleep(2 ** attempt)
+                下载校验后的字体(source["url"], cached, size, digest)
         if target_valid:
             continue
         if member := source.get("member"):
