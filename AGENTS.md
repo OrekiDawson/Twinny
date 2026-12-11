@@ -4,7 +4,7 @@
 
 ## 架构与技术原则
 
-- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。迁移以原子业务为单位，接管后同 PR 删除旧实现并登记退役范围。自有工程自动化以 Rust 为长期主语言，按[工程工具规范](docs/policies/ci-release.md#工程工具的-rust-迁移)逐步由 Rust 接管。前端、Android 客户端及必要平台引导沿用各自技术。见 [架构与接口](docs/architecture/twinny.md)。
+- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。所有由 Twinny 创建、接管或托管且当前用户有权查看的会话，无论来自 GUI、CLI、TUI、Web、个人助理、飞书、微信、Android、后台服务、子 Agent 或本机／局域网远程入口，都必须自动进入 GUI 统一会话目录，实时订阅原生状态、消息、工具、审批和结果；派生子 Agent 时即显示其独立会话及真实父子关系（或独立来源），允许按权限进入查看；不得仅在父会话中显示一句派生提示或最终结果。不得依赖手动刷新、切换页面或任务结束后补录。后台与 GUI 生命周期独立，断线重连按事件游标补齐、去重并明确标记离线与未同步状态，尊重配置域、设备、项目及读取权限，不暴露无权会话。迁移以原子业务为单位，接管后同 PR 删除旧实现并登记退役范围。自有工程自动化以 Rust 为长期主语言，按[工程工具规范](docs/policies/ci-release.md#工程工具的-rust-迁移)逐步由 Rust 接管。前端、Android 客户端及必要平台引导沿用各自技术。见 [架构与接口](docs/architecture/twinny.md)。
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
 - 供应商目录按固定来源提交核对共享元数据，区分公开资料、认证与实测能力。目录预览不写回用户配置。维护及验证见[供应商目录规范](docs/policies/供应商认证与安全规则.md#供应商目录维护)。
 - [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
