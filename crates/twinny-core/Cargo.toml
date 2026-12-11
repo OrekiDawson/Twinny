@@ -6,7 +6,7 @@ publish = false
 license = "MIT"
 
 [features]
-agent-link-lan = ["dep:iroh", "dep:mdns-sd", "dep:zeroize", "twinny-win-process/device-identity"]
+agent-link-lan = ["dep:iroh", "dep:mdns-sd", "dep:zeroize", "tokio/signal", "twinny-win-process/device-identity"]
 
 [[bin]]
 name = "twinny-agent-pair"

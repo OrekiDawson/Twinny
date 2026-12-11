@@ -26,9 +26,9 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 
 | Status | Capabilities |
 | --- | --- |
-| **Delivered on main** | A native Rust bridge to Codex App Server, model and reasoning effort validation, retry settings, Goal management and accounting, local session queries, and GitHub PR and Kody review integration. Check the release assets for what is packaged in each version. |
+| **Delivered on main** | A native Rust bridge to Codex App Server, model and reasoning effort validation, retry settings, Goal management and accounting, local session queries, LAN device pairing from the CLI, and GitHub PR and Kody review integration. Check the release assets for what is packaged in each version. |
 | **Public Alpha · downloadable** | Connect your local Codex to Feishu/Lark to send tasks, follow progress, queue messages or steer an active turn, and organize sessions by topic. |
-| **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. A Linux desktop development build has launched on KDE Plasma. With an Agent Link development build, Windows discovered a Debian device, started a remote test task, steered it within the same turn, and retrieved its result. Windows hosting, desktop integration, and assistant messaging are in development. |
+| **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. A Linux desktop development build has launched on KDE Plasma. Agent Link has run isolated tasks in both directions between Windows and Debian, steered active turns, and returned results. Development on a Windows host depends on a working official command sandbox. Desktop integration and assistant messaging are in development. |
 | **Planned** | Same-version Windows and Linux desktop releases, a macOS installer, a shared web frontend, and an Android client. |
 
 ## Platforms and ways to use Twinny

@@ -4,11 +4,17 @@
 #[path = "Kody服务.rs"]
 pub mod Kody服务;
 #[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
+mod agent_creation_receipts;
+#[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
 pub mod agent_device_identity;
 #[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_discovery;
 #[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_pairing;
+#[cfg(feature = "agent-link-lan")]
+pub mod agent_lan_query;
+#[cfg(feature = "agent-link-lan")]
+mod agent_lan_turn;
 pub mod agent_link;
 pub mod agent_pairing;
 pub mod agent_trust;

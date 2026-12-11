@@ -45,6 +45,9 @@ pub enum 联络错误 {
     TimedOut,
     #[error("the local runtime could not be shut down safely")]
     CleanupUnconfirmed,
+    #[cfg(feature = "agent-link-lan")]
+    #[error("the new session's durable state could not be confirmed")]
+    会话持久化未确认,
 }
 
 #[derive(Debug, Serialize)]
@@ -82,8 +85,45 @@ pub enum 本机查询<'a> {
 }
 
 pub struct 项目范围 {
-    工作目录: PathBuf,
-    配置域: PathBuf,
+    pub(crate) 工作目录: PathBuf,
+    pub(crate) 配置域: PathBuf,
+}
+
+/// 由接收设备配置。远端发起设备不能选择、替换或传递供应商凭据。
+#[cfg(feature = "agent-link-lan")]
+#[derive(Clone, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Codex运行组合 {
+    provider: String,
+    model: String,
+    reasoning_effort: String,
+}
+
+#[cfg(feature = "agent-link-lan")]
+impl Codex运行组合 {
+    pub fn 新建(供应商: &str, 模型: &str, 推理强度: &str) -> Result<Self, 联络错误> {
+        let 合法标识 = |值: &str| {
+            !值.is_empty()
+                && 值.len() <= 128
+                && 值
+                    .bytes()
+                    .all(|字符| 字符.is_ascii_alphanumeric() || b"-_./:".contains(&字符))
+        };
+        if !合法标识(供应商) || !合法标识(模型) || !合法标识(推理强度) {
+            return Err(联络错误::RuntimeUnavailable);
+        }
+        Ok(Self {
+            provider: 供应商.to_owned(),
+            model: 模型.to_owned(),
+            reasoning_effort: 推理强度.to_owned(),
+        })
+    }
+
+    pub(crate) fn 设置启动参数(&self, 参数: &mut Value) {
+        参数["modelProvider"] = json!(self.provider);
+        参数["model"] = json!(self.model);
+        参数["config"] = json!({"model_reasoning_effort":self.reasoning_effort});
+    }
 }
 
 impl 项目范围 {
@@ -128,6 +168,15 @@ impl 项目范围 {
         引擎: &mut AppServerProcess,
         查询: 本机查询<'_>,
     ) -> Result<Value, 联络错误> {
+        self.初始化并核对域(引擎).await?;
+
+        self.已核验的查询(引擎, 查询).await
+    }
+
+    pub(crate) async fn 初始化并核对域(
+        &self,
+        引擎: &mut AppServerProcess,
+    ) -> Result<(), 联络错误> {
         let 初始化 = 引擎.initialize(1, json!({"clientInfo":{"name":"twinny-agent-link","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
             .await.map_err(|_| 联络错误::RuntimeUnavailable)?;
         let 域 = 初始化
@@ -136,7 +185,14 @@ impl 项目范围 {
         if !匹配目录(域, &self.配置域).await {
             return Err(联络错误::DomainMismatch);
         }
+        Ok(())
+    }
 
+    async fn 已核验的查询(
+        &self,
+        引擎: &mut AppServerProcess,
+        查询: 本机查询<'_>,
+    ) -> Result<Value, 联络错误> {
         match 查询 {
             本机查询::Device => Ok(json!({
                 "transport": "local",
@@ -217,9 +273,62 @@ impl 项目范围 {
             }
         }
     }
+
+    #[cfg(feature = "agent-link-lan")]
+    pub(crate) async fn 创建持久会话(
+        &self,
+        程序: &Path,
+        名称: &str,
+        运行组合: Option<&Codex运行组合>,
+    ) -> Result<String, 联络错误> {
+        let mut 引擎 = AppServerProcess::spawn(程序, &self.工作目录, Some(&self.配置域))
+            .await
+            .map_err(|_| 联络错误::RuntimeUnavailable)?;
+        let 创建 = tokio::time::timeout(查询时限, async {
+            self.初始化并核对域(&mut 引擎).await?;
+            let mut 参数 =
+                json!({"cwd":self.工作目录,"ephemeral":false,"allowProviderModelFallback":false});
+            if let Some(运行组合) = 运行组合 {
+                运行组合.设置启动参数(&mut 参数);
+            }
+            let 响应 = 请求(&mut 引擎, 2, "thread/start", 参数.clone()).await?;
+            let 线程 = &响应["thread"];
+            if 线程["ephemeral"] != false || !匹配会话项目(&线程["cwd"], &self.工作目录)
+            {
+                return Err(联络错误::会话持久化未确认);
+            }
+            let 标识 = 规范会话标识(线程["id"].as_str().ok_or(联络错误::会话持久化未确认)?)
+                .map_err(|_| 联络错误::会话持久化未确认)?;
+            crate::codex::thread::核对新会话模型设置(
+                参数.as_object().ok_or(联络错误::会话持久化未确认)?,
+                &标识,
+                &响应,
+            )
+            .map_err(|_| 联络错误::会话持久化未确认)?;
+            请求(
+                &mut 引擎,
+                3,
+                "thread/name/set",
+                json!({"threadId":标识,"name":名称}),
+            )
+            .await?;
+            Ok::<_, 联络错误>(标识)
+        })
+        .await;
+        引擎
+            .terminate_and_wait()
+            .await
+            .map_err(|_| 联络错误::CleanupUnconfirmed)?;
+        let 标识 = 创建.map_err(|_| 联络错误::TimedOut)??;
+        // thread/start 回执不证明会话落盘。用新的官方进程读回同一个会话。
+        self.查询(程序, 本机查询::Session { id: &标识 })
+            .await
+            .map_err(|_| 联络错误::会话持久化未确认)?;
+        Ok(标识)
+    }
 }
 
-async fn 请求(
+pub(crate) async fn 请求(
     引擎: &mut AppServerProcess,
     编号: u64,
     方法: &str,
@@ -273,7 +382,7 @@ async fn 匹配目录(值: &Value, 预期: &Path) -> bool {
 
 // 已保存的工作目录只能与用户授权的规范项目目录作词法匹配。
 // 解析历史路径上的链接会把旧会话重新归属到链接的当前目标。
-fn 匹配会话项目(值: &Value, 预期: &Path) -> bool {
+pub(crate) fn 匹配会话项目(值: &Value, 预期: &Path) -> bool {
     let Some(历史路径) = 值
         .as_str()
         .filter(|路径| !路径.is_empty() && 路径.len() <= 32_768 && !路径.contains('\0'))
@@ -337,7 +446,7 @@ fn 解析会话(元数据: &Value) -> Option<会话摘要> {
     })
 }
 
-fn 规范会话标识(内容: &str) -> Result<String, 联络错误> {
+pub(crate) fn 规范会话标识(内容: &str) -> Result<String, 联络错误> {
     Uuid::parse_str(内容)
         .map(|标识| 标识.to_string())
         .map_err(|_| 联络错误::SessionUnavailable)
@@ -364,6 +473,39 @@ fn 解析会话页(响应: &Value, 工作目录: &Path) -> Result<Value, 联络�
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "agent-link-lan")]
+    #[test]
+    fn 局域网新会话必须确认接收端指定运行组合() {
+        let 组合 = Codex运行组合::新建("fixture", "fixture-model", "xhigh").unwrap();
+        let mut 参数 = json!({"allowProviderModelFallback":false});
+        组合.设置启动参数(&mut 参数);
+        assert_eq!(
+            参数,
+            json!({"modelProvider":"fixture","model":"fixture-model","config":{"model_reasoning_effort":"xhigh"},"allowProviderModelFallback":false})
+        );
+        let 响应 =
+            json!({"modelProvider":"fixture","model":"fixture-model","reasoningEffort":"xhigh"});
+        let 核对 = |响应: &Value| {
+            crate::codex::thread::核对新会话模型设置(
+                参数.as_object().unwrap(),
+                "会话",
+                响应,
+            )
+        };
+        assert!(核对(&响应).is_ok());
+        for (字段, 值) in [
+            ("modelProvider", "other"),
+            ("model", "other"),
+            ("reasoningEffort", "high"),
+        ] {
+            let mut 替换 = 响应.clone();
+            替换[字段] = json!(值);
+            assert!(核对(&替换).is_err());
+            替换.as_object_mut().unwrap().remove(字段);
+            assert!(核对(&替换).is_err());
+        }
+    }
 
     #[test]
     fn 无效线程标识被拒绝且合法格式使用同一规范标识() {

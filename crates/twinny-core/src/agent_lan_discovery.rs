@@ -1,6 +1,11 @@
 //! 局域网 mDNS 只提供未认证候选。设备信任由配对通道确认。
 
-use std::net::{IpAddr, SocketAddr, SocketAddrV6};
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, SocketAddr, SocketAddrV6},
+    sync::Arc,
+    time::Duration,
+};
 
 use iroh::PublicKey;
 use mdns_sd::{
@@ -8,7 +13,12 @@ use mdns_sd::{
     ServiceInfo,
 };
 
-use crate::agent_lan_pairing::{LanPairingEndpoint, require_private_address};
+use crate::{
+    agent_lan_pairing::{
+        LanPairingEndpoint, LanPairingError, VerifiedPeer, require_private_address,
+    },
+    agent_trust::DeviceTrustStore,
+};
 
 const SERVICE_TYPE: &str = "_twinny-agent._udp.local.";
 const PROTOCOL_VERSION: &str = "1";
@@ -24,6 +34,10 @@ pub enum DiscoveryError {
     Mdns(#[from] mdns_sd::Error),
     #[error("local device discovery has stopped")]
     Stopped,
+    #[error("the paired device could not be reached through local discovery")]
+    PeerUnavailable,
+    #[error("could not authenticate discovered device: {0}")]
+    Pairing(#[from] LanPairingError),
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -61,6 +75,15 @@ impl LanDiscovery {
         Self::open(endpoint, Some((name, false)), approved_addresses, true)
     }
 
+    /// 发布本机候选信息，无须同时浏览其他设备。
+    pub fn advertise(
+        endpoint: &LanPairingEndpoint,
+        name: &str,
+        approved_addresses: &[IpAddr],
+    ) -> Result<Self, DiscoveryError> {
+        Self::open(endpoint, Some((name, false)), approved_addresses, false)
+    }
+
     pub fn advertise_pairing(
         endpoint: &LanPairingEndpoint,
         name: &str,
@@ -69,6 +92,7 @@ impl LanDiscovery {
         Self::open(endpoint, Some((name, true)), approved_addresses, false)
     }
 
+    /// 浏览已获准的接口，本机身份不会作为 DNS-SD 服务发布。
     pub fn browse(
         endpoint: &LanPairingEndpoint,
         approved_addresses: &[IpAddr],
@@ -168,7 +192,7 @@ impl LanDiscovery {
                     if !self
                         .instance
                         .as_ref()
-                        .is_some_and(|own| instance.eq_ignore_ascii_case(own)) =>
+                        .is_some_and(|local| instance.eq_ignore_ascii_case(local)) =>
                 {
                     return Ok(DiscoveryEvent::Removed { instance });
                 }
@@ -186,6 +210,51 @@ impl Drop for LanDiscovery {
         }
         let _ = self.daemon.shutdown();
     }
+}
+
+/// DNS-SD only supplies addresses. Each attempt uses the previously paired key.
+pub async fn connect_paired(
+    endpoint: &LanPairingEndpoint,
+    trust: Arc<DeviceTrustStore>,
+    peer: PublicKey,
+    approved_addresses: &[IpAddr],
+) -> Result<VerifiedPeer, DiscoveryError> {
+    LanPairingEndpoint::authorize(endpoint.id(), &trust, peer).await?;
+    let discovery = LanDiscovery::browse(endpoint, approved_addresses)?;
+    tokio::time::timeout(Duration::from_secs(16), async {
+        let mut tried = BTreeSet::new();
+        loop {
+            let DiscoveryEvent::Candidate(candidate) = discovery.next_event().await? else {
+                continue;
+            };
+            if candidate.key != peer {
+                continue;
+            }
+            for address in candidate.addresses {
+                if !tried.insert(address) {
+                    continue;
+                }
+                if tried.len() > MAX_ADDRESSES {
+                    return Err(DiscoveryError::PeerUnavailable);
+                }
+                match tokio::time::timeout(
+                    Duration::from_secs(4),
+                    endpoint.connect_trusted(trust.clone(), peer, address),
+                )
+                .await
+                {
+                    Ok(Ok(connection)) => return Ok(connection),
+                    Ok(Err(
+                        error
+                        @ (LanPairingError::PeerNotPaired | LanPairingError::DeviceStorage(_)),
+                    )) => return Err(error.into()),
+                    _ => {}
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|_| DiscoveryError::PeerUnavailable)?
 }
 
 fn valid_name(name: &str) -> bool {

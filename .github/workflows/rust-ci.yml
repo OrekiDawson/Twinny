@@ -98,9 +98,12 @@ jobs:
       - name: 核验 Windows 设备目录权限
         if: runner.os == 'Windows' && needs.changes.outputs.agent_lan == 'true'
         run: cargo test --locked -p twinny-win-process --features device-identity 拒绝其他主体可访问的设备目录
-      - name: 检查局域网配对命令
+      - name: 核验局域网会话命令
         if: needs.changes.outputs.agent_lan == 'true'
-        run: cargo clippy --locked -p twinny-core --features agent-link-lan --bin twinny-agent-pair -- -D warnings
+        run: cargo test --locked -p twinny-core --features agent-link-lan --bin twinny-agent-link
+      - name: 检查局域网配对与会话命令
+        if: needs.changes.outputs.agent_lan == 'true'
+        run: cargo clippy --locked -p twinny-core --features agent-link-lan --bin twinny-agent-pair --bin twinny-agent-link -- -D warnings
 
   rust-gate:
     name: Rust 检查门禁

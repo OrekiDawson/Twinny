@@ -29,6 +29,7 @@ pub enum DeviceCapability {
     SessionsRead,
     MessagesSend,
     AgentsSpawn,
+    TasksRun,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -266,6 +267,52 @@ impl DeviceTrustStore {
                     entry.project == project && entry.capabilities.contains(&capability)
                 })
             }))
+    }
+
+    /// Local setup for read-only clients. Other capabilities are retained.
+    pub fn set_session_read(&self, peer: &DeviceId, project: &str, allow: bool) -> io::Result<()> {
+        self.set_project_capability(peer, project, DeviceCapability::SessionsRead, allow)
+    }
+
+    /// Modifies one capability from a local administration entry point.
+    pub fn set_project_capability(
+        &self,
+        peer: &DeviceId,
+        project: &str,
+        action: DeviceCapability,
+        allow: bool,
+    ) -> io::Result<()> {
+        if !有效文本(project, 256) {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
+        self.update(|data| {
+            let device = data
+                .peers
+                .iter_mut()
+                .find(|entry| &entry.key == peer)
+                .ok_or(io::ErrorKind::PermissionDenied)?;
+            match device
+                .project_access
+                .iter_mut()
+                .find(|entry| entry.project == project)
+            {
+                Some(entry) if allow => {
+                    entry.capabilities.insert(action);
+                }
+                Some(entry) => {
+                    entry.capabilities.remove(&action);
+                }
+                None if allow => device.project_access.push(ProjectAccess {
+                    project: project.to_owned(),
+                    capabilities: BTreeSet::from([action]),
+                }),
+                None => {}
+            }
+            device
+                .project_access
+                .retain(|entry| !entry.capabilities.is_empty());
+            Ok(())
+        })
     }
 
     pub fn rename(&self, peer: &DeviceId, name: &str) -> io::Result<()> {
