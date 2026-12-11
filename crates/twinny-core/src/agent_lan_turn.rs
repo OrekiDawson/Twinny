@@ -57,6 +57,7 @@ enum 状态 {
     InterruptRequested(String),
     Interrupted(String),
     RuntimeUnsupported,
+    CommandSandboxUnavailable,
     Rejected,
     OutcomeUnknown,
 }
@@ -394,16 +395,18 @@ impl 运行宿主 {
         else {
             return 状态::Rejected;
         };
-        let 就绪 = 项目.启动任务引擎(身份).await;
-        let Ok(mut 引擎) = 就绪 else {
-            return if tokio::task::spawn_blocking(move || 守卫.resolve())
-                .await
-                .is_ok_and(|结果| 结果.is_ok())
-            {
-                状态::Rejected
-            } else {
-                状态::OutcomeUnknown
-            };
+        let mut 引擎 = match 项目.启动任务引擎(身份).await {
+            Ok(引擎) => 引擎,
+            Err(失败) => {
+                return if tokio::task::spawn_blocking(move || 守卫.resolve())
+                    .await
+                    .is_ok_and(|结果| 结果.is_ok())
+                {
+                    失败
+                } else {
+                    状态::OutcomeUnknown
+                };
+            }
         };
         let mut 失权 = 守卫.subscribe_loss();
         let 状态 = tokio::select! {
@@ -455,7 +458,7 @@ impl 运行宿主 {
         else {
             return 状态::Rejected;
         };
-        let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 4, 启动.方法, 启动.参数)).await
+        let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 5, 启动.方法, 启动.参数)).await
         else {
             return 状态::OutcomeUnknown;
         };
@@ -471,7 +474,7 @@ impl 运行宿主 {
         {
             return 状态::OutcomeUnknown;
         }
-        let mut 编号 = 5;
+        let mut 编号 = 6;
         let mut 待确认: Option<待确认控制> = None;
         let mut 待中断: Option<等待中断终态> = None;
         loop {
@@ -571,9 +574,9 @@ impl 运行宿主 {
 }
 
 impl RemoteProject {
-    async fn 启动任务引擎(&self, 身份: &操作身份) -> Result<AppServerProcess, ()> {
+    async fn 启动任务引擎(&self, 身份: &操作身份) -> Result<AppServerProcess, 状态> {
         let Some(运行组合) = &self.运行组合 else {
-            return Err(());
+            return Err(状态::Rejected);
         };
         let mut 引擎 = AppServerProcess::spawn(
             &self.program,
@@ -581,7 +584,7 @@ impl RemoteProject {
             Some(&self.scope.配置域),
         )
         .await
-        .map_err(|_| ())?;
+        .map_err(|_| 状态::Rejected)?;
         let 初始化 = timeout(操作时限, async {
             self.scope.初始化并核对域(&mut 引擎).await.map_err(|_| ())?;
             let 元数据 = 请求(
@@ -613,13 +616,46 @@ impl RemoteProject {
             核对新会话模型设置(参数.as_object().ok_or(())?, &身份.会话, &响应).map_err(|_| ())
         })
         .await;
-        if matches!(初始化, Ok(Ok(()))) {
-            Ok(引擎)
-        } else {
-            let _ = 引擎.terminate_and_wait().await;
-            Err(())
+        if !matches!(初始化, Ok(Ok(()))) {
+            return Err(if 引擎.terminate_and_wait().await.is_ok() {
+                状态::Rejected
+            } else {
+                状态::OutcomeUnknown
+            });
         }
+        #[cfg(windows)]
+        if !验证命令沙箱(&mut 引擎, &self.scope.工作目录).await {
+            return Err(if 引擎.terminate_and_wait().await.is_ok() {
+                状态::CommandSandboxUnavailable
+            } else {
+                状态::OutcomeUnknown
+            });
+        }
+        Ok(引擎)
     }
+}
+
+#[cfg(windows)]
+async fn 验证命令沙箱(引擎: &mut AppServerProcess, 工作目录: &Path) -> bool {
+    const 预期: &str = "twinny-agent-link-sandbox-ready";
+    let Some(系统目录) = std::env::var_os("SystemRoot") else {
+        return false;
+    };
+    let 命令程序 = std::path::PathBuf::from(系统目录)
+        .join("System32")
+        .join("cmd.exe");
+    let 参数 = json!({
+        "command":[命令程序, "/d", "/c", "echo", 预期],
+        "cwd":工作目录,
+        "sandboxPolicy":{"type":"workspaceWrite","networkAccess":false},
+        "timeoutMs":3000,
+        "outputBytesCap":1024,
+    });
+    matches!(
+        timeout(操作时限, 请求(引擎, 4, "command/exec", 参数)).await,
+        Ok(Ok(结果)) if 结果["exitCode"] == 0
+            && 结果["stdout"].as_str().is_some_and(|文本| 文本.trim() == 预期)
+    )
 }
 
 fn 状态回执(身份: &操作身份, 状态: 状态) -> QueryReply {

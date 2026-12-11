@@ -49,7 +49,7 @@ Queue 接收并持久化待发消息，后续在合法边界派发。Steer 仅�
 
 使用 `agent-link-lan` 构建功能启用 CLI。接收端以 `lan serve --allow-create --require-runtime <provider> <model> <effort> --allow-run` 加上本机绑定、设备目录、项目标识、工作树、配置域及 Codex 可执行文件启动。部署者通过 `create-access` 和 `run-access` 分别授予项目权限。任务入口只操作由同一已认证设备在该项目创建、且运行组合匹配的会话。主机核对官方恢复回执和工作区沙箱。
 
-Windows 首次绑定可在已有父目录下创建仅当前用户可访问的新设备目录。使用已有设备目录时，宿主核验所有者及访问控制列表，权限过宽则拒绝启动。Unix 设备目录由当前用户持有，仅授予该用户访问。
+Windows 首次绑定可在已有父目录下创建仅当前用户可访问的新设备目录。使用已有设备目录时，宿主核验所有者及访问控制列表，权限过宽则拒绝启动。Unix 设备目录由当前用户持有，仅授予该用户访问。Windows 在首个模型请求前通过官方 `command/exec` 验证工作区沙箱能启动无网络的固定探针，失败时回执为 `commandSandboxUnavailable`。
 
 `run` 提交任务，`task` 用同一请求 UUID 读取状态及终态。`wait` 使用同一标识，在指定秒数内以 JSONL 输出状态变化并等待终态；超时或关闭客户端只结束观察。连接中断时，以退避重新认证并读取原回执。Steer 与 `cancel` 使用各自请求 UUID 及预期 Turn ID。取消仅在官方确认该 Turn 进入 `interrupted` 终态后完成。终态可回放，活动进程在宿主退出后以实际状态报告。
 
