@@ -105,6 +105,7 @@ mod 局域网查询 {
         "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
         "twinny-agent-link lan sessions <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> [--cursor <cursor>]\n",
+        "twinny-agent-link lan tasks <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> [--cursor <cursor>]\n",
         "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>\n",
         "twinny-agent-link lan <run|task|steer|cancel> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> [<turn-id>] [<text>]\n",
         "twinny-agent-link lan wait <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <timeout-seconds>\n",
@@ -298,6 +299,20 @@ mod 局域网查询 {
                     };
                     let 标识 = 解析_utf8(标识)?.to_owned();
                     match (命令.to_str(), 尾项) {
+                        (Some("tasks"), 选项) => {
+                            let 游标 = match 选项 {
+                                [] => None,
+                                [参数, 值] if 参数 == "--cursor" => {
+                                    Some(解析_utf8(值)?.to_owned())
+                                }
+                                _ => return Err(用法.into()),
+                            };
+                            RemoteQuery::Tasks {
+                                project,
+                                session_id: 标识,
+                                cursor: 游标,
+                            }
+                        }
                         (Some("session"), []) => RemoteQuery::Session {
                             project,
                             session_id: 标识,
