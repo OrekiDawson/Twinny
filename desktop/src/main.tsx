@@ -1118,7 +1118,7 @@ function App() {
               setNetworkOpen(value => !value);
               if (窄窗口) setNavigationVisible(false);
             }}>
-            <Icon name="devices" /><span className="button-label">{t.networkWorkspace.title}</span>
+            <Icon name="设备" /><span className="button-label">{t.networkWorkspace.title}</span>
           </button>
           <button type="button" className="navigation-item icon-label" aria-current={sourceOpen ? "page" : undefined}
             onClick={() => {

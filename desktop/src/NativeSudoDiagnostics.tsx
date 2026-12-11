@@ -7,7 +7,7 @@ import type { elevationPresentation } from "./platformUx";
 type Labels = typeof messages["en-US"]["nativeSudo"];
 type State = keyof Labels["states"];
 
-export function NativeSudoDiagnostics({ labels }: { labels: Labels }) {
+export function NativeSudoDiagnostics({ labels, readOnly = false }: { labels: Labels; readOnly?: boolean }) {
   const [state, setState] = useState<State>("checking");
   const [configuring, setConfiguring] = useState(false);
   const [message, setMessage] = useState<"denied" | "unconfirmed" | "failed" | null>(null);
@@ -51,7 +51,7 @@ export function NativeSudoDiagnostics({ labels }: { labels: Labels }) {
     </div>
     <div className="setting-controls">
       <span role="status">{labels.states[state]}</span>
-      {configurable && <button type="button" className="quiet-button" onClick={() => {
+      {configurable && !readOnly && <button type="button" className="quiet-button" onClick={() => {
         setMessage(null);
         showConfirmation(dialog.current);
       }}>{labels.configure}</button>}
@@ -77,14 +77,14 @@ export function ElevationSetupDialog({ presentation, labels, sudoLabels, dismiss
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
-  const [tools, setTools] = useState<"checking" | "available" | "missing">("checking");
+  const [tools, setTools] = useState<"checking" | "available" | "missing" | "failed">("checking");
   useEffect(() => showConfirmation(dialog.current), []);
   useEffect(() => {
     if (presentation.setup !== "unix") return;
     let current = true;
     void invoke<boolean>("unix_elevation_tools_available").then(
       available => { if (current) setTools(available ? "available" : "missing"); },
-      () => { if (current) setTools("missing"); },
+      () => { if (current) setTools("failed"); },
     );
     return () => { current = false; };
   }, [presentation.setup]);
@@ -92,10 +92,11 @@ export function ElevationSetupDialog({ presentation, labels, sudoLabels, dismiss
     <h2 id={title}>{presentation.label}</h2>
     <p>{labels.selectedPermission}</p>
     {presentation.setup === "windowsSudo" ? <>
-      <NativeSudoDiagnostics labels={sudoLabels} />
+      <NativeSudoDiagnostics labels={sudoLabels} readOnly />
       <p>{labels.bridgeMissing}</p>
     </> : <p role="status">{presentation.setup === "unknown" ? labels.unknownHost
-      : tools === "checking" ? labels.checking : tools === "available" ? labels.bridgeMissing : labels.toolsMissing}</p>}
+      : tools === "checking" ? labels.checking : tools === "available" ? labels.bridgeMissing
+        : tools === "failed" ? labels.detectionFailed : labels.toolsMissing}</p>}
     <DialogActions dangerous focusDismiss dismiss={{ label: labels.close, run: () => dialog.current?.close() }} />
   </dialog>;
 }
