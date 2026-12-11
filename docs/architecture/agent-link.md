@@ -69,6 +69,10 @@ Windows 首次绑定可在已有父目录下创建仅当前用户可访问的新
 
 任务状态包含简短摘要。若 `outputAvailable` 为真，使用 `result` 加任务请求 UUID，从 `0` 开始按 `nextOffset` 读取 UTF-8 正文，直到该字段为 `null`。所有偏移使用字节计数，结果权限与任务归属继续校验。
 
+`lan queue <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <text>` 持久化待执行任务。接收端按入队顺序在活动任务退出后派发，最多保留 16 条待派发项。用同一 UUID 查询、等待或重放，回执与历史只返回状态。任务仍为 `queued` 时，可用 `lan cancel-queued` 和同一 UUID 撤回；进入活动轮次后用绑定 Turn ID 的 `cancel`。
+
+排队文本仅保存在接收端的受保护设备目录，派发或撤回后从回执移除。重启后先核对登记目录身份、运行组合、项目及设备当前授权，再恢复未派发任务。已持久认领但结果不明的任务按 `outcomeUnknown` 处理，避免重新执行。使用支持排队的客户端与接收端。
+
 ## 同项目跨设备协作
 
 使用可核实的仓库身份关联不同设备的路径，区分 GitHub 仓库、fork、upstream 和 PR 目标。使用隔离工作树和开发分支，记录认领者、依赖、到期及接管条件。执行时校验任务归属及仓库实际状态，离线或租约失权后阻止重复写入，其他节点可继续独立任务。

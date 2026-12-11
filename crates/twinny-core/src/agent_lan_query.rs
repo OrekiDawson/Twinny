@@ -13,6 +13,7 @@ use std::{
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{
     agent_creation_receipts::{创建回执库, 创建预留},
@@ -65,6 +66,17 @@ pub enum RemoteQuery {
         session_id: String,
         request_id: String,
         text: String,
+    },
+    Queue {
+        project: String,
+        session_id: String,
+        request_id: String,
+        text: String,
+    },
+    CancelQueued {
+        project: String,
+        session_id: String,
+        request_id: String,
     },
     Task {
         project: String,
@@ -124,6 +136,16 @@ impl RemoteQuery {
                 request_id,
                 ..
             }
+            | Self::Queue {
+                project,
+                request_id,
+                ..
+            }
+            | Self::CancelQueued {
+                project,
+                request_id,
+                ..
+            }
             | Self::Task {
                 project,
                 request_id,
@@ -150,6 +172,8 @@ impl RemoteQuery {
     fn task_session(&self) -> Option<&str> {
         match self {
             Self::Run { session_id, .. }
+            | Self::Queue { session_id, .. }
+            | Self::CancelQueued { session_id, .. }
             | Self::Task { session_id, .. }
             | Self::Result { session_id, .. }
             | Self::Steer { session_id, .. }
@@ -161,7 +185,7 @@ impl RemoteQuery {
     fn 合法参数(&self) -> bool {
         match self {
             Self::Create { name, .. } => 合法会话名(name),
-            Self::Run { text, .. } => 合法任务文本(text),
+            Self::Run { text, .. } | Self::Queue { text, .. } => 合法任务文本(text),
             Self::Steer { turn_id, text, .. } => 合法轮次(turn_id) && 合法任务文本(text),
             Self::Cancel { turn_id, .. } => 合法轮次(turn_id),
             Self::Tasks { cursor, .. } => cursor
@@ -219,6 +243,10 @@ pub async fn serve_until(
     project: Arc<RemoteProject>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), RemoteQueryError> {
+    let 队列 = project
+        .运行宿主
+        .as_ref()
+        .map(|宿主| tokio::spawn(宿主.clone().驱动队列(project.clone(), trust.clone())));
     let mut workers = tokio::task::JoinSet::new();
     tokio::pin!(shutdown);
     let acceptance = loop {
@@ -250,6 +278,9 @@ pub async fn serve_until(
         }
     };
 
+    if let Some(宿主) = &project.运行宿主 {
+        宿主.停止接单().await;
+    }
     let drained = tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, async {
         let mut clean = true;
         while let Some(result) = workers.join_next().await {
@@ -262,6 +293,12 @@ pub async fn serve_until(
         tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, 宿主.停止())
             .await
             .map_err(|_| RemoteQueryError::DrainTimedOut)?;
+    }
+    if let Some(队列) = 队列 {
+        tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, 队列)
+            .await
+            .map_err(|_| RemoteQueryError::DrainTimedOut)?
+            .map_err(|_| RemoteQueryError::WorkerFailed)?;
     }
     match drained {
         Ok(true) => acceptance,
@@ -285,6 +322,7 @@ pub struct RemoteProject {
     project: String,
     pub(crate) scope: 项目范围,
     directories: Arc<(Handle, Handle)>,
+    pub(crate) 目录指纹: Option<[u8; 32]>,
     pub(crate) program: PathBuf,
     sessions: BTreeSet<String>,
     创建回执: Option<Arc<创建回执库>>,
@@ -317,6 +355,7 @@ impl RemoteProject {
             .map_err(|_| RemoteQueryError::InvalidRegistration)?;
         let profile =
             Handle::from_path(&scope.配置域).map_err(|_| RemoteQueryError::InvalidRegistration)?;
+        let 目录指纹 = 计算目录指纹(&workspace, &profile).ok();
         let program = program
             .canonicalize()
             .map_err(|_| RemoteQueryError::InvalidRegistration)?;
@@ -324,6 +363,7 @@ impl RemoteProject {
             project,
             scope,
             directories: Arc::new((workspace, profile)),
+            目录指纹,
             program,
             sessions,
             创建回执: None,
@@ -420,7 +460,7 @@ impl RemoteProject {
                 || (!matches!(
                     request,
                     RemoteQuery::Task { .. } | RemoteQuery::Result { .. }
-                ) && !self.由该设备按指定组合创建(peer, &会话).await)
+                ) && !self.由该设备按指定组合创建(peer.device_id(), &会话).await)
             {
                 return QueryReply::AccessDenied;
             }
@@ -433,6 +473,8 @@ impl RemoteProject {
                 RemoteQuery::Run { text, .. } => {
                     宿主.开始(self.clone(), peer.信任库(), 身份, text).await
                 }
+                RemoteQuery::Queue { text, .. } => 宿主.排队(self, 身份, text).await,
+                RemoteQuery::CancelQueued { .. } => 宿主.撤回排队(身份).await,
                 RemoteQuery::Task { .. } => 宿主.查询(身份).await,
                 RemoteQuery::Result { offset, .. } => 宿主.结果(身份, offset).await,
                 RemoteQuery::Steer { turn_id, text, .. } => 宿主.插话(身份, turn_id, text).await,
@@ -529,12 +571,16 @@ impl RemoteProject {
         可执行 && self.directories_still_bound().await
     }
 
-    async fn 由该设备按指定组合创建(&self, peer: &VerifiedPeer, 会话: &str) -> bool {
+    pub(crate) async fn 由该设备按指定组合创建(
+        &self,
+        对端: crate::agent_pairing::DeviceId,
+        会话: &str,
+    ) -> bool {
         let (Some(回执库), Some(运行组合)) = (self.创建回执.clone(), self.运行组合.clone())
         else {
             return false;
         };
-        let (对端, 会话) = (peer.device_id(), 会话.to_owned());
+        let 会话 = 会话.to_owned();
         tokio::task::spawn_blocking(move || 回执库.包含指定会话(对端, &会话, &运行组合))
             .await
             .is_ok_and(|结果| 结果.unwrap_or(false))
@@ -745,6 +791,8 @@ fn 核对任务历史(结果: &Value, 会话: Option<&str>, 游标: Option<&str>
             || !标识.insert(任务.请求标识.as_str())
             || 任务.轮次标识.as_deref().is_some_and(|轮次| !合法轮次(轮次))
             || (任务.状态 == 任务摘要状态::Running && 任务.轮次标识.is_none())
+            || (matches!(任务.状态, 任务摘要状态::Queued | 任务摘要状态::Cancelled)
+                && 任务.轮次标识.is_some())
             || (任务.结果可用 && 任务.轮次标识.is_none())
             || (任务.状态 != 任务摘要状态::Completed && (任务.结果可用 || 任务.轮次状态.is_some()))
         {
@@ -828,6 +876,31 @@ fn 合法会话名(名称: &str) -> bool {
 
 fn 合法任务文本(文本: &str) -> bool {
     !文本.trim().is_empty() && 文本.len() <= 4096 && !文本.contains('\0')
+}
+
+fn 计算目录指纹(工作区: &Handle, 配置域: &Handle) -> io::Result<[u8; 32]> {
+    let mut 指纹 = Sha256::new();
+    for 目录 in [工作区, 配置域] {
+        #[cfg(unix)]
+        {
+            指纹.update(目录.dev().to_le_bytes());
+            指纹.update(目录.ino().to_le_bytes());
+        }
+        #[cfg(windows)]
+        {
+            let (卷, 标识) = twinny_win_process::文件身份(目录.as_file())?;
+            指纹.update(卷.to_le_bytes());
+            指纹.update(标识);
+        }
+        let 创建时间 = 目录
+            .as_file()
+            .metadata()?
+            .created()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        指纹.update(创建时间.as_nanos().to_le_bytes());
+    }
+    Ok(指纹.finalize().into())
 }
 
 #[cfg(test)]

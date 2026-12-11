@@ -107,7 +107,7 @@ mod 局域网查询 {
         "twinny-agent-link lan sessions <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> [--cursor <cursor>]\n",
         "twinny-agent-link lan tasks <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> [--cursor <cursor>]\n",
         "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>\n",
-        "twinny-agent-link lan <run|task|steer|cancel> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> [<turn-id>] [<text>]\n",
+        "twinny-agent-link lan <run|queue|task|steer|cancel|cancel-queued> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> [<turn-id>] [<text>]\n",
         "twinny-agent-link lan wait <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <timeout-seconds>\n",
         "twinny-agent-link lan result <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <byte-offset>",
     );
@@ -332,6 +332,17 @@ mod 局域网查询 {
                             request_id: 解析_utf8(请求)?.to_owned(),
                             text: 解析_utf8(文本)?.to_owned(),
                         },
+                        (Some("queue"), [请求, 文本]) => RemoteQuery::Queue {
+                            project,
+                            session_id: 标识,
+                            request_id: 解析_utf8(请求)?.to_owned(),
+                            text: 解析_utf8(文本)?.to_owned(),
+                        },
+                        (Some("cancel-queued"), [请求]) => RemoteQuery::CancelQueued {
+                            project,
+                            session_id: 标识,
+                            request_id: 解析_utf8(请求)?.to_owned(),
+                        },
                         (Some("task"), [请求]) => RemoteQuery::Task {
                             project,
                             session_id: 标识,
@@ -430,7 +441,7 @@ mod 局域网查询 {
                     let 待继续 = match &回执 {
                         QueryReply::Completed(内容) => matches!(
                             内容["task"]["state"].as_str(),
-                            Some("accepted" | "running" | "interruptRequested")
+                            Some("queued" | "accepted" | "running" | "interruptRequested")
                         ),
                         _ => false,
                     };
@@ -471,9 +482,11 @@ mod 局域网查询 {
 
         #[tokio::test(start_paused = true)]
         async fn 等待时重连并仅输出实际状态变化() {
+            let 排队 = QueryReply::Completed(serde_json::json!({"task":{"state":"queued"}}));
             let 运行 = || QueryReply::Completed(serde_json::json!({"task":{"state":"running"}}));
             let 结束 = QueryReply::Completed(serde_json::json!({"task":{"state":"completed"}}));
             let mut 来源 = [
+                Ok(排队),
                 Ok(运行()),
                 Err(Box::new(DiscoveryError::PeerUnavailable) as Box<dyn Error>),
                 Ok(运行()),
@@ -490,9 +503,10 @@ mod 局域网查询 {
             )
             .await
             .unwrap();
-            assert_eq!(行.len(), 2);
-            assert_eq!(行[0]["result"]["task"]["state"], "running");
-            assert_eq!(行[1]["result"]["task"]["state"], "completed");
+            assert_eq!(行.len(), 3);
+            assert_eq!(行[0]["result"]["task"]["state"], "queued");
+            assert_eq!(行[1]["result"]["task"]["state"], "running");
+            assert_eq!(行[2]["result"]["task"]["state"], "completed");
         }
     }
 

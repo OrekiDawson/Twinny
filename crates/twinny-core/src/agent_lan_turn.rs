@@ -2,7 +2,7 @@
 
 use std::{
     collections::HashMap,
-    fs::File,
+    fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
     sync::{Arc, Weak},
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
-    sync::{Mutex, Semaphore, mpsc, watch},
+    sync::{Mutex, Notify, Semaphore, mpsc, watch},
     task::JoinSet,
     time::{Instant, sleep_until, timeout, timeout_at},
 };
@@ -21,7 +21,7 @@ use tokio::{
 use crate::{
     agent_creation_receipts::回执文件,
     agent_lan_query::{QueryReply, RemoteProject},
-    agent_link::{匹配会话项目, 请求},
+    agent_link::{Codex运行组合, 匹配会话项目, 请求},
     agent_pairing::DeviceId,
     agent_trust::DeviceTrustStore,
     codex::{
@@ -42,6 +42,7 @@ const 结果存储预算: u64 = 128 * 1024 * 1024;
 const 结果索引字节上限: u64 = 1024;
 const 结果索引扩展名: &str = "结果索引.json";
 const 回执数量: usize = 256;
+const 排队上限: usize = 16;
 const 授权复查间隔: Duration = Duration::from_secs(1);
 const 回执写入次数: usize = 3;
 pub(crate) const 任务页大小: usize = 8;
@@ -57,6 +58,8 @@ pub(crate) struct 操作身份 {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "state", content = "turn", rename_all = "camelCase")]
 enum 状态 {
+    Queued(Box<排队载荷>),
+    Cancelled,
     Accepted,
     Running(String),
     Completed(Value),
@@ -67,6 +70,14 @@ enum 状态 {
     CommandSandboxUnavailable,
     Rejected,
     OutcomeUnknown,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct 排队载荷 {
+    文本: String,
+    运行组合: Codex运行组合,
+    目录指纹: [u8; 32],
 }
 
 #[derive(Serialize, Deserialize)]
@@ -98,6 +109,8 @@ pub(crate) struct 任务摘要 {
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum 任务摘要状态 {
+    Queued,
+    Cancelled,
     Accepted,
     Running,
     Completed,
@@ -189,6 +202,7 @@ enum 控制动作 {
 
 enum 请求类别 {
     运行,
+    排队(排队载荷),
     插话,
     取消(String),
 }
@@ -272,7 +286,9 @@ impl 任务槽 {
 
 pub(crate) struct 运行宿主 {
     文件: Arc<回执文件>,
+    _宿主锁: File,
     活动: Mutex<任务槽>,
+    队列变化: Notify,
     历史读盘额度: Arc<Semaphore>,
     停止: watch::Sender<bool>,
     锁额度: Arc<Semaphore>,
@@ -280,15 +296,20 @@ pub(crate) struct 运行宿主 {
 
 impl 运行宿主 {
     pub(crate) fn 打开(目录: &Path, 范围: &[u8]) -> io::Result<Self> {
+        let 文件 = 回执文件::打开(目录, "agent-turns", 范围, 2 * 1024 * 1024)?;
+        let 宿主锁 = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(文件.关联文件(b"active-host"))?;
+        宿主锁.try_lock().map_err(io::Error::from)?;
         let (停止, _) = watch::channel(false);
         Ok(Self {
-            文件: Arc::new(回执文件::打开(
-                目录,
-                "agent-turns",
-                范围,
-                2 * 1024 * 1024,
-            )?),
+            文件: Arc::new(文件),
+            _宿主锁: 宿主锁,
             活动: Mutex::default(),
+            队列变化: Notify::new(),
             历史读盘额度: Arc::new(Semaphore::new(1)),
             停止,
             锁额度: Arc::new(Semaphore::new(1)),
@@ -296,17 +317,19 @@ impl 运行宿主 {
     }
 
     pub(crate) async fn 停止(&self) {
-        self.停止.send_replace(true);
-        let 等待 = self
-            .活动
-            .lock()
-            .await
-            .任务
-            .as_ref()
-            .map(|任务| 任务.结束.clone());
+        let 等待 = {
+            let 活动 = self.活动.lock().await;
+            self.停止.send_replace(true);
+            活动.任务.as_ref().map(|任务| 任务.结束.clone())
+        };
         if let Some(mut 等待) = 等待 {
             let _ = 等待.wait_for(|已结束| *已结束).await;
         }
+    }
+
+    pub(crate) async fn 停止接单(&self) {
+        let _活动 = self.活动.lock().await;
+        self.停止.send_replace(true);
     }
 
     pub(crate) async fn 开始(
@@ -329,6 +352,19 @@ impl 运行宿主 {
             }
             Err(错误) => return 错误,
         }
+        let 回执 = 状态回执(&身份, 状态::Accepted);
+        self.派发(&mut 活动, 项目, 信任, 身份, 文本);
+        回执
+    }
+
+    fn 派发(
+        self: &Arc<Self>,
+        活动: &mut 任务槽,
+        项目: Arc<RemoteProject>,
+        信任: Arc<DeviceTrustStore>,
+        身份: 操作身份,
+        文本: String,
+    ) {
         let (发送, 接收) = mpsc::channel(4);
         let (完成, 结束) = watch::channel(false);
         活动.替换(Some(活动任务 {
@@ -338,7 +374,7 @@ impl 运行宿主 {
         }));
 
         let 宿主 = self.clone();
-        let 本次 = 身份.clone();
+        let 本次 = 身份;
         let 停止 = self.停止.subscribe();
         tokio::spawn(async move {
             let mut 接收 = 接收;
@@ -357,6 +393,7 @@ impl 运行宿主 {
             drop(控制终态);
             let 回执结果 = 宿主.保存任务终态(&本次, 结果, 写入).await;
             宿主.活动.lock().await.替换(None);
+            宿主.队列变化.notify_one();
             完成.send_replace(true);
             if let Err(错误) = 回执结果 {
                 let _ = writeln!(
@@ -366,7 +403,140 @@ impl 运行宿主 {
                 );
             }
         });
-        状态回执(&身份, 状态::Accepted)
+    }
+
+    pub(crate) async fn 排队(
+        &self,
+        项目: &RemoteProject,
+        身份: 操作身份,
+        文本: String,
+    ) -> QueryReply {
+        let (Some(运行组合), Some(目录指纹)) = (项目.运行组合.clone(), 项目.目录指纹)
+        else {
+            return QueryReply::RuntimeUnavailable;
+        };
+        let 指纹 = 内容指纹(Some("queue"), &文本);
+        let 载荷 = 排队载荷 {
+            文本,
+            运行组合,
+            目录指纹,
+        };
+        let 活动 = self.活动.lock().await;
+        let 接受新请求 = !*self.停止.borrow();
+        match self
+            .预留(&身份, 指纹, 请求类别::排队(载荷), 接受新请求, None)
+            .await
+        {
+            Ok(None) => {
+                self.队列变化.notify_one();
+                排队回执(&身份)
+            }
+            Ok(Some(回执)) => Self::回送(回执, 活动.任务.as_ref()),
+            Err(错误) => 错误,
+        }
+    }
+
+    pub(crate) async fn 撤回排队(&self, 身份: 操作身份) -> QueryReply {
+        let _活动 = self.活动.lock().await;
+        let 文件 = self.文件.clone();
+        let 结果 = tokio::task::spawn_blocking(move || -> io::Result<_> {
+            let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
+            let Some(项) = 记录.iter_mut().find(|项| !项.控制 && 项.身份 == 身份)
+            else {
+                return Ok(QueryReply::AccessDenied);
+            };
+            match 项.状态 {
+                状态::Cancelled => {}
+                状态::Queued(_) => {
+                    项.状态 = 状态::Cancelled;
+                    文件.保存(&记录)?;
+                }
+                _ => return Ok(QueryReply::RequestConflict),
+            }
+            Ok(状态回执(&身份, 状态::Cancelled))
+        })
+        .await;
+        结果
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(QueryReply::RuntimeUnavailable)
+    }
+
+    pub(crate) async fn 驱动队列(
+        self: Arc<Self>,
+        项目: Arc<RemoteProject>,
+        信任: Arc<DeviceTrustStore>,
+    ) {
+        let mut 停止 = self.停止.subscribe();
+        loop {
+            if *停止.borrow() {
+                break;
+            }
+            let 变化 = self.队列变化.notified();
+            if let Err(错误) = self.推进队列(&项目, &信任).await {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Agent Link 排队回执读取失败：{:?}",
+                    错误.kind()
+                );
+                tokio::select! {
+                    _ = 停止.wait_for(|已停止| *已停止) => break,
+                    _ = tokio::time::sleep(操作时限) => continue,
+                }
+            }
+            tokio::select! {
+                _ = 停止.wait_for(|已停止| *已停止) => break,
+                _ = 变化 => {}
+            }
+        }
+    }
+
+    async fn 推进队列(
+        self: &Arc<Self>,
+        项目: &Arc<RemoteProject>,
+        信任: &Arc<DeviceTrustStore>,
+    ) -> io::Result<()> {
+        let mut 活动 = self.活动.lock().await;
+        if 活动.任务.is_some() || *self.停止.borrow() {
+            return Ok(());
+        }
+        if let Some((身份, 文本)) = self.取队首(项目).await? {
+            self.派发(&mut 活动, 项目.clone(), 信任.clone(), 身份, 文本);
+        }
+        Ok(())
+    }
+
+    async fn 取队首(
+        &self, 项目: &RemoteProject
+    ) -> io::Result<Option<(操作身份, String)>> {
+        let 文件 = self.文件.clone();
+        let 运行组合 = 项目.运行组合.clone();
+        let 目录指纹 = 项目.目录指纹;
+        tokio::task::spawn_blocking(move || {
+            let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
+            let mut 变更 = false;
+            let mut 队首 = None;
+            for 项 in &mut 记录 {
+                let 状态::Queued(载荷) = &mut 项.状态 else {
+                    continue;
+                };
+                变更 = true;
+                if 运行组合.as_ref() == Some(&载荷.运行组合) && 目录指纹 == Some(载荷.目录指纹)
+                {
+                    队首 = Some((项.身份.clone(), std::mem::take(&mut 载荷.文本)));
+                    // 先消费持久记录再发起官方请求。重启后不会重新执行结果不明的请求。
+                    项.状态 = 状态::Accepted;
+                    break;
+                }
+                项.状态 = 状态::Rejected;
+            }
+            if 变更 {
+                文件.保存(&记录)?;
+            }
+            Ok(队首)
+        })
+        .await
+        .map_err(io::Error::other)?
     }
 
     pub(crate) async fn 插话(
@@ -593,7 +763,7 @@ impl 运行宿主 {
         let 身份 = 身份.clone();
         let 文件 = self.文件.clone();
         tokio::task::spawn_blocking(move || {
-            let 控制 = !matches!(类别, 请求类别::运行);
+            let 控制 = !matches!(类别, 请求类别::运行 | 请求类别::排队(_));
             let (_锁, mut 记录) = 文件
                 .加锁读取::<回执>()
                 .map_err(|_| QueryReply::RuntimeUnavailable)?;
@@ -609,14 +779,14 @@ impl 运行宿主 {
                     Err(QueryReply::RequestConflict)
                 };
             }
-            let 上限 = if let 请求类别::取消(轮次) = 类别 {
+            let 上限 = if let 请求类别::取消(轮次) = &类别 {
                 if 记录.len() == 回执数量 - 1
                     && !记录.iter().any(|项| {
                         !项.控制
                             && Some(项.身份.请求.as_str()) == 所属任务.as_deref()
                             && 项.身份.对端 == 身份.对端
                             && 项.身份.会话 == 身份.会话
-                            && matches!(&项.状态, 状态::Running(正在运行) if *正在运行 == 轮次)
+                            && matches!(&项.状态, 状态::Running(正在运行) if 正在运行 == 轮次)
                     })
                 {
                     return Err(QueryReply::AccessDenied);
@@ -629,12 +799,26 @@ impl 运行宿主 {
             if !允许新请求 || 记录.len() >= 上限 {
                 return Err(QueryReply::CapacityExceeded);
             }
+            let 排队数量 = 记录
+                .iter()
+                .filter(|项| matches!(项.状态, 状态::Queued(_)))
+                .count();
+            let 状态 = match 类别 {
+                请求类别::运行 if 排队数量 > 0 => {
+                    return Err(QueryReply::CapacityExceeded);
+                }
+                请求类别::排队(_) if 排队数量 >= 排队上限 => {
+                    return Err(QueryReply::CapacityExceeded);
+                }
+                请求类别::排队(载荷) => 状态::Queued(Box::new(载荷)),
+                _ => 状态::Accepted,
+            };
             记录.push(回执 {
                 身份,
                 指纹,
                 控制,
                 所属任务,
-                状态: 状态::Accepted,
+                状态,
             });
             文件
                 .保存(&记录)
@@ -773,6 +957,12 @@ impl 运行宿主 {
         控制终态: &mpsc::UnboundedSender<控制回执>,
         停止: watch::Receiver<bool>,
     ) -> 状态 {
+        if *停止.borrow()
+            || !项目.任务仍获准(&信任, 身份.对端).await
+            || !项目.由该设备按指定组合创建(身份.对端, &身份.会话).await
+        {
+            return 状态::Rejected;
+        }
         let Ok(守卫) = acquire_bounded(
             项目.scope.配置域.clone(),
             身份.会话.clone(),
@@ -1008,6 +1198,8 @@ fn 摘要任务(标识: String, 状态: 状态, 是否活动: bool) -> 任务摘
         结果可用: false,
     };
     摘要.状态 = match 状态 {
+        状态::Queued(_) => 摘要::Queued,
+        状态::Cancelled => 摘要::Cancelled,
         状态::Accepted if 是否活动 => 摘要::Accepted,
         状态::Running(轮次) => {
             摘要.轮次标识 = Some(轮次);
@@ -1135,7 +1327,18 @@ async fn 验证命令沙箱(引擎: &mut AppServerProcess, 工作目录: &Path) 
 }
 
 fn 状态回执(身份: &操作身份, 状态: 状态) -> QueryReply {
-    QueryReply::Completed(json!({"requestId":身份.请求, "sessionId":身份.会话, "task":状态}))
+    match 状态 {
+        状态::Queued(_) => 排队回执(身份),
+        其余 => QueryReply::Completed(
+            json!({"requestId":身份.请求, "sessionId":身份.会话, "task":其余}),
+        ),
+    }
+}
+
+fn 排队回执(身份: &操作身份) -> QueryReply {
+    QueryReply::Completed(json!({
+        "requestId":身份.请求, "sessionId":身份.会话, "task":{"state":"queued"}
+    }))
 }
 
 fn 内容指纹(轮次: Option<&str>, 文本: &str) -> [u8; 32] {
@@ -1217,6 +1420,95 @@ fn 控制回执(响应: &Value, 轮次: &str, 中断: bool) -> 状态 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 排队回执重启后按序认领并拒绝跨域派发() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 =
+            std::env::temp_dir().join(format!("twinny-排队恢复-{}", uuid::Uuid::from_bytes(随机)));
+        let 工作区 = 根.join("工作区");
+        let 配置 = 根.join("配置");
+        std::fs::create_dir_all(&工作区).unwrap();
+        std::fs::create_dir(&配置).unwrap();
+        let 打开项目 = |工作区: &Path| {
+            let mut 项目 = RemoteProject::open(
+                "test".into(),
+                工作区,
+                &配置,
+                &std::env::current_exe().unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            项目.运行组合 = Some(Codex运行组合::新建("fixture", "model", "xhigh").unwrap());
+            项目
+        };
+        let 项目 = 打开项目(&工作区);
+        let 对端 = [1; 32];
+        let 会话 = "019c0000-0000-7000-8000-000000000012";
+        let 任务 = |编号| 操作身份 {
+            对端,
+            会话: 会话.into(),
+            请求: format!("019c0000-0000-7000-8000-{编号:012}"),
+        };
+        let 打开宿主 = || 运行宿主::打开(&根, b"queue-test");
+        let 宿主 = 打开宿主().unwrap();
+        assert!(打开宿主().is_err());
+        let 首项 = 任务(8);
+        let 撤回 = 任务(7);
+        let 次项 = 任务(9);
+        let 变更域 = 任务(10);
+        for 身份 in [&首项, &撤回, &次项, &变更域] {
+            assert_eq!(
+                宿主.排队(&项目, 身份.clone(), "私有负载".into()).await,
+                排队回执(身份),
+            );
+        }
+        assert_eq!(
+            宿主.排队(&项目, 首项.clone(), "另一个负载".into()).await,
+            QueryReply::RequestConflict
+        );
+        let 取消 = 状态回执(&撤回, 状态::Cancelled);
+        assert_eq!(宿主.撤回排队(撤回.clone()).await, 取消);
+        assert_eq!(宿主.撤回排队(撤回.clone()).await, 取消);
+        assert_eq!(宿主.排队(&项目, 撤回, "私有负载".into()).await, 取消);
+        drop(宿主);
+
+        let 宿主 = 打开宿主().unwrap();
+        assert_eq!(宿主.查询(首项.clone()).await, 排队回执(&首项));
+        let QueryReply::Completed(摘要) = 宿主.历史(对端, 会话.into(), None).await else {
+            panic!("缺少持久队列");
+        };
+        assert_eq!(摘要["tasks"][0]["state"], "queued");
+        assert_eq!(摘要["tasks"][1]["state"], "cancelled");
+        assert!(!摘要.to_string().contains("私有负载"));
+        let (认领, 文本) = 宿主.取队首(&项目).await.unwrap().unwrap();
+        assert!(认领 == 首项);
+        assert_eq!(文本, "私有负载");
+        assert_eq!(
+            宿主.撤回排队(首项.clone()).await,
+            QueryReply::RequestConflict
+        );
+        drop(宿主);
+
+        let 宿主 = 打开宿主().unwrap();
+        assert_eq!(
+            宿主.查询(首项.clone()).await,
+            状态回执(&首项, 状态::OutcomeUnknown)
+        );
+        assert!(宿主.取队首(&项目).await.unwrap().unwrap().0 == 次项);
+        let 新工作区 = 根.join("另一个工作区");
+        std::fs::create_dir(&新工作区).unwrap();
+        let 新项目 = 打开项目(&新工作区);
+        assert_ne!(项目.目录指纹, 新项目.目录指纹);
+        assert!(宿主.取队首(&新项目).await.unwrap().is_none());
+        assert_eq!(
+            宿主.查询(变更域.clone()).await,
+            状态回执(&变更域, 状态::Rejected)
+        );
+        drop((宿主, 项目, 新项目));
+        std::fs::remove_dir_all(根).unwrap();
+    }
 
     #[tokio::test]
     async fn 历史只列当前对端和会话的任务并按原提交顺序分页() {
