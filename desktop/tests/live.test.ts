@@ -112,6 +112,11 @@ test("远程活动重连忽略已读增量，保留此前内容并标记断档",
   assert.equal(完成.条目.get("item:消息")?.truncated, true);
   assert.equal(完成.游标, 6);
   assert.deepEqual(合并远端活动(完成, 完成页), 完成);
+
+  const 截短片段 = 合并远端活动(原文, {
+    events: [{ ...首条, cursor: 2, text: "部分内容", truncated: true }], nextCursor: 2, hasMore: false, lost: false,
+  });
+  assert.equal(截短片段.条目.get("item:消息")?.truncated, true);
 });
 
 test("轮流复核未知历史，每次仍查询末页的活动轮次", async () => {

@@ -32,7 +32,7 @@ export function 合并远端活动(上次: 远端活动记录, 页: 远端活动
     const 文字 = 保留原文 ? 原条目.text
       : 追加 ? 原条目.text + (缺口 ? "\n…\n" : "") + 事件.text : 事件.text;
     条目.set(键, { ...事件, text: 文字.slice(-32000),
-      truncated: 文字.length > 32000 || (追加 ? 原条目.truncated || 缺口 : 事件.truncated) });
+      truncated: 事件.truncated || 文字.length > 32000 || (追加 && (原条目.truncated || 缺口)) });
     if (条目.size > 200) {
       const 首项 = 条目.keys().next();
       if (!首项.done) {

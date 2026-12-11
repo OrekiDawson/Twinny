@@ -176,7 +176,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
         });
         if (!active) return;
         setActivityUnavailable(false);
-        if (activity.events.length) {
+        if (activity.events.length || activity.lost || activity.nextCursor !== current.游标) {
           current = 合并远端活动(current, activity);
           已读活动.current = current;
           setTimeline(current);
