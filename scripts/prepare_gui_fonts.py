@@ -3,6 +3,7 @@
 
 import argparse
 import hashlib
+from http.client import IncompleteRead
 import json
 import os
 from pathlib import Path
@@ -89,8 +90,10 @@ def prepare(cache, output, offline, seed):
                         with urlopen(Request(source["url"], headers=headers), timeout=45) as download:
                             copy_verified(download, cached, size, digest)
                         break
-                    except (URLError, TimeoutError, ValueError) as error:
+                    except (URLError, TimeoutError, ValueError, IncompleteRead) as error:
                         if attempt == 2:
+                            if isinstance(error, IncompleteRead):
+                                raise OSError(f"Incomplete download for {cached.name}: {error}") from error
                             raise
                         print(f"Retrying {cached.name}: {error}", file=sys.stderr)
                         time.sleep(2 ** attempt)

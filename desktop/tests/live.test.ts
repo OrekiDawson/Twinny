@@ -172,6 +172,9 @@ test("轮流复核未知历史，每次仍查询末页的活动轮次", async ()
 test("分段刷新远端会话时保留未复核历史和手动分页游标", () => {
   const 页 = (ids: string[], nextCursor: string | null) =>
     ({ project: "WowType", sessions: ids.map(id => ({ id })), nextCursor });
+  const 原首页已满 = 页(["1", "2", "3"], null);
+  const 新首页 = 合并远端会话页(原首页已满, 页(["0", "1", "2"], "2"), null);
+  assert.deepEqual(新首页, 页(["0", "1", "2", "3"], "2"));
   const 已展开 = 页(["1", "2", "3", "4", "5", "6"], "6");
   const 刷新首页 = 合并远端会话页(已展开, 页(["0", "2"], "2"), null);
   assert.deepEqual(刷新首页, 页(["0", "2", "3", "4", "5", "6"], "6"));

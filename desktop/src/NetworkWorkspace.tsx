@@ -208,7 +208,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         } else if (cursor || !后续复核.current || page.nextCursor === null || 后续复核.current < page.nextCursor) {
           后续复核.current = page.nextCursor;
         }
-        先读首页.current = !先读首页.current;
+        先读首页.current = cursor !== null;
       }
       设置目录拒绝(false);
       setSessions(current => 合并远端会话页(current, page, cursor));
@@ -218,6 +218,8 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         设置目录拒绝(true);
         setSessions(null);
       } else {
+        // 历史页失败时让出下一轮给首页，保留原游标供之后重试。
+        if (后台 && cursor !== null) 先读首页.current = true;
         showError(error);
       }
     } finally {

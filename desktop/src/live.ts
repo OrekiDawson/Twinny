@@ -74,11 +74,12 @@ export function 合并远端会话页<会话 extends { id: string }>(
   const 下页边界 = 本页.nextCursor;
   const 保留 = 已读.sessions.filter(条目 =>
     (游标 !== null && 条目.id <= 游标) || (下页边界 !== null && 条目.id > 下页边界));
-  const 已加载的末尾 = 已读.nextCursor ?? 已读.sessions.at(-1)?.id;
-  const nextCursor = 下页边界 && 已加载的末尾 && 下页边界 < 已加载的末尾 ? 已读.nextCursor : 下页边界;
+  const 已加载的末尾 = 已读.nextCursor;
+  const 合并后游标 = 下页边界 && 已加载的末尾 && 下页边界 < 已加载的末尾
+    ? 已加载的末尾 : 下页边界;
   const 合并 = new Map([...保留, ...本页.sessions].map(条目 => [条目.id, 条目]));
   // 服务端按规范会话 ID 分页；未复核的历史保留到对应区间刷新。
-  return { ...本页, nextCursor, sessions: [...合并.values()].sort((甲, 乙) =>
+  return { ...本页, nextCursor: 合并后游标, sessions: [...合并.values()].sort((甲, 乙) =>
     甲.id === 乙.id ? 0 : 甲.id < 乙.id ? -1 : 1) };
 }
 
