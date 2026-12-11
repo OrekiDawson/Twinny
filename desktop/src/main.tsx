@@ -19,6 +19,7 @@ import { ProjectPicker, projectName } from "./ProjectPicker";
 import { ProjectActions } from "./ProjectActions";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import { NetworkWorkspace } from "./NetworkWorkspace";
+import { LanFirstUse } from "./NetworkSettings";
 import { SubagentPanel } from "./SubagentPanel";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale } from "./theme";
@@ -1106,6 +1107,7 @@ function App() {
           : !history && !historyError && <div className="workspace-empty">
             <h1>{t.welcome}</h1>
             {firstComposer}
+            {!scope && <LanFirstUse labels={t.lanFirewall} setup={() => openSettings("devices")} />}
             {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
           </div>}
         {historyError && <div className="workspace-empty">

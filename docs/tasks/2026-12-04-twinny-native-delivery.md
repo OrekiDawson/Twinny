@@ -29,7 +29,7 @@ Twinny 是面向日常使用的 AI 开发工作台与长期个人助理，覆盖
 
 ## 4. 平台与发布
 
-宿主目标为 Windows、Linux、macOS。各入口按[产品架构](../architecture/twinny.md#阶段任务交互入口与产品优先级)验收，TUI 保留官方备用路径，Web 共用前端，飞书和微信面向个人助理与远程任务。Windows AMD64 与 Debian AMD64 并行验收，使用统一 SemVer、发行节奏和双平台 [CI/CD 门禁](../policies/ci-release.md#阶段任务cicd-与真实验收)。Windows 保留 [MSIX、ZIP／7z、签名、更新与数据迁移](../windows-installation.md)，Linux 保留 AppImage、原生包及一键安装；具体渠道见[平台发行矩阵](../acceptance/platform-matrix.md#阶段任务安装平台与版本)。候选与正式资产分别追踪，发行后下载并核验 SHA-256。继续交付 macOS、OCI、Helm、Nix Flake 及其他平台路线。完成独立原子双语 README 重写，使用真实桌面截图，按 main、可下载产物与运行证据核验版本、安装入口及能力阶段。
+宿主目标为 Windows、Linux、macOS。各入口按[产品架构](../architecture/twinny.md#阶段任务交互入口与产品优先级)验收，TUI 保留官方备用路径，Web 共用前端，飞书和微信面向个人助理与远程任务。Windows AMD64 与 Debian AMD64 并行验收，使用统一 SemVer、发行节奏和双平台 [CI/CD 门禁](../policies/ci-release.md#阶段任务cicd-与真实验收)。Windows 保留 [MSIX、ZIP／7z、签名、更新与数据迁移](../windows-installation.md)，Linux 保留 AppImage、原生包及一键安装；具体渠道见[平台发行矩阵](../acceptance/platform-matrix.md#阶段任务安装平台与版本)。候选与正式资产分别追踪，发行后下载并核验 SHA-256。Windows 和 Linux 的 P0 安装验收覆盖首次防火墙引导、允许与拒绝、重新授权、升级保留与卸载回收。授权后实测自动发现、配对与会话协作，拒绝后实测本机链路。继续交付 macOS、OCI、Helm、Nix Flake 及其他平台路线。完成独立原子双语 README 重写，使用真实桌面截图，按 main、可下载产物与运行证据核验版本、安装入口及能力阶段。
 
 ## 5. 验收与完成条件
 

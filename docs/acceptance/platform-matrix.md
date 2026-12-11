@@ -232,7 +232,7 @@ OCI 经 GHCR 发布 linux/amd64、linux/arm64，按同一 SemVer、摘要和 CI/
 
 P0 在 Windows 11 AMD64 与 Debian 13 AMD64 KDE Plasma 分别验收 GUI、CLI、官方备用 TUI、后台服务、模型管理、个人助理、Kody 与局域网协作。Linux 验证 KDE Wayland/X11 及 GNOME 兼容，共享能力双端留证，平台专属功能仅在对应宿主验收。
 
-Windows 使用 [MSIX、ZIP／7z 安装及便携路线](../windows-installation.md)，普通用户运行并核验无黑框和自启。Linux 提供 AppImage、DEB、RPM、Arch 包及一键安装，macOS 使用 DMG 或 App Bundle。两个 P0 平台统一版本与发行节奏。
+Windows 使用 [MSIX、ZIP／7z 安装及便携路线](../windows-installation.md)，普通用户运行并核验无黑框和自启。Linux 提供 AppImage、DEB、RPM、Arch 包及一键安装，macOS 使用 DMG 或 App Bundle。安装版首次运行按实际平台引导局域网授权，设置中心提供诊断和重试。Linux 按发行环境的防火墙与授权机制处理活动网卡、可信区域与服务，无法核实策略时明确显示。Windows 按[首次使用规范](../windows-installation.md#首次使用与局域网授权)实测。两个 P0 平台统一版本与发行节奏。
 
 升级保留选择，卸载或关闭自启清理注册；直接删除型发行提供删除前清理入口及说明。
 

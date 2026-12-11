@@ -8,10 +8,11 @@ import { settingsTiming, settingsPaint } from "./settingsTiming";
 import type { LanguagePreference, ThemePreference, ThemeState } from "./theme";
 import type messages from "./messages.json";
 import { AboutSettings } from "./AboutSettings";
+import { NetworkSettings } from "./NetworkSettings";
 import { SettingsSelect } from "./SettingsSelect";
 
 type Labels = typeof messages["en-US"];
-export const settingsPages = ["appearance", "projects", "models", "assistant", "advanced", "about"] as const;
+export const settingsPages = ["appearance", "projects", "models", "assistant", "devices", "advanced", "about"] as const;
 export type SettingsPage = typeof settingsPages[number];
 type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
 type 权限快照 = { current: 助理权限; default: 助理权限 };
@@ -69,6 +70,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
     { id: "projects", label: labels.projectStorage.group, icon: "project" },
     { id: "models", label: labels.settingsPages.models, icon: "providers" },
     { id: "assistant", label: labels.personalAssistant, icon: "assistant" },
+    { id: "devices", label: labels.lanFirewall.title, icon: "project" },
     { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
     { id: "about", label: labels.nativeMenu.about, icon: "info" },
   ];
@@ -174,6 +176,9 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
           </div>
         </div>
         {failed && <p role="alert">{labels.projectStorage.saveFailed}</p>}
+      </section>
+      <section id="devices" aria-label={labels.lanFirewall.title} hidden={page !== "devices"}>
+        {page === "devices" && <NetworkSettings labels={labels.lanFirewall} />}
       </section>
       <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
         <p className="settings-intro">{labels.retry.description}</p>

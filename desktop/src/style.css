@@ -374,3 +374,10 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
     width: min(36%, 160px);
   }
 }
+
+.lan-first-use {
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-menu);
+  padding: var(--space-3);
+  align-self: center;
+}
