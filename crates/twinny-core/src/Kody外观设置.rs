@@ -90,6 +90,15 @@ pub struct Kody外观存储 {
     目录: PathBuf,
 }
 
+struct 外观写锁(File);
+
+impl Drop for 外观写锁 {
+    fn drop(&mut self) {
+        // Linux can briefly share the file description with a concurrently forked child.
+        let _ = self.0.unlock();
+    }
+}
+
 impl Kody外观存储 {
     pub fn 打开(目录: &Path) -> io::Result<Self> {
         let 目录 = 目录.canonicalize()?;
@@ -126,6 +135,7 @@ impl Kody外观存储 {
             }
             TryLockError::Error(错误) => 错误,
         })?;
+        let _写入锁 = 外观写锁(锁);
         let 原配置 = 读取设置(&路径)?;
         let mut 当前 = 原配置;
         match 操作 {
