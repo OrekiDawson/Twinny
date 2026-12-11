@@ -8,7 +8,7 @@ import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"]["sourceControl"];
 type Tool = { version: string; path: string };
-type FileChange = { path: string; from: string | null; index: string; worktree: string };
+type FileChange = { path: string; from: string | null; index: string; worktree: string; worktreeUnconfirmed: boolean };
 type Snapshot = {
   git: Tool | null;
   repository: { branch: string | null; files: FileChange[] } | null;
@@ -139,7 +139,8 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
   const files = data?.repository?.files ?? [];
   const groups = [
     { title: labels.staged, staged: true, files: files.filter(file => file.index !== " " && file.index !== "?") },
-    { title: labels.working, staged: false, files: files.filter(file => file.worktree !== " ") },
+    { title: labels.working, staged: false, files: files.filter(file => file.worktree !== " " && !file.worktreeUnconfirmed) },
+    { title: labels.unverifiedChanges, staged: false, files: files.filter(file => file.worktreeUnconfirmed) },
   ];
   return <section className="conversation source-control" aria-label={labels.title}>
     <div className="conversation-content">
@@ -200,6 +201,7 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
             {!files.length && <p>{labels.clean}</p>}
             {groups.filter(group => group.files.length > 0).map(group => <section key={group.title}>
               <h2>{group.title}</h2>
+              {group.title === labels.unverifiedChanges && <p className="settings-path">{labels.unverifiedChangesHint}</p>}
               <ul className="source-file-list">{group.files.map(file => <li key={file.path}>
                 <span dir="auto">{file.from ? file.from + " → " : ""}{file.path}</span>
                 <div className="network-actions">

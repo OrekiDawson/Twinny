@@ -46,6 +46,8 @@ struct Change {
     from: Option<String>,
     index: char,
     worktree: char,
+    #[serde(rename = "worktreeUnconfirmed")]
+    工作区待核实: bool,
 }
 
 pub async fn snapshot(directory: &Path) -> Snapshot {
@@ -405,7 +407,50 @@ async fn repository(git: &Path, directory: &Path) -> Result<Option<Repository>, 
     let Some(root) = repository_root(git, directory).await? else {
         return Ok(None);
     };
-    changes(git, &root).await.map(Some)
+    let mut 状态 = changes(git, &root).await?;
+    let 候选 = 状态
+        .files
+        .iter()
+        .filter(|文件| 文件.worktree == 'M')
+        .collect::<Vec<_>>();
+    if 候选.is_empty() {
+        return Ok(Some(状态));
+    }
+    let mut 输入 = Vec::new();
+    for 文件 in &候选 {
+        输入.extend_from_slice(文件.path.as_bytes());
+        输入.push(0);
+    }
+    let (退出, 属性) = run_with_input(
+        git,
+        &root,
+        ["check-attr", "-z", "--stdin", "filter"],
+        4 * 1024 * 1024,
+        输入,
+    )
+    .await?;
+    if !退出.success() {
+        return Err("repository_unavailable");
+    }
+    let 属性 = String::from_utf8(属性).map_err(|_| "unsupported_paths")?;
+    let mut 字段 = 属性.split_terminator('\0');
+    let mut 待核实 = std::collections::BTreeSet::new();
+    for 文件 in 候选 {
+        if 字段.next() != Some(文件.path.as_str()) || 字段.next() != Some("filter") {
+            return Err("invalid_status");
+        }
+        let 值 = 字段.next().ok_or("invalid_status")?;
+        if !matches!(值, "unspecified" | "unset") {
+            待核实.insert(文件.path.clone());
+        }
+    }
+    if 字段.next().is_some() {
+        return Err("invalid_status");
+    }
+    for 文件 in &mut 状态.files {
+        文件.工作区待核实 = 待核实.contains(&文件.path);
+    }
+    Ok(Some(状态))
 }
 
 async fn changes(git: &Path, root: &Path) -> Result<Repository, &'static str> {
@@ -526,6 +571,7 @@ fn parse_status(status: &str) -> Result<Repository, &'static str> {
             from,
             index: char::from(*index),
             worktree: char::from(*worktree),
+            工作区待核实: false,
         });
     }
     let 分支 = branch
@@ -604,6 +650,22 @@ where
     I: IntoIterator,
     I::Item: Into<OsString>,
 {
+    run_with_input(tool, directory, args, cap, Vec::new()).await
+}
+
+async fn run_with_input<I>(
+    tool: &Path,
+    directory: &Path,
+    args: I,
+    cap: u64,
+    输入: Vec<u8>,
+) -> Result<(ExitStatus, Vec<u8>), &'static str>
+where
+    I: IntoIterator,
+    I::Item: Into<OsString>,
+{
+    use tokio::io::AsyncWriteExt;
+
     let mut child = ProcessSpec::new(tool, directory)
         .args(args)
         .env("NO_COLOR", "1")
@@ -612,12 +674,13 @@ where
         .env("LC_ALL", "C")
         .spawn()
         .map_err(|_| "tool_unavailable")?;
-    drop(child.take_stdin());
+    let mut stdin = child.take_stdin().ok_or("tool_unavailable")?;
     let stdout = child.take_stdout().ok_or("tool_unavailable")?;
     let stderr = child.take_stderr().ok_or("tool_unavailable")?;
     let result = timeout(Duration::from_secs(20), async {
-        let (exit, output, _) = tokio::try_join!(
+        let (exit, _, output, _) = tokio::try_join!(
             async { child.wait().await.map_err(|_| "command_failed") },
+            async move { stdin.write_all(&输入).await.map_err(|_| "command_failed") },
             bounded(stdout, cap),
             bounded(stderr, 128 * 1024),
         )?;
@@ -767,7 +830,7 @@ mod tests {
             状态
                 .files
                 .iter()
-                .any(|文件| 文件.path == 新路径 && 文件.worktree == 'M')
+                .any(|文件| 文件.path == 新路径 && 文件.工作区待核实)
         );
         assert!(
             diff(&directory, 新路径, false)
