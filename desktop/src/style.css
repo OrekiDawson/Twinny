@@ -276,7 +276,9 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 .settings-content form { margin-block: var(--space-3); }
 .settings-content form.setting-row { margin-block: 0; }
 .settings-path { display: block; color: var(--on-surface-variant); overflow-wrap: anywhere; }
-.network-settings { border-block-start: 1px solid var(--outline-variant); margin-block-start: var(--space-5); padding-block-start: var(--space-3); }
+.settings-intro { margin: 0 0 var(--space-4); color: var(--on-surface-variant); }
+.settings-content > section > .setting-row + .setting-row,
+.retry-settings > .setting-row + .setting-row { border-block-start: 1px solid var(--outline-variant); }
 .retry-group-actions { display: flex; justify-content: end; margin-block-start: var(--space-2); }
 .settings-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-block-size: 2rem; }
 .settings-content label > input, .settings-content label > select { margin-block-start: var(--space-1); }
@@ -302,8 +304,9 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 }
 @media (max-width: 510px) {
   .settings-route { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
-  .settings-navigation { flex-direction: row; flex-wrap: wrap; align-items: center; }
-  .settings-navigation button { width: auto; }
+  .settings-navigation { flex-direction: row; align-items: center; overflow-x: auto; padding: var(--space-2); }
+  .settings-navigation button { flex: 0 0 auto; width: auto; }
+  .settings-navigation .settings-back { margin-block-end: 0; }
 }
 @media (prefers-reduced-motion: reduce) {
   button { transition: none; }

@@ -32,6 +32,7 @@
     },
     "retry": {
       "title": "Network and retries",
+      "description": "Applies to new sessions. Set either limit to 0 to turn off its retries.",
       "reset": "Restore default",
       "resetGroup": "Restore group defaults",
       "request": "Request retries",
@@ -367,7 +368,7 @@
     "settings": "Settings",
     "settingsPages": {
       "models": "Models",
-      "advanced": "Advanced"
+      "advanced": "Network and retries"
     },
     "nativeMenuUnavailable": "Couldn’t open settings. Try again from the main window.",
     "titleBar": {
@@ -447,10 +448,11 @@
     "assistantRecentChats": "Recent assistant chats",
     "assistantNoHistory": "Your assistant chats will appear here.",
     "projectStorage": {
-      "group": "Project storage",
+      "group": "Projects",
       "root": "Default project location",
       "choose": "Choose project location",
-      "unavailable": "Choose a location for new projects."
+      "unavailable": "Choose a location for new projects.",
+      "saveFailed": "Couldn’t save the project location. Try choosing it again."
     },
     "newProject": "New project",
     "projectName": "Project name (optional)",
@@ -491,6 +493,7 @@
     },
     "retry": {
       "title": "网络与重试",
+      "description": "适用于新会话。设为 0 次可关闭对应重试。",
       "reset": "恢复默认",
       "resetGroup": "恢复本组默认设置",
       "request": "请求重试次数",
@@ -826,7 +829,7 @@
     "settings": "设置",
     "settingsPages": {
       "models": "模型",
-      "advanced": "高级"
+      "advanced": "网络与重试"
     },
     "nativeMenuUnavailable": "无法打开设置，请在主窗口重试。",
     "titleBar": {
@@ -906,10 +909,11 @@
     "assistantRecentChats": "最近的助理会话",
     "assistantNoHistory": "你的助理会话会显示在这里。",
     "projectStorage": {
-      "group": "项目存储",
+      "group": "项目",
       "root": "默认项目位置",
       "choose": "选择项目位置",
-      "unavailable": "请选择新项目的存储位置。"
+      "unavailable": "请选择新项目的存储位置。",
+      "saveFailed": "无法保存项目位置，请重新选择。"
     },
     "newProject": "新建项目",
     "projectName": "项目名称（可选）",

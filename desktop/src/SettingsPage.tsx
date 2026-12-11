@@ -11,7 +11,7 @@ import { AboutSettings } from "./AboutSettings";
 import { SettingsSelect } from "./SettingsSelect";
 
 type Labels = typeof messages["en-US"];
-export const settingsPages = ["appearance", "models", "assistant", "advanced", "about"] as const;
+export const settingsPages = ["appearance", "projects", "models", "assistant", "advanced", "about"] as const;
 export type SettingsPage = typeof settingsPages[number];
 type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
 type 权限快照 = { current: 助理权限; default: 助理权限 };
@@ -28,6 +28,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
   }, []);
   useLayoutEffect(() => {
     if (content.current) content.current.scrollTop = 0;
+    heading.current?.focus({ preventScroll: true });
   }, [page]);
 
   const [访问过, 记录访问] = useState(() => new Set<SettingsPage>([page]));
@@ -65,6 +66,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
   }
   const pages: { id: SettingsPage; label: string; icon: SymbolName }[] = [
     { id: "appearance", label: labels.appearance.title, icon: "appearance" },
+    { id: "projects", label: labels.projectStorage.group, icon: "project" },
     { id: "models", label: labels.settingsPages.models, icon: "providers" },
     { id: "assistant", label: labels.personalAssistant, icon: "assistant" },
     { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
@@ -158,8 +160,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         {!个人助理权限 && !权限错误 && <p role="status">{labels.assistantPermission.loading}</p>}
         {权限错误 && <p role="alert">{labels.assistantPermission.unavailable}</p>}
       </section>
-      <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
-        <h2>{labels.projectStorage.group}</h2>
+      <section id="projects" aria-label={labels.projectStorage.group} hidden={page !== "projects"}>
         <div className="setting-row">
           <div>
             {labels.projectStorage.root}
@@ -172,11 +173,11 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
               atDefault={appearance?.projectRootIsDefault ?? false} disabled={!appearance || saving} onReset={() => void setProjectRoot(false)} />
           </div>
         </div>
-        {failed && <p role="alert">{labels.appearance.unavailable}</p>}
-        <div className="network-settings">
-          <h2>{labels.retry.title}</h2>
-          {(page === "advanced" || 访问过.has("advanced")) && <RetrySettings labels={labels.retry} />}
-        </div>
+        {failed && <p role="alert">{labels.projectStorage.saveFailed}</p>}
+      </section>
+      <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
+        <p className="settings-intro">{labels.retry.description}</p>
+        {(page === "advanced" || 访问过.has("advanced")) && <RetrySettings labels={labels.retry} />}
       </section>
       <section id="about" aria-label={labels.nativeMenu.about} hidden={page !== "about"}>
         {page === "about" && <AboutSettings labels={labels.about} />}
