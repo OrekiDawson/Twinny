@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
-import { MessageInput } from "./MessageInput";
+import { 消息输入框 } from "./消息输入框";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
 import { 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝,
@@ -501,7 +501,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         if (!可提交 || !主要操作 || containsComposingInput(event.currentTarget)) return;
         void act(() => send(selection, session, prompt.trim(), 主要操作, 活动轮次));
       }}>
-        <MessageInput value={prompt} aria-label={t.taskPrompt} placeholder={t.taskPrompt}
+        <消息输入框 value={prompt} aria-label={t.taskPrompt} placeholder={t.taskPrompt}
           可以提交={可提交 && !!主要操作} 提交名称={主要操作 ? 主要操作名称 : undefined} 换行名称={换行名称}
           onChange={event => setPrompt(event.target.value)} />
         <div className="network-actions">

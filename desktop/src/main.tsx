@@ -11,7 +11,7 @@ import { settingsPaint, settingsTiming } from "./settingsTiming";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
-import { MessageInput } from "./MessageInput";
+import { 消息输入框 } from "./消息输入框";
 import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
 import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
 import { SessionPlan, type PlanProgress } from "./SessionPlan";
@@ -107,7 +107,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     if (!containsComposingInput(event.currentTarget) && !停止 && 可以发送) 发送();
   }}>
     <div className="composer-surface" ref={attachments.surface}>
-      <MessageInput ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
+      <消息输入框 ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
         可以提交={可以发送 && !停止} 提交名称={支持发送 && !停止 ? 主操作名称 : undefined} 换行名称={t.composerNewLine}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
         placeholder={goalMode ? t.goalControl.prompt : planMode ? t.planControl.prompt : 新聊天 ? 首条提示 ?? t.firstPrompt : t.followupPrompt}

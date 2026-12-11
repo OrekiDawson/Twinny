@@ -10,7 +10,7 @@ type 输入属性 = Omit<ComponentPropsWithRef<"textarea">, "onKeyDown" | "value
   换行名称: string;
 };
 
-export function MessageInput({ value, 可以提交, 提交名称, 换行名称, "aria-describedby": 描述, ...属性 }: 输入属性) {
+export function 消息输入框({ value, 可以提交, 提交名称, 换行名称, "aria-describedby": 描述, ...属性 }: 输入属性) {
   const 平台 = useContext(PlatformUX);
   const 提示标识 = useId();
   const 描述标识 = 描述 ? `${提示标识} ${描述}` : 提示标识;

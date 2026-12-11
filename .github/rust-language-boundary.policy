@@ -162,7 +162,7 @@
     "desktop/src/DialogActions.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/ComposerModel.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/ComposerAdd.tsx": "桌面界面展示与 Tauri 交互边界",
-    "desktop/src/MessageInput.tsx": "共享会话文本输入和平台按键提示",
+    "desktop/src/消息输入框.tsx": "共享会话文本输入和平台按键提示",
     "desktop/src/AssistantWorkspace.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/AboutSettings.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/prepare-gui-fonts.mjs": "桌面前端构建与资源校验",
