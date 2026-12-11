@@ -241,7 +241,7 @@ pub enum RemoteQueryError {
     #[error("the receiver's project or session registration is invalid")]
     InvalidRegistration,
     #[error("invalid local query")]
-    InvalidLocalRequest,
+    本地请求无效,
     #[error("invalid remote query frame")]
     InvalidRequest,
     #[error("the peer did not answer in time")]
@@ -812,20 +812,20 @@ pub async fn query(
         .target()
         .map(|(project, id)| {
             if !合法项目标识(project) {
-                return Err(RemoteQueryError::InvalidLocalRequest);
+                return Err(RemoteQueryError::本地请求无效);
             }
             let id = id
                 .map(规范会话标识)
                 .transpose()
-                .map_err(|_| RemoteQueryError::InvalidLocalRequest)?;
+                .map_err(|_| RemoteQueryError::本地请求无效)?;
             Ok((project, id))
         })
         .transpose()?;
     if !request.合法参数() {
-        return Err(RemoteQueryError::InvalidLocalRequest);
+        return Err(RemoteQueryError::本地请求无效);
     }
     let payload =
-        encode(request, REQUEST_BYTES).map_err(|_| RemoteQueryError::InvalidLocalRequest)?;
+        encode(request, REQUEST_BYTES).map_err(|_| RemoteQueryError::本地请求无效)?;
     tokio::time::timeout(REMOTE_TIMEOUT, async {
         let (mut send, mut recv) = peer
             .connection

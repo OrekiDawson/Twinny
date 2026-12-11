@@ -202,7 +202,7 @@ impl LanClient {
     ) -> Result<QueryReply, &'static str> {
         match query(&连接.对端, 请求).await {
             Ok(响应) => Ok(响应),
-            Err(RemoteQueryError::InvalidLocalRequest) => Err("invalid_request"),
+            Err(RemoteQueryError::本地请求无效) => Err("invalid_request"),
             Err(_) => {
                 // An unconfirmed request is never replayed. A stream can fail while the
                 // other requests and their replies on this connection are still healthy.
