@@ -20,7 +20,7 @@ use tokio::{
 
 use crate::{
     agent_creation_receipts::回执文件,
-    agent_lan_activity::Activity,
+    agent_lan_activity::{Activity, 推送本机活动},
     agent_lan_query::{QueryReply, RemoteProject},
     agent_link::{Codex运行组合, 匹配会话项目, 请求},
     agent_pairing::DeviceId,
@@ -1188,6 +1188,23 @@ impl 运行宿主 {
         {
             return 状态::OutcomeUnknown;
         }
+        let (本机投影, 待保存投影) = watch::channel(None);
+        let 配置域 = 项目.scope.配置域.clone();
+        let 会话 = 身份.会话.clone();
+        let 投影轮次 = 轮次.to_owned();
+        tokio::spawn(async move {
+            if let Err(错误) = 推送本机活动(配置域, 会话, 投影轮次, 待保存投影).await
+            {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Agent Link 本机活动投影不可用：{:?}",
+                    错误.kind()
+                );
+            }
+        });
+        let mut 投影节拍 = tokio::time::interval(Duration::from_millis(350));
+        投影节拍.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut 已发送投影 = 0;
         let mut 编号 = 7;
         let mut 待确认: Option<待确认控制> = None;
         let mut 待中断: Option<等待中断终态> = None;
@@ -1290,6 +1307,13 @@ impl 运行宿主 {
                     } else {
                         let _ = self.更新(&请求项.身份, 状态::OutcomeUnknown).await;
                         return 状态::OutcomeUnknown;
+                    }
+                }
+                _ = 投影节拍.tick(), if !本机投影.is_closed() => {
+                    if let Some((_, 活动)) = self.活动.lock().await.活动流.back()
+                        && let Some(快照) = 活动.本机快照(&身份.会话, 轮次, &mut 已发送投影)
+                    {
+                        本机投影.send_replace(Some(快照));
                     }
                 }
                 事件 = 引擎.next_event() => match 事件 {

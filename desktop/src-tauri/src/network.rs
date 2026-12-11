@@ -7,6 +7,20 @@ use twinny_core::{
     agent_lan_query::{QueryReply, RemoteQuery},
 };
 
+#[tauri::command]
+pub async fn local_agent_activity(
+    id: String,
+    window: tauri::WebviewWindow,
+    domain: tauri::State<'_, crate::运行域>,
+) -> Result<Option<serde_json::Value>, &'static str> {
+    crate::attachments::check_window(&window)?;
+    let 配置域 = domain.引擎配置目录.clone();
+    tokio::task::spawn_blocking(move || twinny_core::读取本机活动(&配置域, &id))
+        .await
+        .map_err(|_| "activity_unavailable")?
+        .map_err(|_| "activity_unavailable")
+}
+
 fn device_directory(window: &tauri::WebviewWindow) -> Result<PathBuf, &'static str> {
     crate::attachments::check_window(window)?;
     if let Some(path) = std::env::var_os("TWINNY_AGENT_DEVICE_DIR").map(PathBuf::from) {

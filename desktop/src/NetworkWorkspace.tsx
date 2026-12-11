@@ -43,6 +43,24 @@ function 项目范围键(项目: Project, 会话ID?: string) {
   return JSON.stringify(作用域);
 }
 
+export function 会话活动列表({ 活动, 文案 }: { 活动: 远端活动记录; 文案: Labels }) {
+  if (!活动.条目.size) return null;
+  return <section aria-label={文案.activityTitle}>
+    <h3>{文案.activityTitle}</h3>
+    {活动.缺失 && <p role="status">{文案.activityGap}</p>}
+    <ol className="network-tasks">{[...活动.条目.values()].map(事件 => <li key={事件.kind === "diff" ? "diff" : 事件.itemId ?? 事件.cursor}>
+      {事件.kind === "messageDelta" || 事件.kind === "messageFinal" ? <p className="message" dir="auto">{事件.text}</p>
+        : 事件.kind === "diff" ? <details>
+          <summary>{文案.activity.diff}</summary><pre className="network-output" dir="auto">{事件.text}</pre>
+        </details> : <span>{文案.activity[事件.kind]}{事件.text && <> · {事件.text}</>}
+          {事件.kind === "commandFinished" && 事件.exitCode !== undefined
+            && <> · {文案.activity.exitCode.replace("{code}", String(事件.exitCode))}</>}
+        </span>}
+      {事件.truncated && <p>{文案.activityTruncated}</p>}
+    </li>)}</ol>
+  </section>;
+}
+
 export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换行名称 }: {
   labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null; 换行名称: string;
 }) {
@@ -516,20 +534,8 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
             </li>;
           })}</ul>}
           {activityUnavailable && 当前可读取活动 && !任务不可读 && <p role="status">{isExecuting ? t.activityUnavailable : t.activityReplayUnavailable}</p>}
-          {当前可读取活动 && !任务不可读 && timeline && timeline.范围 === 活动范围 && timeline.条目.size > 0 && <section aria-label={t.activityTitle}>
-            <h3>{t.activityTitle}</h3>
-            {timeline.缺失 && <p role="status">{t.activityGap}</p>}
-            <ol className="network-tasks">{[...timeline.条目.values()].map(event => <li key={event.kind === "diff" ? "diff" : event.itemId ?? event.cursor}>
-              {event.kind === "messageDelta" || event.kind === "messageFinal" ? <p className="message" dir="auto">{event.text}</p>
-                : event.kind === "diff" ? <details>
-                  <summary>{t.activity.diff}</summary><pre className="network-output" dir="auto">{event.text}</pre>
-                </details> : <span>{t.activity[event.kind]}{event.text && <> · {event.text}</>}
-                  {event.kind === "commandFinished" && event.exitCode !== undefined
-                    && <> · {t.activity.exitCode.replace("{code}", String(event.exitCode))}</>}
-                </span>}
-              {event.truncated && <p>{t.activityTruncated}</p>}
-            </li>)}</ol>
-          </section>}
+          {当前可读取活动 && !任务不可读 && timeline && timeline.范围 === 活动范围
+            && <会话活动列表 活动={timeline} 文案={t} />}
           {!任务不可读 && output && <>
             <pre className="network-output" dir="auto">{output.text}</pre>
             {output.nextOffset !== null && <button type="button" className="quiet-button" disabled={busy || !当前可运行}
