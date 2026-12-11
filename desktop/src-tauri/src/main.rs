@@ -594,16 +594,16 @@ async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, �
 async fn refresh_session_history(
     id: String,
     revision: Vec<Option<String>>,
-    app: tauri::AppHandle,
+    应用: tauri::AppHandle,
     domain: tauri::State<'_, 运行域>,
     运行时: tauri::State<'_, 活动聊天>,
 ) -> Result<SessionHistory, &'static str> {
     // 读历史期间允许发送或接收任务，完成后再核对快照是否仍有效。
-    if 取得会话历史版本(app.clone(), id.clone()).await? != revision {
+    if 取得会话历史版本(应用.clone(), id.clone()).await? != revision {
         return Err("history_changed");
     }
     let mut 历史 = resume_session_inner(id.clone(), Some((&domain.引擎程序()?, &domain.引擎配置目录))).await?;
-    if 取得会话历史版本(app, id).await? != revision {
+    if 取得会话历史版本(应用, id).await? != revision {
         return Err("history_changed");
     }
     if let Some(线程) = 运行时.0.lock().await.get(&历史.id) {

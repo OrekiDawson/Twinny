@@ -312,6 +312,10 @@ function App() {
   const 待核验发送 = useRef(new Map<string, TurnDraft>());
   const selectedChat = useRef<string | null>(null);
   const 已读会话修订 = useRef<{ id: string; revision: string } | null>(null);
+  const 本地会话代数 = useRef(new Map<string, number>());
+  const 正在读取历史 = useRef(new Map<string, {
+    版本: string; 本地代数: number; 结果: Promise<History>;
+  }>());
   const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<AttachmentError | null>(null);
   const [attaching, setAttaching] = useState(false);
@@ -567,6 +571,7 @@ function App() {
     setModelProblem(null);
     setTurnError(null);
     setLive({ status: "", items: {} });
+    本地会话代数.current.set(chat.id, (本地会话代数.current.get(chat.id) ?? 0) + 1);
     runningTurns.current.set(chat.id, {
       chat, scope: 新聊天范围 ?? scope, preview: text, turnId: null, started: false, live: { status: "", items: {} }, planProgress: null,
       subagents: 合并子Agent状态(new Map(), chat.subagent_events ?? []), stopRequested: false, stopFailed: false, stopUnavailable: false,
@@ -735,8 +740,20 @@ function App() {
         } else if (状态 === "unknown" && 已见运行) {
           setTurnError(之前 => 之前 === "turnBusy" ? "turnUnknown" : 之前);
         } else if (状态 === "ready" && (已见运行 || (已读?.id === id && 已读.revision !== 版本))) {
-          const 已保存 = await invoke<History>("refresh_session_history", { id, revision });
-          if (!当前会话()) return;
+          const 本地代数 = 本地会话代数.current.get(id) ?? 0;
+          let 读取 = 正在读取历史.current.get(id);
+          if (读取 && (读取.版本 !== 版本 || 读取.本地代数 !== 本地代数)) return;
+          if (!读取) {
+            const 结果 = invoke<History>("refresh_session_history", { id, revision });
+            读取 = { 版本, 本地代数, 结果 };
+            正在读取历史.current.set(id, 读取);
+            const 清除 = () => {
+              if (正在读取历史.current.get(id)?.结果 === 结果) 正在读取历史.current.delete(id);
+            };
+            void 结果.then(清除, 清除);
+          }
+          const 已保存 = await 读取.结果;
+          if (!当前会话() || (本地会话代数.current.get(id) ?? 0) !== 读取.本地代数) return;
           已见运行 = false;
           已读会话修订.current = { id, revision: 版本 };
           setHistory(之前 => 之前?.id === id ? 已保存 : 之前);
