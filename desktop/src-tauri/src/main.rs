@@ -23,10 +23,10 @@ mod desktop_lifecycle;
 
 use runtime_domain::运行域;
 use twinny_core::codex::thread_catalog::{SessionPage, 查询聊天列表};
-use twinny_core::codex::会话轮次锁::{会话轮次锁, 获取会话轮次锁, 获取轮次日志锁, 读取未确认轮次, 轮次日志文件};
+use twinny_core::codex::会话轮次锁::{会话轮次锁, 获取会话轮次锁, 获取轮次日志锁, 未确认轮次索引, 轮次日志文件};
 
 use std::time::Duration;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -373,10 +373,10 @@ struct HistoryEntry {
     plan_target: Option<计划执行目标>,
 }
 
-#[derive(Default)]
-struct TurnState { active: HashSet<String>, unknown: HashSet<String> }
-
-struct TurnRegistry { state: Mutex<TurnState>, journals: Vec<PathBuf> }
+struct TurnRegistry {
+    indexes: Mutex<Vec<未确认轮次索引>>,
+    journals: Vec<PathBuf>,
+}
 
 impl TurnRegistry {
     fn journal_lock(&self) -> Result<Vec<会话轮次锁>, &'static str> {
@@ -388,9 +388,10 @@ impl TurnRegistry {
     fn read_unknown(&self) -> Result<HashMap<String, Option<String>>, &'static str> {
         let _lock = self.journal_lock()?;
         let mut combined = HashMap::new();
-        for journal in &self.journals {
-            for (id, turn) in 读取未确认轮次(journal).map_err(|_| "turn_guard_unavailable")? {
-                combined.entry(id).and_modify(|existing| { if *existing != turn { *existing = None; } }).or_insert(turn);
+        let mut indexes = self.indexes.lock().map_err(|_| "turn_guard_unavailable")?;
+        for (journal, index) in self.journals.iter().zip(indexes.iter_mut()) {
+            for (id, turn) in index.读取(journal).map_err(|_| "turn_guard_unavailable")? {
+                combined.entry(id.clone()).and_modify(|existing| { if *existing != *turn { *existing = None; } }).or_insert_with(|| turn.clone());
             }
         }
         Ok(combined)
@@ -424,7 +425,8 @@ impl TurnRegistry {
 
     fn load_many(mut journals: Vec<PathBuf>) -> Result<Self, &'static str> {
         journals.sort(); journals.dedup();
-        let registry = Self { state: Mutex::new(TurnState::default()), journals };
+        let indexes = Mutex::new(journals.iter().map(|_| 未确认轮次索引::default()).collect());
+        let registry = Self { indexes, journals };
         registry.read_unknown()?;
         Ok(registry)
     }
@@ -447,28 +449,32 @@ impl TurnRegistry {
     }
 
     fn begin(&self, id: &str) -> Result<TurnLease<'_>, &'static str> {
-        let mut state = self.state.lock().map_err(|_| "turn_guard_unavailable")?;
-        if state.active.contains(id) { return Err("turn_busy"); }
         let file = self.thread_lock(id)?;
         if self.result_unknown(id)? { return Err("result_unknown"); }
-        state.active.insert(id.to_owned());
         Ok(TurnLease { registry: self, id: id.to_owned(), _file: file })
     }
 }
 
+#[derive(serde::Serialize)]
+struct 会话轮次快照 {
+    state: &'static str,
+    revision: Vec<Option<String>>,
+}
+
 #[tauri::command]
-async fn turn_state(id: String, app: tauri::AppHandle) -> Result<&'static str, &'static str> {
+async fn turn_state(id: String, app: tauri::AppHandle) -> Result<会话轮次快照, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
     tokio::task::spawn_blocking(move || {
         let registry = app.state::<TurnRegistry>();
-        let state = registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
-        if state.active.contains(&id) { return Ok("busy"); }
-        let _file = match registry.thread_lock(&id) {
-            Ok(file) => file,
-            Err("turn_busy") => return Ok("busy"),
+        let locks = match registry.thread_lock(&id) {
+            Ok(locks) => locks,
+            Err("turn_busy") => return Ok(会话轮次快照 { state: "busy", revision: Vec::new() }),
             Err(error) => return Err(error),
         };
-        Ok(if registry.result_unknown(&id)? { "unknown" } else { "ready" })
+        let revision = locks.iter().map(会话轮次锁::历史版本)
+            .collect::<std::io::Result<Vec<_>>>().map_err(|_| "turn_guard_unavailable")?;
+        let state = if registry.result_unknown(&id)? { "unknown" } else { "ready" };
+        Ok(会话轮次快照 { state, revision })
     }).await.map_err(|_| "turn_guard_unavailable")?
 }
 
@@ -476,8 +482,6 @@ struct TurnLease<'a> { registry: &'a TurnRegistry, id: String, _file: Vec<会话
 
 impl TurnLease<'_> {
     fn mark_unknown(&self) -> Result<(), &'static str> {
-        let mut state = self.registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
-        state.unknown.insert(self.id.clone());
         self.registry.append(&self.id, true, None)
     }
 
@@ -486,19 +490,7 @@ impl TurnLease<'_> {
     }
 
     fn complete(&self) -> Result<(), &'static str> {
-        let mut state = self.registry.state.lock().map_err(|_| "turn_guard_unavailable")?;
-        self.registry.clear_unknown(&self.id, None)?;
-        state.unknown.remove(&self.id);
-        Ok(())
-    }
-}
-
-impl Drop for TurnLease<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut state) = self.registry.state.lock() {
-            drop(std::mem::take(&mut self._file));
-            state.active.remove(&self.id);
-        }
+        self.registry.clear_unknown(&self.id, None)
     }
 }
 
@@ -1405,9 +1397,17 @@ mod tests {
         drop(receiver);
         assert!(registry.begin("remote-session").is_ok());
         registry.append("remote-session", true, None).unwrap();
-        let _journal_lock = 获取轮次日志锁(&journal, false).unwrap();
-        assert!(读取未确认轮次(&journal).unwrap().contains_key("remote-session"));
-        drop(_journal_lock);
+        assert!(registry.read_unknown().unwrap().contains_key("remote-session"));
+        registry.clear_unknown("remote-session", None).unwrap();
+        assert!(!registry.read_unknown().unwrap().contains_key("remote-session"));
+        let receiver = 获取会话轮次锁(&journal, "remote-session").unwrap();
+        assert_eq!(receiver.历史版本().unwrap(), None);
+        receiver.更新历史版本().unwrap();
+        let revision = receiver.历史版本().unwrap().unwrap();
+        drop(receiver);
+        let desktop = 获取会话轮次锁(&journal, "remote-session").unwrap();
+        assert_eq!(desktop.历史版本().unwrap().as_deref(), Some(revision.as_str()));
+        drop(desktop);
         std::fs::remove_dir_all(path).unwrap();
     }
 

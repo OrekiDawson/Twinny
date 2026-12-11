@@ -34,7 +34,7 @@ use crate::{
         },
         turn::轮次聚合,
         会话轮次锁::{
-            获取会话轮次锁, 获取轮次日志锁, 读取未确认轮次, 轮次日志文件
+            会话轮次锁, 获取会话轮次锁, 获取轮次日志锁, 读取未确认轮次, 轮次日志文件,
         },
     },
 };
@@ -1073,18 +1073,9 @@ impl 运行宿主 {
         {
             return 状态::Rejected;
         }
-        let 日志 = 项目.scope.配置域.join(轮次日志文件);
-        let 会话 = 身份.会话.clone();
-        let Ok(Ok(_同机所有权)) = timeout(
+        let Ok(Ok(同机所有权)) = timeout(
             操作时限,
-            tokio::task::spawn_blocking(move || -> io::Result<_> {
-                let 会话锁 = 获取会话轮次锁(&日志, &会话).map_err(io::Error::from)?;
-                let _日志锁 = 获取轮次日志锁(&日志, false).map_err(io::Error::from)?;
-                if 读取未确认轮次(&日志)?.contains_key(&会话) {
-                    return Err(io::ErrorKind::WouldBlock.into());
-                }
-                Ok(会话锁)
-            }),
+            等待本机会话轮次锁(项目.scope.配置域.join(轮次日志文件), 身份.会话.clone()),
         )
         .await
         else {
@@ -1125,9 +1116,19 @@ impl 运行宿主 {
         if 收尾.is_err() || matches!(状态, 状态::OutcomeUnknown) {
             return 状态::OutcomeUnknown;
         }
-        if !tokio::task::spawn_blocking(move || 守卫.resolve())
-            .await
-            .is_ok_and(|结果| 结果.is_ok())
+        let 应更新历史版本 = *已尝试启动;
+        if !tokio::task::spawn_blocking(move || -> io::Result<()> {
+            if 应更新历史版本 && let Err(错误) = 同机所有权.更新历史版本() {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Agent Link 会话历史版本更新失败：{:?}",
+                    错误.kind()
+                );
+            }
+            守卫.resolve().map_err(io::Error::other)
+        })
+        .await
+        .is_ok_and(|结果| 结果.is_ok())
         {
             return 状态::OutcomeUnknown;
         }
@@ -1320,6 +1321,36 @@ impl 运行宿主 {
                     Ok(_) => {}
                 }
             }
+        }
+    }
+}
+
+async fn 等待本机会话轮次锁(
+    日志: std::path::PathBuf,
+    会话: String,
+) -> io::Result<会话轮次锁> {
+    let 会话日志 = 日志.clone();
+    let 所有权 =
+        tokio::task::spawn_blocking(move || 获取会话轮次锁(&会话日志, &会话).map(|锁| (锁, 会话)))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::from)?;
+    let (会话锁, 会话) = 所有权;
+    loop {
+        let 日志路径 = 日志.clone();
+        let 会话编号 = 会话.clone();
+        let 可执行 =
+            tokio::task::spawn_blocking(move || match 获取轮次日志锁(&日志路径, false) {
+                Ok(_锁) => Ok(Some(!读取未确认轮次(&日志路径)?.contains_key(&会话编号))),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                Err(错误) => Err(io::Error::from(错误)),
+            })
+            .await
+            .map_err(io::Error::other)??;
+        match 可执行 {
+            Some(true) => return Ok(会话锁),
+            Some(false) => return Err(io::ErrorKind::WouldBlock.into()),
+            None => tokio::time::sleep(Duration::from_millis(25)).await,
         }
     }
 }
@@ -1556,6 +1587,47 @@ fn 控制回执(响应: &Value, 轮次: &str, 中断: bool) -> 状态 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 另一会话暂持日志锁后接收端可执行() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-scope-lock-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 日志 = 目录.join(轮次日志文件);
+        let 暂持 = 获取轮次日志锁(&日志, true).unwrap();
+        let 任务 = tokio::spawn(等待本机会话轮次锁(
+            日志.clone(),
+            "requested".into(),
+        ));
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(
+                    获取会话轮次锁(&日志, "requested"),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!任务.is_finished());
+        assert!(获取会话轮次锁(&日志, "other").is_ok());
+        drop(暂持);
+        drop(
+            timeout(Duration::from_secs(3), 任务)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        );
+        std::fs::remove_dir_all(目录).unwrap();
+    }
 
     #[tokio::test]
     async fn 未启动队首占用一个队列名额且不可用队列不阻止直接运行() {

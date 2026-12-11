@@ -311,6 +311,7 @@ function App() {
   const modelTrigger = useRef<HTMLButtonElement>(null);
   const 待核验发送 = useRef(new Map<string, TurnDraft>());
   const selectedChat = useRef<string | null>(null);
+  const 已读会话修订 = useRef<{ id: string; revision: string } | null>(null);
   const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
   const [attachmentError, setAttachmentError] = useState<AttachmentError | null>(null);
   const [attaching, setAttaching] = useState(false);
@@ -690,20 +691,27 @@ function App() {
     const visible = runningTurns.current.get(id);
     if (visible) {
       setHistory(visible.chat);
+      setOpening(false);
       return;
     }
     setOpening(true);
     try {
-      const state = await invoke<string>("turn_state", { id });
-      if (state === "ready") setHistory(await invoke<History>("resume_session", { id }));
+      const 快照 = await invoke<{ state: string; revision: (string | null)[] }>("turn_state", { id });
+      if (selectedChat.current !== id) return;
+      if (快照.state === "ready") {
+        const 已保存 = await invoke<History>("resume_session", { id });
+        if (selectedChat.current !== id) return;
+        已读会话修订.current = { id, revision: JSON.stringify(快照.revision) };
+        setHistory(已保存);
+      }
       else {
         setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false,
           preserve_draft: false, model_settings: null, model_selection_applied: null, planning: false, executable_plan: null, entries: [] });
-        setTurnError(state === "unknown" ? "turnUnknown" : "turnBusy");
+        setTurnError(快照.state === "unknown" ? "turnUnknown" : "turnBusy");
       }
     }
-    catch { setHistoryError(true); }
-    finally { setOpening(false); }
+    catch { if (selectedChat.current === id) setHistoryError(true); }
+    finally { if (selectedChat.current === id) setOpening(false); }
   }
   const 观察会话编号 = history?.id;
   const 等待其他写入方 = turnError === "turnBusy";
@@ -717,19 +725,24 @@ function App() {
     async function 观察() {
       try {
         if (!当前会话()) return;
-        const 状态 = await invoke<string>("turn_state", { id });
+        const { state: 状态, revision } = await invoke<{ state: string; revision: (string | null)[] }>("turn_state", { id });
         if (!当前会话()) return;
+        const 版本 = JSON.stringify(revision);
+        const 已读 = 已读会话修订.current;
         if (状态 === "busy") {
           已见运行 = true;
           setTurnError(之前 => 之前 ?? "turnBusy");
         } else if (状态 === "unknown" && 已见运行) {
           setTurnError(之前 => 之前 === "turnBusy" ? "turnUnknown" : 之前);
-        } else if (状态 === "ready" && 已见运行) {
+        } else if (状态 === "ready" && (已见运行 || (已读?.id === id && 已读.revision !== 版本))) {
           const 已保存 = await invoke<History>("resume_session", { id });
           if (!当前会话()) return;
           已见运行 = false;
+          已读会话修订.current = { id, revision: 版本 };
           setHistory(之前 => 之前?.id === id ? 已保存 : 之前);
           setTurnError(之前 => 之前 === "turnBusy" ? null : 之前);
+        } else if (状态 === "ready" && 已读?.id !== id) {
+          已读会话修订.current = { id, revision: 版本 };
         }
       } catch {
         // 瞬时读盘失败保留当前界面，下一次观察继续核验执行状态。
