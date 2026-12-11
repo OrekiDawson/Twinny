@@ -13,6 +13,7 @@ use std::{
 use same_file::Handle;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{
     agent_creation_receipts::{创建回执库, 创建预留},
@@ -66,6 +67,17 @@ pub enum RemoteQuery {
         session_id: String,
         request_id: String,
         text: String,
+    },
+    Queue {
+        project: String,
+        session_id: String,
+        request_id: String,
+        text: String,
+    },
+    CancelQueued {
+        project: String,
+        session_id: String,
+        request_id: String,
     },
     Task {
         project: String,
@@ -132,6 +144,16 @@ impl RemoteQuery {
                 request_id,
                 ..
             }
+            | Self::Queue {
+                project,
+                request_id,
+                ..
+            }
+            | Self::CancelQueued {
+                project,
+                request_id,
+                ..
+            }
             | Self::Task {
                 project,
                 request_id,
@@ -163,6 +185,8 @@ impl RemoteQuery {
     fn task_session(&self) -> Option<&str> {
         match self {
             Self::Run { session_id, .. }
+            | Self::Queue { session_id, .. }
+            | Self::CancelQueued { session_id, .. }
             | Self::Task { session_id, .. }
             | Self::Result { session_id, .. }
             | Self::Activity { session_id, .. }
@@ -175,7 +199,7 @@ impl RemoteQuery {
     fn 合法参数(&self) -> bool {
         match self {
             Self::Create { name, .. } => 合法会话名(name),
-            Self::Run { text, .. } => 合法任务文本(text),
+            Self::Run { text, .. } | Self::Queue { text, .. } => 合法任务文本(text),
             Self::Steer { turn_id, text, .. } => 合法轮次(turn_id) && 合法任务文本(text),
             Self::Cancel { turn_id, .. } => 合法轮次(turn_id),
             Self::Tasks { cursor, .. } => cursor
@@ -233,12 +257,22 @@ pub async fn serve_until(
     project: Arc<RemoteProject>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), RemoteQueryError> {
+    let 宿主 = project.运行宿主.as_ref();
+    let 队列 = async {
+        if let Some(宿主) = 宿主.filter(|_| project.支持持久排队()) {
+            宿主.驱动队列(&project, &trust).await;
+        }
+    };
+    let 驱动队列 = project.支持持久排队();
     let mut workers = tokio::task::JoinSet::new();
+    tokio::pin!(队列);
     tokio::pin!(shutdown);
+    let _停机 = 宿主.map(|宿主| 停机守卫(宿主));
     let acceptance = loop {
         tokio::select! {
             biased;
             _ = &mut shutdown => break Ok(()),
+            _ = &mut 队列, if 驱动队列 => return Err(RemoteQueryError::WorkerFailed),
             finished = workers.join_next(), if !workers.is_empty() => {
                 if finished.is_some_and(|task| task.is_err()) {
                     break Err(RemoteQueryError::WorkerFailed);
@@ -264,19 +298,27 @@ pub async fn serve_until(
         }
     };
 
+    if let Some(宿主) = 宿主 {
+        宿主.停止接单();
+    }
     let drained = tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, async {
-        let mut clean = true;
-        while let Some(result) = workers.join_next().await {
-            clean &= result.is_ok();
-        }
-        clean
+        let 连接收尾 = async {
+            let mut 连接均正常结束 = true;
+            while let Some(result) = workers.join_next().await {
+                连接均正常结束 &= result.is_ok();
+            }
+            连接均正常结束
+        };
+        let 宿主收尾 = async {
+            队列.await;
+            if let Some(宿主) = 宿主 {
+                宿主.等待活动任务().await;
+            }
+        };
+        let (连接均正常结束, ()) = tokio::join!(连接收尾, 宿主收尾);
+        连接均正常结束
     })
     .await;
-    if let Some(宿主) = &project.运行宿主 {
-        tokio::time::timeout(REQUEST_DRAIN_TIMEOUT, 宿主.停止())
-            .await
-            .map_err(|_| RemoteQueryError::DrainTimedOut)?;
-    }
     match drained {
         Ok(true) => acceptance,
         Ok(false) => Err(RemoteQueryError::WorkerFailed),
@@ -284,6 +326,14 @@ pub async fn serve_until(
             workers.shutdown().await;
             Err(RemoteQueryError::DrainTimedOut)
         }
+    }
+}
+
+struct 停机守卫<'a>(&'a 运行宿主);
+
+impl Drop for 停机守卫<'_> {
+    fn drop(&mut self) {
+        self.0.停止接单();
     }
 }
 
@@ -299,6 +349,7 @@ pub struct RemoteProject {
     project: String,
     pub(crate) scope: 项目范围,
     directories: Arc<(Handle, Handle)>,
+    pub(crate) 目录指纹: Option<[u8; 32]>,
     pub(crate) program: PathBuf,
     sessions: BTreeSet<String>,
     创建回执: Option<Arc<创建回执库>>,
@@ -307,6 +358,10 @@ pub struct RemoteProject {
 }
 
 impl RemoteProject {
+    pub fn 支持持久排队(&self) -> bool {
+        self.运行宿主.is_some() && self.目录指纹.is_some()
+    }
+
     pub fn open(
         project: String,
         workspace: &Path,
@@ -331,6 +386,7 @@ impl RemoteProject {
             .map_err(|_| RemoteQueryError::InvalidRegistration)?;
         let profile =
             Handle::from_path(&scope.配置域).map_err(|_| RemoteQueryError::InvalidRegistration)?;
+        let 目录指纹 = 计算目录指纹(&workspace, &profile).ok();
         let program = program
             .canonicalize()
             .map_err(|_| RemoteQueryError::InvalidRegistration)?;
@@ -338,6 +394,7 @@ impl RemoteProject {
             project,
             scope,
             directories: Arc::new((workspace, profile)),
+            目录指纹,
             program,
             sessions,
             创建回执: None,
@@ -446,14 +503,15 @@ impl RemoteProject {
             else {
                 return QueryReply::AccessDenied;
             };
-            if !self.获准(peer, DeviceCapability::TasksRun).await
-                || (!matches!(
-                    request,
-                    RemoteQuery::Task { .. }
-                        | RemoteQuery::Result { .. }
-                        | RemoteQuery::Activity { .. }
-                ) && !self.由该设备按指定组合创建(peer, &会话).await)
-            {
+            if !self.获准(peer, DeviceCapability::TasksRun).await {
+                return QueryReply::AccessDenied;
+            }
+            let 会话获准 = match request {
+                RemoteQuery::Task { .. } | RemoteQuery::Result { .. } | RemoteQuery::Activity { .. } => true,
+                RemoteQuery::CancelQueued { .. } => self.由该设备创建(peer, &会话).await,
+                _ => self.由该设备按指定组合创建(peer.device_id(), &会话).await,
+            };
+            if !会话获准 {
                 return QueryReply::AccessDenied;
             }
             let 身份 = 操作身份 {
@@ -465,6 +523,8 @@ impl RemoteProject {
                 RemoteQuery::Run { text, .. } => {
                     宿主.开始(self.clone(), peer.信任库(), 身份, text).await
                 }
+                RemoteQuery::Queue { text, .. } => 宿主.排队(self, 身份, text).await,
+                RemoteQuery::CancelQueued { .. } => 宿主.撤回排队(身份).await,
                 RemoteQuery::Task { .. } => 宿主.查询(身份).await,
                 RemoteQuery::Result { offset, .. } => 宿主.结果(身份, offset).await,
                 RemoteQuery::Activity { after, .. } => 宿主.activity(身份, after).await,
@@ -562,12 +622,16 @@ impl RemoteProject {
         可执行 && self.directories_still_bound().await
     }
 
-    async fn 由该设备按指定组合创建(&self, peer: &VerifiedPeer, 会话: &str) -> bool {
+    pub(crate) async fn 由该设备按指定组合创建(
+        &self,
+        对端: crate::agent_pairing::DeviceId,
+        会话: &str,
+    ) -> bool {
         let (Some(回执库), Some(运行组合)) = (self.创建回执.clone(), self.运行组合.clone())
         else {
             return false;
         };
-        let (对端, 会话) = (peer.device_id(), 会话.to_owned());
+        let 会话 = 会话.to_owned();
         tokio::task::spawn_blocking(move || 回执库.包含指定会话(对端, &会话, &运行组合))
             .await
             .is_ok_and(|结果| 结果.unwrap_or(false))
@@ -798,6 +862,8 @@ fn 核对任务历史(结果: &Value, 会话: Option<&str>, 游标: Option<&str>
             || !标识.insert(任务.请求标识.as_str())
             || 任务.轮次标识.as_deref().is_some_and(|轮次| !合法轮次(轮次))
             || (任务.状态 == 任务摘要状态::Running && 任务.轮次标识.is_none())
+            || (matches!(任务.状态, 任务摘要状态::已排队 | 任务摘要状态::已撤回)
+                && 任务.轮次标识.is_some())
             || (任务.结果可用 && 任务.轮次标识.is_none())
             || (任务.状态 != 任务摘要状态::Completed && (任务.结果可用 || 任务.轮次状态.is_some()))
         {
@@ -883,9 +949,292 @@ fn 合法任务文本(文本: &str) -> bool {
     !文本.trim().is_empty() && 文本.len() <= 4096 && !文本.contains('\0')
 }
 
+fn 计算目录指纹(工作区: &Handle, 配置域: &Handle) -> io::Result<[u8; 32]> {
+    let mut 指纹 = Sha256::new();
+    for 目录 in [工作区, 配置域] {
+        #[cfg(unix)]
+        {
+            指纹.update(目录.dev().to_le_bytes());
+            指纹.update(目录.ino().to_le_bytes());
+        }
+        #[cfg(windows)]
+        {
+            let (卷, 标识) = twinny_win_process::文件身份(目录.as_file())?;
+            指纹.update(卷.to_le_bytes());
+            指纹.update(标识);
+        }
+        let 创建时间 = 目录
+            .as_file()
+            .metadata()?
+            .created()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?;
+        指纹.update(创建时间.as_nanos().to_le_bytes());
+    }
+    Ok(指纹.finalize().into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 更换运行组合后原设备仍可撤回尚未派发的任务() {
+        use crate::{
+            agent_lan_pairing::IncomingDevice,
+            agent_pairing::{Decision, PairingCoordinator},
+        };
+        use std::fs;
+
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 = std::env::temp_dir().join(format!("twinny-撤回-{}", uuid::Uuid::from_bytes(随机)));
+        let 工作区 = 根.join("项目");
+        let 配置域 = 根.join("配置");
+        let 发起目录 = 根.join("客户端");
+        let 接收目录 = 根.join("接收端");
+        fs::create_dir_all(&工作区).unwrap();
+        fs::create_dir(&配置域).unwrap();
+        #[cfg(unix)]
+        for 目录 in [&发起目录, &接收目录] {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(目录).unwrap();
+        }
+        let 本地地址 = "127.0.0.1:0".parse().unwrap();
+        let (发起, 发起信任) = LanPairingEndpoint::bind_persistent(&发起目录, 本地地址)
+            .await
+            .unwrap();
+        let (接收, 接收信任) = LanPairingEndpoint::bind_persistent(&接收目录, 本地地址)
+            .await
+            .unwrap();
+        let (发起信任, 接收信任) = (Arc::new(发起信任), Arc::new(接收信任));
+        let 接收地址 = 接收.bound_addresses()[0];
+        let (外发, 入站) = tokio::join!(发起.connect(接收.id(), 接收地址), 接收.accept());
+        let mut 发起状态 = PairingCoordinator::default();
+        let mut 接收状态 = PairingCoordinator::default();
+        let (外发确认, 入站确认) = tokio::join!(
+            外发.unwrap().complete(
+                &mut 发起状态,
+                发起信任.clone(),
+                "接收端".into(),
+                |_| async { Decision::Accept }
+            ),
+            入站.unwrap().complete(
+                &mut 接收状态,
+                接收信任.clone(),
+                "客户端".into(),
+                |_| async { Decision::Accept }
+            ),
+        );
+        外发确认.unwrap();
+        入站确认.unwrap();
+        let (客户端, 服务端) = tokio::join!(
+            发起.connect_trusted(发起信任, 接收.id(), 接收地址),
+            接收.accept_device(接收信任.clone()),
+        );
+        let 客户端 = 客户端.unwrap();
+        let IncomingDevice::Verified(获准设备) = 服务端.unwrap() else {
+            panic!("缺少认证设备");
+        };
+        let 权限 = |允许| {
+            接收信任
+                .set_project_capability(
+                    &获准设备.device_id(),
+                    "demo",
+                    DeviceCapability::TasksRun,
+                    允许,
+                )
+                .unwrap()
+        };
+        权限(true);
+        let 打开宿主 = |模型| {
+            let mut 项目 = RemoteProject::open(
+                "demo".into(),
+                &工作区,
+                &配置域,
+                &std::env::current_exe().unwrap(),
+                BTreeSet::new(),
+            )
+            .unwrap();
+            项目
+                .enable_creation(
+                    &接收目录,
+                    接收.id().as_bytes(),
+                    Some(Codex运行组合::新建("fixture", 模型, "xhigh").unwrap()),
+                    true,
+                )
+                .unwrap();
+            项目
+        };
+        let 会话 = "019c0000-0000-7000-8000-000000000011";
+        let 排队编号 = "019c0000-0000-7000-8000-000000000012";
+        let 创建编号 = "019c0000-0000-7000-8000-000000000013";
+        let 第二会话 = "019c0000-0000-7000-8000-000000000014";
+        let 第二创建编号 = "019c0000-0000-7000-8000-000000000015";
+        let 项目 = Arc::new(打开宿主("old"));
+        let 创建回执 = 项目.创建回执.as_ref().unwrap();
+        for (编号, 会话编号) in [(创建编号, 会话), (第二创建编号, 第二会话)] {
+            创建回执
+                .预留(
+                    获准设备.device_id(),
+                    编号,
+                    "持久会话",
+                    项目.运行组合.as_ref(),
+                )
+                .unwrap();
+            创建回执.完成(获准设备.device_id(), 编号, 会话编号).unwrap();
+        }
+        let 回执 = 项目
+            .dispatch(
+                &获准设备,
+                RemoteQuery::Queue {
+                    project: "demo".into(),
+                    session_id: 会话.into(),
+                    request_id: 排队编号.into(),
+                    text: "等候派发".into(),
+                },
+            )
+            .await;
+        assert!(matches!(回执, QueryReply::Completed(值) if 值["task"]["state"] == "queued"));
+        drop(项目);
+
+        let mut 新组合项目 = 打开宿主("new");
+        新组合项目.目录指纹 = None;
+        let 新组合项目 = Arc::new(新组合项目);
+        assert!(!新组合项目.支持持久排队());
+        let 撤回 = || RemoteQuery::CancelQueued {
+            project: "demo".into(),
+            session_id: 会话.into(),
+            request_id: 排队编号.into(),
+        };
+        权限(false);
+        assert_eq!(
+            新组合项目.dispatch(&获准设备, 撤回()).await,
+            QueryReply::AccessDenied
+        );
+        权限(true);
+        assert_eq!(
+            新组合项目
+                .dispatch(
+                    &获准设备,
+                    RemoteQuery::Run {
+                        project: "demo".into(),
+                        session_id: 会话.into(),
+                        request_id: 创建编号.into(),
+                        text: "不得换组合派发".into(),
+                    }
+                )
+                .await,
+            QueryReply::AccessDenied
+        );
+        assert!(新组合项目.由该设备创建(&获准设备, 第二会话).await);
+        let 跨会话撤回 = RemoteQuery::CancelQueued {
+            project: "demo".into(),
+            session_id: 第二会话.into(),
+            request_id: 排队编号.into(),
+        };
+        assert_eq!(
+            新组合项目.dispatch(&获准设备, 跨会话撤回).await,
+            QueryReply::AccessDenied
+        );
+        let 原回执 = 新组合项目
+            .dispatch(
+                &获准设备,
+                RemoteQuery::Task {
+                    project: "demo".into(),
+                    session_id: 会话.into(),
+                    request_id: 排队编号.into(),
+                },
+            )
+            .await;
+        assert!(matches!(原回执, QueryReply::Completed(值) if 值["task"]["state"] == "queued"));
+        let 首次 = 新组合项目.dispatch(&获准设备, 撤回()).await;
+        assert!(matches!(&首次, QueryReply::Completed(值) if 值["task"]["state"] == "cancelled"));
+        assert_eq!(新组合项目.dispatch(&获准设备, 撤回()).await, 首次);
+        drop((新组合项目, 获准设备, 客户端));
+        tokio::join!(发起.close(), 接收.close());
+        fs::remove_dir_all(根).unwrap();
+    }
+
+    #[tokio::test]
+    async fn 取消托管服务后释放同一队列宿主() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 =
+            std::env::temp_dir().join(format!("twinny-服务取消-{}", uuid::Uuid::from_bytes(随机)));
+        let 工作区 = 根.join("项目");
+        let 配置域 = 根.join("配置");
+        let 设备目录 = 根.join("设备");
+        std::fs::create_dir_all(&工作区).unwrap();
+        std::fs::create_dir(&配置域).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(&设备目录)
+                .unwrap();
+        }
+        let (端点, 信任) =
+            LanPairingEndpoint::bind_persistent(&设备目录, "127.0.0.1:0".parse().unwrap())
+                .await
+                .unwrap();
+        let 打开宿主 = || {
+            let mut 项目 = RemoteProject::open(
+                "demo".into(),
+                &工作区,
+                &配置域,
+                &std::env::current_exe().unwrap(),
+                Default::default(),
+            )
+            .unwrap();
+            项目.enable_creation(
+                &设备目录,
+                端点.id().as_bytes(),
+                Some(Codex运行组合::新建("fixture", "model", "xhigh").unwrap()),
+                true,
+            )?;
+            Ok::<_, io::Error>(项目)
+        };
+        let 项目 = Arc::new(打开宿主().unwrap());
+        assert!(项目.支持持久排队());
+        let 服务端点 = 端点.clone();
+        let 服务 = tokio::spawn(async move {
+            serve_until(&服务端点, Arc::new(信任), 项目, std::future::pending()).await
+        });
+        // 确认驱动已读盘，再取消外层服务 Future。
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if std::fs::read_dir(&设备目录).unwrap().flatten().any(|项| {
+                    let 名称 = 项.file_name();
+                    let 名称 = 名称.to_string_lossy();
+                    名称.starts_with("agent-turns-") && 名称.ends_with(".lock")
+                }) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+        })
+        .await
+        .unwrap();
+        服务.abort();
+        assert!(服务.await.unwrap_err().is_cancelled());
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                match 打开宿主() {
+                    Ok(_) => break,
+                    Err(错误) if 错误.kind() == io::ErrorKind::WouldBlock => {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                    }
+                    Err(错误) => panic!("重新打开宿主失败：{错误:?}"),
+                }
+            }
+        })
+        .await
+        .unwrap();
+        端点.close().await;
+        std::fs::remove_dir_all(根).unwrap();
+    }
 
     #[test]
     fn 拒绝缺少轮次标识却声明结果可读的任务历史() {
