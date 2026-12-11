@@ -8,7 +8,7 @@
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
 - 供应商目录按固定来源提交核对共享元数据，区分公开资料、认证与实测能力。目录预览不写回用户配置。维护及验证见[供应商目录规范](docs/policies/供应商认证与安全规则.md#供应商目录维护)。
 - [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
-- 采用[真实项目驱动开发](docs/policies/development.md#双项目总控与真实项目驱动开发)。既有总控聊天负责 Twinny 和 WowType，项目规则、工作树、会话和发行独立。WowType 正式开发以 [Twinny 局域网最小闭环](docs/architecture/agent-link.md#首个真实双机验收) 为接入条件。
+- 采用[真实项目驱动开发](docs/policies/development.md#双项目总控与真实项目驱动开发)。既有总控聊天负责 Twinny 和 WowType，项目规则、工作树、会话和发行独立。WowType 正式开发以 [Twinny 局域网最小闭环](docs/architecture/agent-link.md#首个真实双机验收) 为接入条件，须由实际 Twinny GUI 发起、管理并观察真实会话；CLI、协议夹具、后台脚本仅作为支撑，不得替代 GUI 产品验收。总控可继续在 ChatGPT Desktop 修复 Twinny，不能把该宿主中的开发当作 Twinny 自身的使用证据。
 
 ## 开发与代码
 
@@ -21,7 +21,7 @@
 
 ## 测试与真实验收
 
-- 产品可用性优先于工程指标。用户反馈日常不可用时，立即以 Windows/Linux 实际 GUI 操作复现并修复阻断；暂停不直接解除阻断的重构、语言迁移、扩展平台及重复审计。以真实会话、工具执行、恢复和正式项目开发证明可用性，不以 PR、代码比例、测试数量或 CI 绿灯替代。期限届满未达标须如实记录，不擅自延期或重置 Goal。
+- 产品可用性优先于工程指标。用户反馈日常不可用时，立即以 Windows/Linux 实际 GUI 操作复现并修复阻断；暂停不直接解除阻断的重构、语言迁移、扩展平台及重复审计。以实际发行候选完成真实会话、工具执行、恢复和正式项目开发，并验证流畅、可靠、语义清晰及多会话独立操作；能启动、能发送或勉强可用不是好用。不得用 PR、代码比例、测试数量、截图或 CI 绿灯替代产品验收。正常活动 Turn 不设任意整体硬超时；连接、RPC、故障检测和中断分别管理，会话级状态不得锁住无关项目与会话。期限届满未达标须如实记录，不擅自延期或重置 Goal。
 
 - 功能核验用真实运行时、目标平台和适用授权 Provider。界面截图用于视觉，运行证据用于功能。测试数据、上游推断和没运行的项目按实际标注。Windows 真实 Provider 与故障注入分域。WowType 开发验收沿用[指定运行组合、已授权切换例外、恢复条件与证据口径](docs/policies/供应商认证与安全规则.md#wowtype-真实开发验收)。两项目独立维护任务书、规则与进度。详见 [平台验收](docs/acceptance/platform-matrix.md)、[Windows 证据口径](docs/windows-compatibility-acceptance.md) 和 [故障排查](docs/runbooks/CI故障排查.md)。
 
