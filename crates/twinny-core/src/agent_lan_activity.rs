@@ -1,11 +1,12 @@
 use std::{
     collections::VecDeque,
-    fs::{self, File, OpenOptions, TryLockError},
+    fs::{File, TryLockError},
     io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
 
+use cap_std::fs::{Dir, OpenOptions};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -21,12 +22,10 @@ const 本机活动字节上限: u64 = 256 * 1024;
 const 本机活动目录: &str = "twinny-local-activity";
 const 投影头上限: u64 = 160;
 
-fn 核验本机活动目录(
-    配置域: &Path, 可创建: bool
-) -> io::Result<(PathBuf, Option<File>)> {
-    let 目录 = 配置域.join(本机活动目录);
+fn 核验本机活动目录(配置域: &Path, 可创建: bool) -> io::Result<Dir> {
     #[cfg(windows)]
     {
+        let 目录 = 配置域.join(本机活动目录);
         if 可创建 {
             match twinny_win_process::创建设备目录(&目录) {
                 Ok(()) => {}
@@ -34,36 +33,60 @@ fn 核验本机活动目录(
                 Err(错误) => return Err(错误),
             }
         }
-        let 句柄 = twinny_win_process::打开设备目录(&目录)?;
-        Ok((目录, Some(句柄)))
+        twinny_win_process::打开设备目录(&目录).map(Dir::from_std_file)
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        use cap_std::fs::{DirBuilderExt, MetadataExt};
+        let 根 = Dir::open_ambient_dir(配置域, cap_std::ambient_authority())?;
         if 可创建 {
-            match fs::DirBuilder::new().mode(0o700).create(&目录) {
+            let mut 建目录 = cap_std::fs::DirBuilder::new();
+            建目录.mode(0o700);
+            match 根.create_dir_with(本机活动目录, &建目录) {
                 Ok(()) => {}
                 Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(错误) => return Err(错误),
             }
         }
-        let 属性 = fs::symlink_metadata(&目录)?;
+        let 目录 = Dir::from_std_file(cap_primitives::fs::open_dir_nofollow(
+            &根.into_std_file(),
+            Path::new(本机活动目录),
+        )?);
+        let 属性 = 目录.dir_metadata()?;
         if !属性.is_dir()
             || 属性.uid() != nix::unistd::geteuid().as_raw()
             || 属性.mode() & 0o077 != 0
         {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
-        Ok((目录, None))
+        Ok(目录)
     }
 }
 
-fn 活动路径(配置域: &Path, 会话: &str) -> (PathBuf, PathBuf) {
-    let 前缀 = 配置域.join(format!(
+fn 活动路径(会话: &str) -> (PathBuf, PathBuf) {
+    let 前缀 = PathBuf::from(format!(
         "twinny-agent-live-{:x}",
         Sha256::digest(会话.as_bytes())
     ));
     (前缀.with_extension("json"), 前缀.with_extension("lock"))
+}
+
+fn 活动文件选项() -> OpenOptions {
+    let mut 选项 = OpenOptions::new();
+    #[cfg(unix)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        选项
+            .mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    }
+    #[cfg(windows)]
+    {
+        use cap_std::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        选项.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    选项
 }
 
 fn 发布锁路径(数据: &Path, 轮次: &str) -> PathBuf {
@@ -75,40 +98,36 @@ struct 活动文件 {
     标记: PathBuf,
     发布锁: Option<File>,
     _写入权: File,
-    _私有目录: Option<File>,
+    私有目录: Dir,
     轮次: String,
 }
 
 impl 活动文件 {
     fn 打开(配置域: &Path, 会话: &str, 轮次: &str) -> io::Result<Self> {
-        let (目录, 私有目录) = 核验本机活动目录(配置域, true)?;
-        let (数据, 锁) = 活动路径(&目录, 会话);
-        let 写入权 = OpenOptions::new()
+        let 目录 = 核验本机活动目录(配置域, true)?;
+        let (数据, 锁) = 活动路径(会话);
+        let 锁选项 = 活动文件选项()
             .read(true)
             .write(true)
             .create(true)
             .truncate(false)
-            .open(锁)?;
+            .clone();
+        let 写入权 = 目录.open_with(锁, &锁选项)?.into_std();
         写入权.try_lock().map_err(io::Error::from)?;
-        match fs::remove_file(&数据) {
+        match 目录.remove_file(&数据) {
             Ok(()) => {}
             Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
             Err(错误) => return Err(错误),
         }
         let 标记 = 发布锁路径(&数据, 轮次);
-        let 文件 = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&标记)?;
+        let 文件 = 目录.open_with(&标记, &锁选项)?.into_std();
         文件.try_lock().map_err(io::Error::from)?;
         Ok(Self {
             数据,
             标记,
             发布锁: Some(文件),
             _写入权: 写入权,
-            _私有目录: 私有目录,
+            私有目录: 目录,
             轮次: 轮次.to_owned(),
         })
     }
@@ -128,23 +147,19 @@ impl 活动文件 {
             .数据
             .with_extension(format!("{}.tmp", std::process::id()));
         let 保存 = (|| {
-            let mut 选项 = OpenOptions::new();
-            选项.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                选项.mode(0o600);
-            }
-            let mut 文件 = 选项.open(&临时)?;
+            let mut 文件 = self
+                .私有目录
+                .open_with(&临时, 活动文件选项().write(true).create_new(true))?
+                .into_std();
             #[cfg(windows)]
             twinny_win_process::核验设备存储权限(&文件)?;
             文件.write_all(头.as_bytes())?;
             文件.write_all(&字节)?;
             drop(文件);
-            fs::rename(&临时, &self.数据)
+            self.私有目录.rename(&临时, &self.私有目录, &self.数据)
         })();
         if 保存.is_err() {
-            let _ = fs::remove_file(&临时);
+            let _ = self.私有目录.remove_file(&临时);
         }
         保存
     }
@@ -152,12 +167,12 @@ impl 活动文件 {
 
 impl Drop for 活动文件 {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.数据);
+        let _ = self.私有目录.remove_file(&self.数据);
         if let Some(文件) = self.发布锁.take() {
             let _ = 文件.unlock();
             drop(文件);
         }
-        let _ = fs::remove_file(&self.标记);
+        let _ = self.私有目录.remove_file(&self.标记);
         let _ = self._写入权.unlock();
     }
 }
@@ -220,22 +235,14 @@ pub fn 读取本机活动(
     已见游标: u64,
 ) -> io::Result<本机活动读取> {
     let 会话 = 规范会话标识(会话).map_err(|_| io::ErrorKind::InvalidInput)?;
-    let (目录, _私有目录) = match 核验本机活动目录(配置域, false) {
+    let 目录 = match 核验本机活动目录(配置域, false) {
         Ok(结果) => 结果,
         Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(本机活动读取::无活动),
         Err(错误) => return Err(错误),
     };
-    let (数据, _) = 活动路径(&目录, &会话);
-    let mut 选项 = OpenOptions::new();
-    选项.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        选项.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
-    }
-    let 文件 = match 选项.open(&数据) {
-        Ok(文件) => 文件,
+    let (数据, _) = 活动路径(&会话);
+    let 文件 = match 目录.open_with(&数据, 活动文件选项().read(true)) {
+        Ok(文件) => 文件.into_std(),
         Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(本机活动读取::无活动),
         Err(错误) => return Err(错误),
     };
@@ -262,8 +269,8 @@ pub fn 读取本机活动(
         .filter(|(轮次, _)| 合法轮次(轮次))
         .ok_or(io::ErrorKind::InvalidData)?;
     let 标记 = 发布锁路径(&数据, 轮次);
-    let 文件 = match OpenOptions::new().read(true).write(true).open(标记) {
-        Ok(文件) => 文件,
+    let 文件 = match 目录.open_with(标记, 活动文件选项().read(true).write(true)) {
+        Ok(文件) => 文件.into_std(),
         Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(本机活动读取::无活动),
         Err(错误) => return Err(错误),
     };
@@ -554,6 +561,7 @@ fn preview(text: &str) -> (String, bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn 本机投影只在当前会话发布者存活时可读() {
@@ -610,7 +618,7 @@ mod tests {
             本机活动读取::无活动
         ));
 
-        let 数据路径 = 文件.数据.clone();
+        let 数据路径 = 根.join(本机活动目录).join(&文件.数据);
         let 残留内容 = fs::read(&数据路径).unwrap();
         #[cfg(unix)]
         {
@@ -623,17 +631,28 @@ mod tests {
                 io::ErrorKind::PermissionDenied
             );
             fs::set_permissions(&目录, fs::Permissions::from_mode(0o700)).unwrap();
+
+            let 原目录 = 根.join("original-activity");
+            fs::rename(&目录, &原目录).unwrap();
+            核验本机活动目录(&根, true).unwrap();
+            文件.发布(&快照).unwrap();
+            assert!(原目录.join(&文件.数据).is_file());
+            assert!(fs::read_dir(&目录).unwrap().next().is_none());
+            fs::remove_dir(&目录).unwrap();
+            fs::rename(原目录, 目录).unwrap();
         }
         drop(文件);
         assert!(!数据路径.exists());
-        let mut 选项 = OpenOptions::new();
-        选项.create_new(true).write(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            选项.mode(0o600);
-        }
-        选项.open(&数据路径).unwrap().write_all(&残留内容).unwrap();
+        let 目录 = 核验本机活动目录(&根, false).unwrap();
+        目录
+            .open_with(
+                活动路径(会话).0,
+                活动文件选项().write(true).create_new(true),
+            )
+            .unwrap()
+            .write_all(&残留内容)
+            .unwrap();
+        drop(目录);
         assert!(matches!(
             读取本机活动(&根, 会话, Some(轮次), 100).unwrap(),
             本机活动读取::无活动
