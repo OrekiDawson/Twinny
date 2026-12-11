@@ -23,6 +23,32 @@ type 权限快照 = { current: 助理权限; default: 助理权限 };
 type 配置域条目 = { id: string; createdAt: number | null; sessions: number | null };
 type 配置域列表 = { current: string; next: string; overridden: boolean; preferenceInvalid: boolean; profiles: 配置域条目[] };
 
+function 数据目录设置({ labels }: { labels: Labels["dataLocations"] }) {
+  const [路径, 设置路径] = useState<{ data: string; sessions: string } | null>(null);
+  const [失败, 设置失败] = useState(false);
+  useEffect(() => {
+    let 活动 = true;
+    void invoke<{ data: string; sessions: string }>("data_locations").then(
+      结果 => { if (活动) 设置路径(结果); },
+      () => { if (活动) 设置失败(true); },
+    );
+    return () => { 活动 = false; };
+  }, []);
+  async function 打开(kind: "data" | "sessions") {
+    设置失败(false);
+    try { await invoke("open_data_location", { kind }); }
+    catch { 设置失败(true); }
+  }
+  return <div aria-label={labels.title}>
+    {(["data", "sessions"] as const).map(kind => <div key={kind} className="setting-row">
+      <div>{labels[kind]}{路径 && <small className="settings-path" dir="auto">{路径[kind]}</small>}</div>
+      <button type="button" className="quiet-button" aria-label={labels.open.replace("{name}", labels[kind])}
+        disabled={!路径} onClick={() => void 打开(kind)}>{labels.openButton}</button>
+    </div>)}
+    {失败 && <p role="alert">{labels.failed}</p>}
+  </div>;
+}
+
 function 会话导入设置({ labels }: { labels: Labels["sessionImport"] }) {
   const [列表, 设置列表] = useState<配置域列表 | null>(null);
   const [操作, 设置操作] = useState<"import" | "select" | null>(null);
@@ -301,6 +327,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
           </div>
         </div>
         {failed && <p role="alert">{labels.projectStorage.saveFailed}</p>}
+        {(page === "projects" || 访问过.has("projects")) && <数据目录设置 labels={labels.dataLocations} />}
         {(page === "projects" || 访问过.has("projects")) && <会话导入设置 labels={labels.sessionImport} />}
       </section>
       <section id="devices" aria-label={labels.lanFirewall.title} hidden={page !== "devices"}>

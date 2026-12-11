@@ -4,7 +4,12 @@ use std::{
 };
 
 use tauri::Manager;
-use twinny_core::project_directory::待建绝对路径;
+#[cfg(test)]
+use twinny_core::data_directory::{准备独立目录, 核验外部域隔离};
+use twinny_core::{
+    data_directory::{准备子目录, 准备数据根},
+    project_directory::待建绝对路径,
+};
 
 pub(crate) struct 运行域 {
     pub 数据目录: PathBuf,
@@ -29,22 +34,10 @@ impl 运行域 {
         let 系统路径 = 应用.path();
         let 原应用数据 = 待建绝对路径(&系统路径.app_local_data_dir()?)?;
         let 自定义数据 = std::env::var_os("TWINNY_DATA_DIR").map(PathBuf::from);
-        let 数据目录 = 准备独立目录(自定义数据.clone().unwrap_or(应用目录(&原应用数据)?))?;
-        let 选择目录 = |名称: &str, 平台目录: PathBuf| {
-            准备独立目录(if 自定义数据.is_some() {
-                数据目录.join(名称)
-            } else {
-                平台目录
-            })
-        };
-        let 配置目录 = 选择目录("config", 应用目录(&系统路径.app_config_dir()?)?)?;
-        选择目录("cache", 应用目录(&系统路径.app_cache_dir()?)?)?;
-        #[cfg(target_os = "macos")]
-        选择目录("logs", 应用目录(&系统路径.app_log_dir()?)?)?;
+        let 数据目录 = 准备数据根()?;
+        let 配置目录 = 数据目录.join("config");
         #[cfg(windows)]
-        let 日志目录 = 准备子目录(&数据目录, "logs")?;
-        #[cfg(target_os = "linux")]
-        准备子目录(&数据目录, "logs")?;
+        let 日志目录 = 数据目录.join("logs");
         let 配置域根 = 准备子目录(&数据目录, "profiles")?;
         let 启动配置文件 = 配置目录.join("启动配置域");
         let 显式配置域 = match std::env::var("TWINNY_PROFILE") {
@@ -72,7 +65,13 @@ impl 运行域 {
         };
         let 配置目录 = 准备子目录(&准备子目录(&配置目录, "profiles")?, &配置域名称)?;
         let 配置域目录 = 准备子目录(&配置域根, &配置域名称)?;
-        let 引擎配置目录 = 准备子目录(&配置域目录, "codex")?;
+        // 默认域使用引擎原生 sessions 子目录。显式数据根和导入域继续使用各自的现有布局。
+        let 引擎配置目录 = if 配置域名称 == "default" && 自定义数据.is_none() {
+            数据目录.clone()
+        } else {
+            准备子目录(&配置域目录, "codex")?
+        };
+        准备子目录(&引擎配置目录, "sessions")?;
         let 受管运行时 = 准备子目录(&数据目录, "runtime")?;
         let 内嵌运行时 = 系统路径.resource_dir()?.join("runtime");
         let 指定引擎 = std::env::var_os("TWINNY_CODEX_BINARY")
@@ -241,101 +240,6 @@ fn 初始化受限沙箱配置(配置域: &Path) -> io::Result<()> {
         Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         结果 => 结果,
     }
-}
-
-fn 应用目录(框架路径: &Path) -> io::Result<PathBuf> {
-    let 名称 = if cfg!(target_os = "linux") {
-        "twinny"
-    } else {
-        "Twinny"
-    };
-    let 系统目录 = 框架路径
-        .parent()
-        .ok_or_else(|| io::Error::other("Twinny system directory unavailable"))?;
-    Ok(待建绝对路径(系统目录)?.join(名称))
-}
-
-fn 准备独立目录(路径: PathBuf) -> io::Result<PathBuf> {
-    if !路径.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "expected absolute Twinny directory",
-        ));
-    }
-    核验目录祖先(&路径)?;
-    if let Some(外部路径) = std::env::var_os("CODEX_HOME").filter(|路径| !路径.is_empty()) {
-        核验外部域隔离(&路径, &std::path::absolute(外部路径)?)?;
-    }
-    fs::create_dir_all(&路径)?;
-    let 规范路径 = 路径.canonicalize()?;
-    核验目录祖先(&规范路径)?;
-    Ok(规范路径)
-}
-
-fn 核验外部域隔离(受管目录: &Path, 外部目录: &Path) -> io::Result<()> {
-    let 受管目录 = 待建绝对路径(受管目录)?;
-    let 外部目录 = 待建绝对路径(外部目录)?;
-    if 配置域包含(&受管目录, &外部目录) || 配置域包含(&外部目录, &受管目录)
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "external Codex directory",
-        ));
-    }
-    Ok(())
-}
-
-fn 配置域包含(目录: &Path, 根: &Path) -> bool {
-    if 目录.starts_with(根) {
-        return true;
-    }
-    if cfg!(windows) || cfg!(target_os = "macos") {
-        let mut 目录段 = 目录.components();
-        return 根.components().all(|根段| {
-            目录段
-                .next()
-                .is_some_and(|子段| 子段.as_os_str().eq_ignore_ascii_case(根段.as_os_str()))
-        });
-    }
-    false
-}
-
-fn 核验目录祖先(路径: &Path) -> io::Result<()> {
-    if 路径.ancestors().any(|祖先| {
-        祖先.file_name().is_some_and(|名称| {
-            名称.eq_ignore_ascii_case(".codex") || 名称.eq_ignore_ascii_case(".codex-3rdparty")
-        })
-    }) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "external Codex directory",
-        ));
-    }
-    for 祖先 in 路径.ancestors().filter(|祖先| 祖先.has_root()) {
-        match fs::symlink_metadata(祖先) {
-            Ok(属性) if 属性.is_dir() && !属性.file_type().is_symlink() => {}
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "redirected Twinny directory",
-                ));
-            }
-            Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
-            Err(错误) => return Err(错误),
-        }
-    }
-    Ok(())
-}
-
-fn 准备子目录(父目录: &Path, 名称: &str) -> io::Result<PathBuf> {
-    let 路径 = 准备独立目录(父目录.join(名称))?;
-    if 路径.parent() != Some(父目录) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "redirected Twinny child directory",
-        ));
-    }
-    Ok(路径)
 }
 
 pub(crate) fn 核验配置域名称(名称: &str) -> bool {

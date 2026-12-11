@@ -26,7 +26,7 @@ import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
-import { desktopPlatform, elevationPresentation, sessionPermissionModes, type DesktopPlatform } from "./platformUx";
+import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, type DesktopPlatform } from "./platformUx";
 import { ElevationSetupDialog } from "./NativeSudoDiagnostics";
 import "./style.css";
 
@@ -73,10 +73,10 @@ function 项目存储键(配置域: string): string {
   return 配置域 === "default" ? "twinny.projects" : "twinny.projects." + 配置域;
 }
 
-function 读取项目列表(配置域: string): string[] {
+function 读取项目列表(配置域: string, 平台: DesktopPlatform): string[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(项目存储键(配置域)) ?? "[]");
-    return Array.isArray(value) ? value.filter(path => typeof path === "string" && path.length > 0) : [];
+    return Array.isArray(value) ? value.filter(path => typeof path === "string" && absoluteProjectPath(path, 平台)) : [];
   } catch { return []; }
 }
 
@@ -272,6 +272,8 @@ function App() {
   const searchInput = useRef<HTMLInputElement>(null);
   useEffect(() => { if (searchVisible) searchInput.current?.focus(); }, [searchVisible]);
   const [query, setQuery] = useState("");
+  const [正在组合搜索, 设置正在组合搜索] = useState(false);
+  const 会话列表请求 = useRef(0);
   const [archived, setArchived] = useState(false);
   const [scope, setScope] = useState<ChatScope | null>(null);
   const project = scope?.mode === "project" ? scope.directory : null;
@@ -341,7 +343,7 @@ function App() {
   const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | "readTimedOut" | "writerUnavailable" | null>(null);
   const goalSavingRef = useRef(false);
   const goalRequest = useRef(0);
-  const busy = opening || loadingSessions || picking || attaching || goalSaving || !!visibleTurn && !visibleTurn.started;
+  const busy = opening || picking || attaching || goalSaving || !!visibleTurn && !visibleTurn.started;
   const composerBusy = busy || !!visibleTurn || visiblePermissionApplying;
   const sessionRows = [...(sessions ?? [])];
   if (scope && !archived && !query) {
@@ -768,26 +770,41 @@ function App() {
   }
 
   async function refreshSessions(target: ChatScope, cursor: string | null = null, term = query, fromArchive = archived) {
-    if (loadingSessions || opening) return;
+    if (cursor && loadingSessions) return;
+    const 当前请求 = ++会话列表请求.current;
     setLoadingSessions(true);
     setSessionError(null);
     if (!cursor) { setSessions(null); setNextCursor(null); }
     try {
       const page = await invoke<ChatPage>("scoped_chats", { scope: target, cursor, search: term || null, archived: fromArchive });
+      if (当前请求 !== 会话列表请求.current) return;
       setSessions(previous => cursor ? [...(previous ?? []), ...page.sessions.filter(item => !previous?.some(existing => existing.id === item.id))] : page.sessions);
       setNextCursor(page.next_cursor === cursor ? null : page.next_cursor);
     } catch (error) {
-      setSessionError(chatError(error, "sessionFailed"));
+      if (当前请求 === 会话列表请求.current) setSessionError(chatError(error, "sessionFailed"));
     } finally {
-      setLoadingSessions(false);
+      if (当前请求 === 会话列表请求.current) setLoadingSessions(false);
     }
   }
+
+  useEffect(() => {
+    if (!scope || 正在组合搜索 || search.trim() === query) return;
+    const 定时器 = window.setTimeout(() => {
+      const 关键词 = search.trim();
+      setQuery(关键词);
+      void refreshSessions(scope, null, 关键词, archived);
+    }, 180);
+    return () => window.clearTimeout(定时器);
+  }, [scope, search, query, archived, 正在组合搜索]);
 
   function openScope(target: ChatScope, 保留草稿 = false, 读取列表 = true) {
     setNetworkOpen(false);
     if (target.mode === "personalAssistant") setSourceOpen(false);
     clearChat(保留草稿);
+    ++会话列表请求.current;
+    setLoadingSessions(false);
     setSearchVisible(false);
+    设置正在组合搜索(false);
     setSearch("");
     setQuery("");
     setArchived(false);
@@ -808,6 +825,8 @@ function App() {
     setNetworkOpen(false);
     setSourceOpen(false);
     clearChat();
+    ++会话列表请求.current;
+    setLoadingSessions(false);
     setScope(null);
     setSessionError(null);
     setDestination("new");
@@ -966,7 +985,7 @@ function App() {
         setPlatform(desktopPlatform(value.platform));
         const 待保存项目 = 当前项目列表.current;
         当前配置域.current = value.profile;
-        当前项目列表.current = [...new Set([...待保存项目, ...读取项目列表(value.profile), ...value.imported_projects])];
+        当前项目列表.current = [...new Set([...待保存项目, ...读取项目列表(value.profile, desktopPlatform(value.platform)), ...value.imported_projects])];
         setProjects(当前项目列表.current);
         if (待保存项目.length) 保存项目列表(value.profile, 当前项目列表.current);
       },
@@ -1161,16 +1180,14 @@ function App() {
                 }}><Icon name="archive" filled={archived} /></button>
             </div>
           </div>
-          <form id="chat-search" role="search" className="chat-search" hidden={!searchVisible} onSubmit={event => {
-            event.preventDefault();
-            if (busy || containsComposingInput(event.currentTarget)) return;
-            setQuery(search.trim());
-            void refreshSessions(scope, null, search.trim());
-          }}>
+          <div id="chat-search" role="search" className="chat-search" hidden={!searchVisible}>
             <input ref={searchInput} type="search" value={search} maxLength={512} aria-label={t.searchChats}
-              placeholder={t.searchChats} onChange={event => setSearch(event.target.value)} />
-            <button className="quiet-button workbench-icon" title={t.search} aria-label={t.search} disabled={busy}><Icon name="search" /></button>
-          </form>
+              placeholder={t.searchChats} onChange={event => setSearch(event.target.value)}
+              onCompositionStart={() => 设置正在组合搜索(true)} onCompositionEnd={event => {
+                setSearch(event.currentTarget.value);
+                设置正在组合搜索(false);
+              }} />
+          </div>
           {sessions && sessionRows.length === 0 && (!history || archived || query) && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
           {sessionRows.length > 0 && <ul className="chat-list">{sessionRows.map(chat => <li key={chat.id}>
             <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}

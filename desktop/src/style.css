@@ -39,7 +39,7 @@ code, pre, samp { font-family: var(--font-code); }
 .navigation-actions { display: flex; }
 .navigation-status { margin: var(--space-1) var(--space-2); font-size: var(--text-label); overflow-wrap: anywhere; }
 .workbench-icon { display: inline-grid; place-items: center; width: 34px; min-height: 34px; padding: 0; flex: none; }
-.chat-search { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-1); }
+.chat-search { grid-template-columns: minmax(0, 1fr); }
 .chat-search input { min-height: 34px; padding-inline: var(--space-2); }
 .project-list, .chat-list { margin: 0; }
 .project-list li, .chat-list li { padding: 0; border: 0; }

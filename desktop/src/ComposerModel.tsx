@@ -25,7 +25,9 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
   const panel = useRef<HTMLDivElement>(null);
   const previous = useRef(0);
   const panelId = useId();
-  const catalog = state?.status === "ready" ? state.catalog : null;
+  const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
+  const 读取目录 = useRef(load);
+  读取目录.current = load;
   const modelId = selection?.model ?? effective?.model ?? catalog?.configuredModel ?? null;
   const chosen = catalog?.models.find(item => item.model === modelId);
   const effortText = (effort: string) => labels.efforts[effort as keyof Labels["efforts"]] ?? effort;
@@ -34,13 +36,19 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
     const request = ++previous.current;
     setState({ status: "loading" });
     try {
-      const catalog = await load();
-      if (previous.current === request) setState({ status: "ready", catalog });
+      const catalog = await 读取目录.current();
+      if (previous.current === request) {
+        setCatalog(catalog);
+        setState({ status: "ready", catalog });
+      }
     } catch {
       if (previous.current === request) setState({ status: "error" });
     }
   }
-  useEffect(() => () => { previous.current++; }, []);
+  useEffect(() => {
+    if (!active) void refresh();
+    return () => { previous.current++; };
+  }, [active]);
   useEffect(() => {
     if (!open) return;
     function outside(event: PointerEvent) {
@@ -55,8 +63,10 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
     setOpen(!open);
   }
 
-  const name = chosen?.displayName ?? modelId ?? labels.label;
-  const selectedEffort = selection ? selection.effort : effective?.effort ?? catalog?.configuredEffort;
+  const 实际模型 = active ? effective?.model : modelId;
+  const name = catalog?.models.find(item => item.model === 实际模型)?.displayName ?? 实际模型 ?? labels.choose;
+  const selectedEffort = active ? effective?.effort
+    : selection ? selection.effort ?? chosen?.defaultReasoningEffort : catalog?.configuredEffort;
   const effort = selectedEffort ? effortText(selectedEffort) : "";
   return <div className="composer-model" ref={target}
     onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
@@ -78,7 +88,7 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
       }
     }}>
     <button type="button" className="quiet-button icon-label composer-model-trigger" ref={trigger}
-      aria-label={name === labels.label ? name : [labels.label, name, effort].filter(Boolean).join(" · ")}
+      aria-label={name === labels.choose ? name : [labels.label, name, effort].filter(Boolean).join(" · ")}
       aria-expanded={open} aria-controls={open ? panelId : undefined} title={[name, effort].filter(Boolean).join(" · ")}
       onClick={toggle}
       onKeyDown={event => {
@@ -97,7 +107,7 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
         <p role="status">{labels.unavailable}</p>
         <button type="button" className="quiet-button" disabled={disabled} onClick={() => void refresh()}>{labels.retry}</button>
       </>}
-      {!!catalog && <>
+      {state?.status === "ready" && catalog && <>
         <button type="button" className="quiet-button icon-label" aria-current={!selection ? "true" : undefined}
           disabled={disabled} onClick={() => select(null)}>
           <span className="button-label">{active ? labels.inheritSession : labels.inheritConfig}</span>

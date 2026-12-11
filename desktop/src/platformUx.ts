@@ -36,3 +36,9 @@ export function integratedMenuShortcut(event: Pick<KeyboardEvent, "key" | "altKe
   }
   return null;
 }
+
+export function absoluteProjectPath(path: string, target: DesktopPlatform): boolean {
+  return target === "windows"
+    ? /^(?:[a-z]:[\\/]|\\\\[^\\/])/i.test(path)
+    : path.startsWith("/");
+}

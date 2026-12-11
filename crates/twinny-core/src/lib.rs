@@ -24,6 +24,8 @@ pub mod agent_pairing;
 pub mod agent_trust;
 pub mod codex;
 pub mod command_router;
+#[path = "数据目录.rs"]
+pub mod data_directory;
 pub mod process;
 pub mod source_control;
 pub mod workspace_file;

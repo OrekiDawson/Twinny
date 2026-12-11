@@ -36,7 +36,7 @@ struct Tool {
 
 #[derive(Serialize)]
 struct Repository {
-    branch: String,
+    branch: Option<String>,
     files: Vec<Change>,
 }
 
@@ -264,8 +264,14 @@ fn parse_status(status: &str) -> Result<Repository, &'static str> {
             worktree: char::from(*worktree),
         });
     }
+    let 分支 = branch
+        .strip_prefix("No commits yet on ")
+        .unwrap_or(branch)
+        .split("...")
+        .next()
+        .filter(|名称| *名称 != "HEAD (no branch)");
     Ok(Repository {
-        branch: branch.to_owned(),
+        branch: 分支.map(str::to_owned),
         files,
     })
 }
@@ -339,6 +345,7 @@ where
         .env("NO_COLOR", "1")
         .env("GH_PROMPT_DISABLED", "1")
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("LC_ALL", "C")
         .spawn()
         .map_err(|_| "tool_unavailable")?;
     drop(child.take_stdin());
@@ -381,7 +388,7 @@ mod tests {
     fn retains_rename_edges_and_staged_state() {
         let status =
             parse_status("## topic\0R  new path\0old path\0?? new\0 M edited.rs\0").unwrap();
-        assert_eq!(status.branch, "topic");
+        assert_eq!(status.branch.as_deref(), Some("topic"));
         assert_eq!(status.files.len(), 3);
         assert_eq!(status.files[0].from.as_deref(), Some("old path"));
         assert_eq!(status.files[0].index, 'R');

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { desktopPlatform, elevationPresentation, integratedMenuShortcut, orderConfirmation, sessionPermissionModes } from "../src/platformUx.ts";
+import { absoluteProjectPath, desktopPlatform, elevationPresentation, integratedMenuShortcut, orderConfirmation, sessionPermissionModes } from "../src/platformUx.ts";
 
 test("confirmation order matches the host policy in DOM order", () => {
   for (const os of ["windows", "linux"]) {
@@ -27,4 +27,12 @@ test("权限选项使用执行设备的术语及授权路径", () => {
   assert.deepEqual(elevationPresentation("linux", 文案), { label: 文案.linux, setup: "unix" });
   assert.deepEqual(elevationPresentation("macos", 文案), { label: 文案.macos, setup: "unix" });
   assert.deepEqual(elevationPresentation(undefined, 文案), { label: 文案.other, setup: "unknown" });
+});
+
+test("最近项目只接纳真实路径格式", () => {
+  assert.equal(absoluteProjectPath("navigation-local-repo", "windows"), false);
+  assert.equal(absoluteProjectPath("C:/项目/WowType", "windows"), true);
+  assert.equal(absoluteProjectPath(String.raw`\\?\C:\项目\WowType`, "windows"), true);
+  assert.equal(absoluteProjectPath("/home/user/WowType", "linux"), true);
+  assert.equal(absoluteProjectPath("new-project", "linux"), false);
 });

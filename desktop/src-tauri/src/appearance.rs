@@ -133,7 +133,7 @@ pub struct ThemeState {
     default_new_chat_permission: 个人助理权限,
 }
 
-fn 项目根目录显示路径(path: PathBuf) -> PathBuf {
+pub(crate) fn 项目根目录显示路径(path: PathBuf) -> PathBuf {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};

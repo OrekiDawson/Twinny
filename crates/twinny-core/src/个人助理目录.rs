@@ -101,9 +101,15 @@ impl 个人助理目录 {
 
     /// 跟随实际账户主目录，解析当前进程的 Twinny 路径覆盖。
     pub fn 从环境解析() -> io::Result<Self> {
+        let 数据覆盖 = match std::env::var_os("TWINNY_HOME") {
+            Some(路径) => 路径,
+            None => crate::data_directory::解析数据根()?
+                .join("profiles/default")
+                .into_os_string(),
+        };
         Self::解析(
             dirs::home_dir().as_deref(),
-            std::env::var_os("TWINNY_HOME"),
+            Some(数据覆盖),
             std::env::var_os("TWINNY_WORKSPACE"),
         )
     }

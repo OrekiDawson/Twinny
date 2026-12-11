@@ -33,7 +33,7 @@
 
 - 发行边界、第三方许可及运行时内嵌要求遵循 [Twinny 发行规范](docs/policies/ci-release.md#长期规范twinny-发行补充)。
 - GUI First 是当前交付顺序。Windows 与 Linux 共同优先交付用户可见的桌面增量，必要的 Rust 生产调用链随对应产品功能接管。每批 GUI 变更按[实机验收](docs/acceptance/platform-matrix.md#平台设计策略)操作对应流程并保存证据。
-- 平台按任务书确定交付优先级。共享变更覆盖适用的 P0 平台，平台专属变更在目标平台验收，非阻塞问题可独立推进。共用 Rust Core、Tauri、配置、协议、MD3 与[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。权限、路径、快捷键、系统设置、安装与卸载、认证等平台语义由共享 Platform UX Adapter 与国际化资源统一呈现，按操作所涉及的设备选取语义。工作台按[三栏与故障隔离约定](docs/acceptance/platform-matrix.md#会话工作台)呈现项目、独立会话、子 Agent 和审查。左栏使用「其他设备上的会话」及「GitHub」统一表示授权远端会话与 Git／GitHub 功能，具体文案和图标见同一工作台规范。可选集成异步读取，异常只在所属功能呈现。首次使用按[平台发行规范](docs/acceptance/platform-matrix.md#阶段任务安装平台与版本)引导局域网授权，遵循宿主安全机制与用户选择。外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及主窗口内非阻塞设置路由按平台规范集中实现。设置按用户目的呈现，区分新会话默认与当前会话配置，先显示布局并后台加载及保存。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
+- 平台按任务书确定交付优先级。共享变更覆盖适用的 P0 平台，平台专属变更在目标平台验收，非阻塞问题可独立推进。共用 Rust Core、Tauri、配置、协议、MD3 与[平台 UX 适配层](docs/acceptance/platform-matrix.md#平台设计策略)。权限、路径、快捷键、系统设置、安装与卸载、认证等平台语义由共享 Platform UX Adapter 与国际化资源统一呈现，按操作所涉及的设备选取语义。工作台按[三栏与故障隔离约定](docs/acceptance/platform-matrix.md#会话工作台)呈现项目、独立会话、子 Agent 和审查。左栏使用「其他设备上的会话」及「GitHub」统一表示授权远端会话与 Git／GitHub 功能，具体文案和图标见同一工作台规范。可选集成异步读取，异常只在所属功能呈现。首次使用按[平台发行规范](docs/acceptance/platform-matrix.md#阶段任务安装平台与版本)引导局域网授权，遵循宿主安全机制与用户选择。外部审查内容按[平台规范](docs/acceptance/platform-matrix.md#kody-审查面板视觉)安全渲染。GUI 与后台服务生命周期独立，应用窗口定位、MD3 业务对话框及主窗口内非阻塞设置路由按平台规范集中实现。面向用户统一使用「会话」，实际目录名、模型与状态按来源呈现，翻译与协议键留在内部。设置按用户目的呈现，区分新会话默认与当前会话配置，先显示布局并后台加载及保存。系统控件遵循宿主语义。开发侧负责产品设计和实机验收。字体与发行分别见[字体规范](docs/policies/gui-fonts.md)和[Windows 安装与发行](docs/windows-installation.md)。
 
 ## 文档维护
 

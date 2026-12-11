@@ -8,7 +8,7 @@ type Tool = { version: string; path: string };
 type FileChange = { path: string; from: string | null; index: string; worktree: string };
 type Snapshot = {
   git: Tool | null;
-  repository: { branch: string; files: FileChange[] } | null;
+  repository: { branch: string | null; files: FileChange[] } | null;
   repositoryError: string | null;
 };
 type GitHubState = { gh: Tool | null; authenticated: boolean | null };
@@ -103,7 +103,7 @@ export function SourceControl({ directory, labels }: { directory: string | null;
           {data.git && data.repositoryError && <p role="alert">{labels.repositoryError}</p>}
           {data.git && !data.repository && !data.repositoryError && <p>{labels.noRepository}</p>}
           {data.repository && <>
-            <p className="settings-path" dir="auto">{data.repository.branch}</p>
+            <p className="settings-path" dir="auto">{data.repository.branch ?? labels.detachedHead}</p>
             {!files.length && <p>{labels.clean}</p>}
             {groups.filter(group => group.files.length > 0).map(group => <section key={group.title}>
               <h2>{group.title}</h2>
