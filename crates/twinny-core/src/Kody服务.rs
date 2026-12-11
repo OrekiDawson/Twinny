@@ -1996,8 +1996,10 @@ impl Kody服务 {
                 }
             }
             Ok(false)
-        }).await.map_err(|_| Kody执行错误::输出无效("Git 工作树"))?
-            .map_err(|_| Kody执行错误::输出无效("Git 工作树"))?;
+        })
+        .await
+        .map_err(|_| Kody执行错误::输出无效("Git 工作树"))?
+        .map_err(|_| Kody执行错误::输出无效("Git 工作树"))?;
         if !有Git {
             return Ok(Vec::new());
         }

@@ -61,8 +61,7 @@ pub async fn 查询聊天列表(
 }
 
 pub(crate) fn is_subagent(thread: &Value) -> bool {
-    thread["threadSource"] == "subagent"
-        || thread.pointer("/source/subAgent").is_some()
+    thread["threadSource"] == "subagent" || thread.pointer("/source/subAgent").is_some()
 }
 
 fn parse_sessions(value: Value) -> Result<SessionPage, &'static str> {

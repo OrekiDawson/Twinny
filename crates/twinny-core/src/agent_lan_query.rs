@@ -379,8 +379,10 @@ impl RemoteProject {
             if !self.获准(peer, DeviceCapability::SessionsRead).await {
                 return QueryReply::AccessDenied;
             }
-            let can_create = self.创建回执.is_some() && self.获准(peer, DeviceCapability::AgentsSpawn).await;
-            let can_run = self.运行宿主.is_some() && self.获准(peer, DeviceCapability::TasksRun).await;
+            let can_create =
+                self.创建回执.is_some() && self.获准(peer, DeviceCapability::AgentsSpawn).await;
+            let can_run =
+                self.运行宿主.is_some() && self.获准(peer, DeviceCapability::TasksRun).await;
             if !self.获准(peer, DeviceCapability::SessionsRead).await {
                 return QueryReply::AccessDenied;
             }
@@ -661,13 +663,19 @@ pub async fn query(
     peer: &VerifiedPeer,
     request: &RemoteQuery,
 ) -> Result<QueryReply, RemoteQueryError> {
-    let target = request.target().map(|(project, id)| {
-        if !合法项目标识(project) {
-            return Err(RemoteQueryError::InvalidRequest);
-        }
-        let id = id.map(规范会话标识).transpose().map_err(|_| RemoteQueryError::InvalidRequest)?;
-        Ok((project, id))
-    }).transpose()?;
+    let target = request
+        .target()
+        .map(|(project, id)| {
+            if !合法项目标识(project) {
+                return Err(RemoteQueryError::InvalidRequest);
+            }
+            let id = id
+                .map(规范会话标识)
+                .transpose()
+                .map_err(|_| RemoteQueryError::InvalidRequest)?;
+            Ok((project, id))
+        })
+        .transpose()?;
     if !request.合法参数() {
         return Err(RemoteQueryError::InvalidRequest);
     }
@@ -691,7 +699,8 @@ pub async fn query(
         if let QueryReply::Completed(result) = &reply {
             let Some((project, id)) = target else {
                 return if result["project"].as_str().is_some_and(合法项目标识)
-                    && result["canCreate"].is_boolean() && result["canRun"].is_boolean()
+                    && result["canCreate"].is_boolean()
+                    && result["canRun"].is_boolean()
                 {
                     Ok(reply)
                 } else {
