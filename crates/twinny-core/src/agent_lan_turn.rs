@@ -644,12 +644,12 @@ async fn 验证命令沙箱(引擎: &mut AppServerProcess, 工作目录: &Path) 
     let 命令程序 = std::path::PathBuf::from(系统目录)
         .join("System32")
         .join("cmd.exe");
+    // Windows 命令沙箱要求使用官方默认输出上限。探针只产生一行固定文本。
     let 参数 = json!({
         "command":[命令程序, "/d", "/c", "echo", 预期],
         "cwd":工作目录,
         "sandboxPolicy":{"type":"workspaceWrite","networkAccess":false},
         "timeoutMs":3000,
-        "outputBytesCap":1024,
     });
     matches!(
         timeout(操作时限, 请求(引擎, 4, "command/exec", 参数)).await,
