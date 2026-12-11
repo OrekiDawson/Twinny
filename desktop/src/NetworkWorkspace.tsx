@@ -79,7 +79,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
     sessionId: string; requestId: string; 状态: "accepted" | "queued";
   } | null>(null);
   const createRetry = useRef<{ key: string; id: string } | null>(null);
-  const turnRetry = useRef<Partial<Record<"普通" | "插话", { key: string; id: string; 操作: 远端任务操作 }>>>({});
+  const 任务重试记录 = useRef<Partial<Record<"普通" | "插话", {
+    重试键: string; 请求编号: string; 操作: 远端任务操作;
+  }>>>({});
   const sessionLoad = useRef(0);
   const taskLoad = useRef(0);
   const 任务记录 = useRef<Awaited<ReturnType<typeof 读取远端任务记录>>>(null);
@@ -247,20 +249,24 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   }
 
   async function send(project: Project, selected: Session, text: string, 操作: 远端任务操作, 轮次: string | null) {
-    const key = 远端任务重试键([project.device.deviceId, project.project, selected.id], 操作, text, 轮次);
+    const 重试键 = 远端任务重试键([project.device.deviceId, project.project, selected.id], 操作, text, 轮次);
     const 请求类型 = 操作 === "steer" ? "插话" : "普通";
-    const 上次请求 = turnRetry.current[请求类型];
-    const 原请求 = 上次请求?.key === key ? 上次请求 : { key, id: crypto.randomUUID(), 操作 };
-    turnRetry.current[请求类型] = 原请求;
-    const requestId = 原请求.id;
+    const 上次请求 = 任务重试记录.current[请求类型];
+    const 原请求 = 上次请求?.重试键 === 重试键 ? 上次请求 : { 重试键, 请求编号: crypto.randomUUID(), 操作 };
+    任务重试记录.current[请求类型] = 原请求;
+    const requestId = 原请求.请求编号;
     const receipt = await query<{ task: { state: string } }>(project.device, {
       operation: 原请求.操作, project: project.project, sessionId: selected.id, requestId, text,
       ...(原请求.操作 === "steer" && { turnId: 轮次 }),
     });
     const 状态 = receipt.task.state;
-    if (状态 === "rejected" || 状态 === "outcomeUnknown" || 状态 === "runtimeUnsupported" || 状态 === "commandSandboxUnavailable") throw 状态;
+    if (状态 === "outcomeUnknown") throw 状态;
+    if (状态 === "rejected" || 状态 === "runtimeUnsupported" || 状态 === "commandSandboxUnavailable") {
+      delete 任务重试记录.current[请求类型];
+      throw 状态;
+    }
     if (!["queued", "accepted", "running", "completed", "cancelled", "steered"].includes(状态)) throw "unexpected";
-    delete turnRetry.current[请求类型];
+    delete 任务重试记录.current[请求类型];
     if (原请求.操作 !== "steer" && (状态 === "queued" || 状态 === "accepted")) setPendingTurn({
       sessionId: selected.id, requestId, 状态,
     });
