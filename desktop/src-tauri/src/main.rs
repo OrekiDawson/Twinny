@@ -1876,7 +1876,7 @@ fn main() {
             let registry = TurnRegistry::load_many(vec![domain.引擎配置目录.join("turn-journal.jsonl")])
                 .map_err(std::io::Error::other)?;
             app.manage(registry);
-            let appearance = appearance::Appearance::load(&domain.配置目录, domain.旧数据目录.as_deref())?;
+            let appearance = appearance::Appearance::load(&domain.配置目录, domain.旧外观目录.as_deref())?;
             app.manage(domain);
             appearance.apply(app.handle())?;
             app.manage(appearance);

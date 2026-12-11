@@ -10,7 +10,8 @@ pub(crate) struct 运行域 {
     pub 数据目录: PathBuf,
     pub 配置目录: PathBuf,
     pub 配置域目录: PathBuf,
-    pub 旧数据目录: Option<PathBuf>,
+    pub 旧外观目录: Option<PathBuf>,
+    旧数据目录: Option<PathBuf>,
     pub 引擎配置目录: PathBuf,
     受管运行时: PathBuf,
     内嵌运行时: PathBuf,
@@ -43,7 +44,12 @@ impl 运行域 {
                 io::Error::new(io::ErrorKind::InvalidInput, "invalid Twinny profile").into(),
             );
         }
-        let 旧数据目录 = (配置域名称 == "default" && 自定义数据.is_none()).then_some(原应用数据);
+        let 旧数据目录 = 自定义数据.is_none().then_some(原应用数据);
+        let 旧外观目录 = if 配置域名称 == "default" {
+            旧数据目录.clone()
+        } else {
+            None
+        };
         let 配置目录 = 准备子目录(&准备子目录(&配置目录, "profiles")?, &配置域名称)?;
         let 配置域目录 = 准备子目录(&配置域根, &配置域名称)?;
         let 引擎配置目录 = 准备子目录(&配置域目录, "codex")?;
@@ -62,16 +68,23 @@ impl 运行域 {
                 }
             })
             .transpose()?;
-        Ok(Self {
+        let 运行域 = Self {
             数据目录,
             配置目录,
             配置域目录,
+            旧外观目录,
             旧数据目录,
             引擎配置目录,
             受管运行时,
             内嵌运行时,
             指定引擎,
-        })
+        };
+        #[cfg(windows)]
+        if 运行域.指定引擎.is_none() && 运行域.内嵌运行时.join("bin/codex.exe").is_file()
+        {
+            初始化受限沙箱配置(&运行域.引擎配置目录)?;
+        }
+        Ok(运行域)
     }
 
     pub fn 设备信任目录(&self) -> PathBuf {
@@ -105,6 +118,31 @@ impl 运行域 {
         .find(|路径| 路径.is_file())
         .ok_or("engine_unavailable")
     }
+}
+
+#[cfg(windows)]
+fn 初始化受限沙箱配置(配置域: &Path) -> io::Result<()> {
+    use std::io::Write;
+
+    let 配置 = 配置域.join("config.toml");
+    // Windows 安装包固定携带支持 MXC 的运行时，工作区权限仍由引擎回执确认。
+    let mut 文件 = match fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&配置)
+    {
+        Ok(文件) => 文件,
+        Err(错误) if 错误.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+        Err(错误) => return Err(错误),
+    };
+    let 写入 = 文件
+        .write_all(b"[windows]\nsandbox = \"mxc\"\n")
+        .and_then(|()| 文件.sync_all());
+    drop(文件);
+    if 写入.is_err() {
+        let _ = fs::remove_file(配置);
+    }
+    写入
 }
 
 fn 应用目录(框架路径: &Path) -> io::Result<PathBuf> {
@@ -207,8 +245,8 @@ fn 核验配置域名称(名称: &str) -> bool {
         && 名称.len() <= 32
         && 名称
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
-        && 名称.bytes().any(|byte| byte.is_ascii_lowercase())
+            .all(|字节| 字节.is_ascii_lowercase() || 字节.is_ascii_digit() || 字节 == b'-')
+        && 名称.bytes().any(|字节| 字节.is_ascii_lowercase())
         && !matches!(名称, "con" | "prn" | "aux" | "nul")
         && !(名称.len() == 4
             && (名称.starts_with("com") || 名称.starts_with("lpt"))
@@ -235,6 +273,27 @@ mod tests {
         ] {
             assert!(!核验配置域名称(无效名称));
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn 受限沙箱初始化保留显式配置() {
+        let 目录 = std::env::temp_dir().join(format!("twinny-sandbox-seed-{}", std::process::id()));
+        fs::create_dir(&目录).unwrap();
+        let 配置 = 目录.join("config.toml");
+        初始化受限沙箱配置(&目录).unwrap();
+        assert_eq!(
+            fs::read_to_string(&配置).unwrap(),
+            "[windows]\nsandbox = \"mxc\"\n"
+        );
+        fs::write(&配置, "[windows]\nsandbox = \"elevated\"\n").unwrap();
+        初始化受限沙箱配置(&目录).unwrap();
+        assert_eq!(
+            fs::read_to_string(&配置).unwrap(),
+            "[windows]\nsandbox = \"elevated\"\n"
+        );
+        fs::remove_file(配置).unwrap();
+        fs::remove_dir(目录).unwrap();
     }
 
     #[test]
