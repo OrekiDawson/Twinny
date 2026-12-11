@@ -337,6 +337,7 @@
     "historyEmpty": "No messages available",
     "prompt": "Message",
     "send": "Send",
+    "composerNewLine": "New line",
     "composerAdd": "Add to message",
     "composerModel": {
       "label": "Model",
@@ -1044,6 +1045,7 @@
     "historyEmpty": "没有可显示的消息",
     "prompt": "消息",
     "send": "发送",
+    "composerNewLine": "换行",
     "composerAdd": "添加到消息",
     "composerModel": {
       "label": "模型",

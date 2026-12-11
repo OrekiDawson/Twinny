@@ -32,11 +32,22 @@ export function formatShortcut(keys: readonly string[], platform: string) {
       : platform === "linux" && canonical === "Meta" ? "Super"
       : name?.label ?? (/^[a-z]$/.test(key) ? key.toUpperCase() : key);
     const spoken = mac && canonical === "Meta" ? "Command"
-      : mac && canonical === "Alt" ? "Option" : name?.spoken ?? label;
+      : mac && canonical === "Alt" ? "Option"
+      : mac && canonical === "Enter" ? "Return" : name?.spoken ?? label;
     return { visible: mac ? name?.mac ?? label : label, spoken };
   });
   return {
     visible: formatted.map(key => key.visible).join(mac ? "" : " + "),
     accessible: formatted.map(key => key.spoken).join(" + "),
   };
+}
+
+export function 会话输入按键(
+  按键: Pick<KeyboardEvent, "key" | "shiftKey" | "ctrlKey" | "altKey" | "metaKey" | "repeat">,
+  正在组字: boolean,
+  可以提交: boolean,
+) {
+  if (正在组字 || (按键.key !== "Enter" && 按键.key !== "Return")
+    || 按键.shiftKey || 按键.ctrlKey || 按键.altKey || 按键.metaKey) return null;
+  return 可以提交 && !按键.repeat ? "提交" : "拦截回车";
 }

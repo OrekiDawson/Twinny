@@ -127,6 +127,7 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .workspace-empty .composer textarea { min-block-size: 96px; }
 .composer textarea::placeholder { color: var(--on-surface-variant); opacity: 1; }
 .composer textarea:focus-visible { outline: 0; }
+.composer-shortcuts { display: flex; flex-wrap: wrap; column-gap: var(--space-3); color: var(--on-surface-variant); font-size: var(--text-label); }
 .composer-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); margin-block-start: var(--space-2); }
 .composer-context { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
 button.primary-button.composer-action { display: grid; place-items: center; inline-size: calc(var(--space-8) + var(--space-2)); aspect-ratio: 1; padding: 0; }

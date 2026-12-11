@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
+import { MessageInput } from "./MessageInput";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
 import { 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝,
@@ -39,8 +40,8 @@ function 项目范围键(项目: Project) {
   return JSON.stringify([项目.device.deviceId, 项目.project]);
 }
 
-export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
-  labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null;
+export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换行名称 }: {
+  labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null; 换行名称: string;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [connections, setConnections] = useState({ pending: true, paired: 0, unavailable: 0, failed: false });
@@ -390,6 +391,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
   const 已有排队 = tasks?.some(任务 => 任务.state === "queued");
   const 主要操作: 远端任务操作 | null = 支持排队 && (task || 已有排队) ? "queue"
     : canSteer ? "steer" : task ? null : "run";
+  const 主要操作名称 = 主要操作 === "steer" ? t.steer : 主要操作 === "queue" ? t.queue : t.send;
   const 可提交 = 操作可用 && !busy && !!prompt.trim() && !!tasks && !等待回执;
   const runtime = 目录不可读 || connections.failed ? null : 当前项目?.runtimeSelection;
   return <>
@@ -499,7 +501,8 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
         if (!可提交 || !主要操作 || containsComposingInput(event.currentTarget)) return;
         void act(() => send(selection, session, prompt.trim(), 主要操作, 活动轮次));
       }}>
-        <textarea value={prompt} aria-label={t.taskPrompt} placeholder={t.taskPrompt}
+        <MessageInput value={prompt} aria-label={t.taskPrompt} placeholder={t.taskPrompt}
+          可以提交={可提交 && !!主要操作} 提交名称={主要操作 ? 主要操作名称 : undefined} 换行名称={换行名称}
           onChange={event => setPrompt(event.target.value)} />
         <div className="network-actions">
           {task && canSteer && <button type="button" className="quiet-button" disabled={busy}
@@ -511,7 +514,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar }: {
               }
             }}>{t.steer}</button>}
           <button className="primary-button" disabled={!可提交 || !主要操作}>
-            {主要操作 === "steer" ? t.steer : 主要操作 === "queue" ? t.queue : t.send}
+            {主要操作名称}
           </button>
         </div>
       </form>}

@@ -11,6 +11,7 @@ import { settingsPaint, settingsTiming } from "./settingsTiming";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
+import { MessageInput } from "./MessageInput";
 import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
 import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
 import { SessionPlan, type PlanProgress } from "./SessionPlan";
@@ -106,7 +107,8 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     if (!containsComposingInput(event.currentTarget) && !停止 && 可以发送) 发送();
   }}>
     <div className="composer-surface" ref={attachments.surface}>
-      <textarea ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
+      <MessageInput ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
+        可以提交={可以发送 && !停止} 提交名称={支持发送 && !停止 ? 主操作名称 : undefined} 换行名称={t.composerNewLine}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
         placeholder={goalMode ? t.goalControl.prompt : planMode ? t.planControl.prompt : 新聊天 ? 首条提示 ?? t.firstPrompt : t.followupPrompt}
         maxLength={65536} rows={新聊天 ? 3 : 2} />
@@ -1240,7 +1242,7 @@ function App() {
         </div>
       </aside>
       <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
-        visible={networkOpen} sidebar={networkSidebar} />
+        visible={networkOpen} sidebar={networkSidebar} 换行名称={t.composerNewLine} />
       {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl}
         项目执行中={[...runningTurns.current.values()].some(turn => turn.scope?.mode === "project" && turn.scope.directory === project)}
         分支变更回调={() => 刷新仓库(版本 => 版本 + 1)}
