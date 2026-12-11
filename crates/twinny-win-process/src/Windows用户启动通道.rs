@@ -204,6 +204,117 @@ fn 原生路径(路径: &Path) -> Vec<u16> {
     路径.as_os_str().encode_wide().chain([0]).collect()
 }
 
+#[cfg(feature = "device-identity")]
+pub fn 核验设备存储权限(文件: &File) -> io::Result<()> {
+    if 文件.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let 用户 = 当前用户_sid()?;
+    let (mut 所有者, mut 列表, mut 描述符) = (null_mut(), null_mut(), null_mut());
+    // SAFETY: 文件句柄有效，返回的 SID 与访问列表均由安全描述符持有。
+    let 状态 = unsafe {
+        GetSecurityInfo(
+            文件.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            &mut 所有者,
+            null_mut(),
+            &mut 列表,
+            null_mut(),
+            &mut 描述符,
+        )
+    };
+    if 状态 != 0 {
+        return Err(io::Error::from_raw_os_error(状态 as i32));
+    }
+    let _内存 = 本地内存(描述符);
+    let 拒绝 = || {
+        io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "Twinny device storage must be private",
+        )
+    };
+    let 可信主体 = |主体: &str| 主体 == 用户 || matches!(主体, "S-1-5-18" | "S-1-5-32-544");
+    if 所有者.is_null() || 列表.is_null() || !可信主体(&sid字符串(所有者)?) {
+        return Err(拒绝());
+    }
+    // SAFETY: 列表、条目头部和标准允许条目均属于同一个有效描述符。
+    unsafe {
+        for 位置 in 0..u32::from((*列表).AceCount) {
+            let mut 条目 = null_mut();
+            if GetAce(列表, 位置, &mut 条目) == 0 || 条目.is_null() {
+                return Err(拒绝());
+            }
+            if u32::from((*条目.cast::<ACE_HEADER>()).AceType) != ACCESS_ALLOWED_ACE_TYPE {
+                return Err(拒绝());
+            }
+            let 主体 = std::ptr::addr_of_mut!((*条目.cast::<ACCESS_ALLOWED_ACE>()).SidStart).cast();
+            let 主体 = sid字符串(主体)?;
+            if !可信主体(&主体) {
+                return Err(拒绝());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "device-identity")]
+pub fn 打开设备目录(目录: &Path) -> io::Result<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_FLAG_BACKUP_SEMANTICS, FILE_READ_ATTRIBUTES, READ_CONTROL,
+    };
+    let 文件 = std::fs::OpenOptions::new()
+        .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(目录)?;
+    if !文件.metadata()?.is_dir() {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    核验设备存储权限(&文件)?;
+    Ok(文件)
+}
+
+#[cfg(feature = "device-identity")]
+pub fn 创建设备目录(目录: &Path) -> io::Result<()> {
+    let 用户 = 当前用户_sid()?;
+    let 描述符 = 构造安全描述符(&format!("O:{用户}D:P(A;OICI;GA;;;{用户})"))?;
+    以描述符创建目录(目录, &描述符)
+}
+
+#[cfg(feature = "device-identity")]
+fn 以描述符创建目录(目录: &Path, 描述符: &本地内存) -> io::Result<()> {
+    use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
+    let 属性 = 安全属性(描述符);
+    let 路径 = 原生路径(目录);
+    // SAFETY: 路径与安全属性在调用期间有效。创建时即应用用户独占的继承权限。
+    if unsafe { CreateDirectoryW(路径.as_ptr(), &属性) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "device-identity"))]
+#[test]
+fn 拒绝其他主体可访问的设备目录() {
+    let mut 随机 = [0; 8];
+    getrandom::fill(&mut 随机).unwrap();
+    let 目录 = std::env::temp_dir().join(format!(
+        "twinny-device-acl-{:016x}",
+        u64::from_le_bytes(随机)
+    ));
+    let 用户 = 当前用户_sid().unwrap();
+    let 描述符 =
+        构造安全描述符(&format!("O:{用户}D:P(A;OICI;GA;;;{用户})(A;OICI;GA;;;WD)")).unwrap();
+    以描述符创建目录(&目录, &描述符).unwrap();
+    assert_eq!(
+        打开设备目录(&目录).unwrap_err().kind(),
+        io::ErrorKind::PermissionDenied
+    );
+    std::fs::remove_dir(目录).unwrap();
+}
+
 fn 打开发现文件(
     路径: &Path, 创建描述符: Option<&本地内存>, 修复: bool
 ) -> io::Result<File> {

@@ -3,6 +3,15 @@
 #[allow(non_snake_case)]
 #[path = "Kody服务.rs"]
 pub mod Kody服务;
+#[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
+pub mod agent_device_identity;
+#[cfg(feature = "agent-link-lan")]
+pub mod agent_lan_discovery;
+#[cfg(feature = "agent-link-lan")]
+pub mod agent_lan_pairing;
+pub mod agent_link;
+pub mod agent_pairing;
+pub mod agent_trust;
 pub mod codex;
 pub mod command_router;
 pub mod process;

@@ -5,11 +5,20 @@ edition = "2024"
 publish = false
 license = "MIT"
 
+[features]
+agent-link-lan = ["dep:iroh", "dep:mdns-sd", "dep:zeroize", "twinny-win-process/device-identity"]
+
+[[bin]]
+name = "twinny-agent-pair"
+required-features = ["agent-link-lan"]
+
 [dependencies]
 cap-std = "=4.0.3"
 cap-primitives = "=4.0.3"
 dirs = "6"
 getrandom = "0.3"
+iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"], optional = true }
+mdns-sd = { version = "=0.22.1", default-features = false, features = ["async"], optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 renamest = "0.1.3"
@@ -19,12 +28,14 @@ thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "process", "rt", "sync", "time"] }
 twinny-i18n = { path = "../twinny-i18n" }
 url = "2.5"
+uuid = { version = "1", default-features = false }
+zeroize = { version = "1.9", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
 
 [target.'cfg(unix)'.dependencies]
-nix = { version = "0.30", default-features = false, features = ["process", "signal"] }
+nix = { version = "0.30", default-features = false, features = ["process", "signal", "user"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSPathUtilities", "NSString"] }

@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.paths.outputs.rust }}
+      agent_lan: ${{ steps.paths.outputs.agent_lan }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,6 +36,7 @@ jobs:
         run: |
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
             echo 'rust=true' >> "$GITHUB_OUTPUT"
+            echo 'agent_lan=true' >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! checked_out=$(git rev-parse --verify HEAD) ||
@@ -52,6 +54,15 @@ jobs:
           case "$result" in
             0) echo 'rust=false' >> "$GITHUB_OUTPUT" ;;
             1) echo 'rust=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$result" ;;
+          esac
+          set +e
+          git diff --quiet HEAD^1 HEAD -- Cargo.lock Cargo.toml crates/twinny-core crates/twinny-win-process .github/workflows/rust-ci.yml
+          result=$?
+          set -e
+          case "$result" in
+            0) echo 'agent_lan=false' >> "$GITHUB_OUTPUT" ;;
+            1) echo 'agent_lan=true' >> "$GITHUB_OUTPUT" ;;
             *) exit "$result" ;;
           esac
 
@@ -81,6 +92,15 @@ jobs:
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: 运行工作区测试及 i18n 资源校验
         run: cargo test --workspace --locked
+      - name: 核验启用局域网功能的 Agent Link
+        if: needs.changes.outputs.agent_lan == 'true'
+        run: cargo test --locked -p twinny-core --features agent-link-lan --lib agent_
+      - name: 核验 Windows 设备目录权限
+        if: runner.os == 'Windows' && needs.changes.outputs.agent_lan == 'true'
+        run: cargo test --locked -p twinny-win-process --features device-identity 拒绝其他主体可访问的设备目录
+      - name: 检查局域网配对命令
+        if: needs.changes.outputs.agent_lan == 'true'
+        run: cargo clippy --locked -p twinny-core --features agent-link-lan --bin twinny-agent-pair -- -D warnings
 
   rust-gate:
     name: Rust 检查门禁
