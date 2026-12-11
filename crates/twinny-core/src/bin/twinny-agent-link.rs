@@ -99,6 +99,7 @@ mod 局域网查询 {
         "twinny-agent-link lan <serve|serve-once> <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> <approved-session-id>...\n",
         "twinny-agent-link lan serve [--allow-create [--require-runtime <provider> <model> <effort> [--allow-run]]] [--advertise <name>] <bind> <device-dir> <project-id> <worktree> <codex-home> <codex-executable> [<approved-session-id>...]\n",
         "twinny-agent-link lan <session|goal> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id>\n",
+        "twinny-agent-link lan sessions <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> [--cursor <cursor>]\n",
         "twinny-agent-link lan create <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <request-uuid> <name>\n",
         "twinny-agent-link lan <run|task|steer|cancel> <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> [<turn-id>] [<text>]\n",
         "twinny-agent-link lan wait <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <timeout-seconds>\n",
@@ -247,67 +248,79 @@ mod 局域网查询 {
                 端点.close().await;
                 结果
             }
-            [命令, 绑定, 设备目录, 对端, 地址, 项目, 标识, 尾项 @ ..] => {
+            [命令, 绑定, 设备目录, 对端, 地址, 项目, 查询参数 @ ..] => {
                 let project = 解析_utf8(项目)?.to_owned();
-                let 标识 = 解析_utf8(标识)?.to_owned();
                 let mut 等待期限 = None;
-                let 请求 = match (命令.to_str(), 尾项) {
-                    (Some("session"), []) => RemoteQuery::Session {
-                        project,
-                        session_id: 标识,
-                    },
-                    (Some("goal"), []) => RemoteQuery::Goal {
-                        project,
-                        session_id: 标识,
-                    },
-                    (Some("create"), [名称]) => RemoteQuery::Create {
-                        project,
-                        request_id: 标识,
-                        name: 解析_utf8(名称)?.to_owned(),
-                    },
-                    (Some("run"), [请求, 文本]) => RemoteQuery::Run {
-                        project,
-                        session_id: 标识,
-                        request_id: 解析_utf8(请求)?.to_owned(),
-                        text: 解析_utf8(文本)?.to_owned(),
-                    },
-                    (Some("task"), [请求]) => RemoteQuery::Task {
-                        project,
-                        session_id: 标识,
-                        request_id: 解析_utf8(请求)?.to_owned(),
-                    },
-                    (Some("wait"), [请求, 秒数]) => {
-                        let 秒数: u32 = 解析_utf8(秒数)?.parse()?;
-                        if 秒数 == 0 {
-                            return Err("wait requires a positive timeout".into());
-                        }
-                        等待期限 = Some(Duration::from_secs(u64::from(秒数)));
-                        RemoteQuery::Task {
+                let 请求 = if 命令 == "sessions" {
+                    let cursor = match 查询参数 {
+                        [] => None,
+                        [参数, 值] if 参数 == "--cursor" => Some(解析_utf8(值)?.to_owned()),
+                        _ => return Err(用法.into()),
+                    };
+                    RemoteQuery::Sessions { project, cursor }
+                } else {
+                    let [标识, 尾项 @ ..] = 查询参数 else {
+                        return Err(用法.into());
+                    };
+                    let 标识 = 解析_utf8(标识)?.to_owned();
+                    match (命令.to_str(), 尾项) {
+                        (Some("session"), []) => RemoteQuery::Session {
+                            project,
+                            session_id: 标识,
+                        },
+                        (Some("goal"), []) => RemoteQuery::Goal {
+                            project,
+                            session_id: 标识,
+                        },
+                        (Some("create"), [名称]) => RemoteQuery::Create {
+                            project,
+                            request_id: 标识,
+                            name: 解析_utf8(名称)?.to_owned(),
+                        },
+                        (Some("run"), [请求, 文本]) => RemoteQuery::Run {
                             project,
                             session_id: 标识,
                             request_id: 解析_utf8(请求)?.to_owned(),
+                            text: 解析_utf8(文本)?.to_owned(),
+                        },
+                        (Some("task"), [请求]) => RemoteQuery::Task {
+                            project,
+                            session_id: 标识,
+                            request_id: 解析_utf8(请求)?.to_owned(),
+                        },
+                        (Some("wait"), [请求, 秒数]) => {
+                            let 秒数: u32 = 解析_utf8(秒数)?.parse()?;
+                            if 秒数 == 0 {
+                                return Err("wait requires a positive timeout".into());
+                            }
+                            等待期限 = Some(Duration::from_secs(u64::from(秒数)));
+                            RemoteQuery::Task {
+                                project,
+                                session_id: 标识,
+                                request_id: 解析_utf8(请求)?.to_owned(),
+                            }
                         }
+                        (Some("result"), [请求, 偏移]) => RemoteQuery::Result {
+                            project,
+                            session_id: 标识,
+                            request_id: 解析_utf8(请求)?.to_owned(),
+                            offset: 解析_utf8(偏移)?.parse()?,
+                        },
+                        (Some("steer"), [请求, 轮次, 文本]) => RemoteQuery::Steer {
+                            project,
+                            session_id: 标识,
+                            request_id: 解析_utf8(请求)?.to_owned(),
+                            turn_id: 解析_utf8(轮次)?.to_owned(),
+                            text: 解析_utf8(文本)?.to_owned(),
+                        },
+                        (Some("cancel"), [请求, 轮次]) => RemoteQuery::Cancel {
+                            project,
+                            session_id: 标识,
+                            request_id: 解析_utf8(请求)?.to_owned(),
+                            turn_id: 解析_utf8(轮次)?.to_owned(),
+                        },
+                        _ => return Err(用法.into()),
                     }
-                    (Some("result"), [请求, 偏移]) => RemoteQuery::Result {
-                        project,
-                        session_id: 标识,
-                        request_id: 解析_utf8(请求)?.to_owned(),
-                        offset: 解析_utf8(偏移)?.parse()?,
-                    },
-                    (Some("steer"), [请求, 轮次, 文本]) => RemoteQuery::Steer {
-                        project,
-                        session_id: 标识,
-                        request_id: 解析_utf8(请求)?.to_owned(),
-                        turn_id: 解析_utf8(轮次)?.to_owned(),
-                        text: 解析_utf8(文本)?.to_owned(),
-                    },
-                    (Some("cancel"), [请求, 轮次]) => RemoteQuery::Cancel {
-                        project,
-                        session_id: 标识,
-                        request_id: 解析_utf8(请求)?.to_owned(),
-                        turn_id: 解析_utf8(轮次)?.to_owned(),
-                    },
-                    _ => return Err(用法.into()),
                 };
                 let 对端 = 解析_utf8(对端)?.parse()?;
                 let 地址 = match 解析_utf8(地址)? {
