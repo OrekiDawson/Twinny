@@ -10,11 +10,10 @@
       "unconfirmed": "Permissions are unconfirmed. Select a mode again before sending.",
       "defaultTitle": "New session permissions",
       "defaultNotice": "Applies when creating a project session. Existing sessions keep their permissions.",
-      "newChatDefault": "New session default",
-      "runtimeDefault": "Use Codex settings",
       "workspaceWrite": "Workspace access",
       "readOnly": "Read only",
-      "fullAccess": "Full access (current user)"
+      "fullAccess": "Full access (current user)",
+      "administratorUnavailable": "Run as administrator (root) · unavailable"
     },
     "projectSandboxNotReady": "The sandbox is unavailable for this project session.",
     "projectPermissionUnavailable": "Codex couldn’t confirm the requested session permissions.",
@@ -635,11 +634,10 @@
       "unconfirmed": "权限尚未确认。请重新选择后再发送。",
       "defaultTitle": "新会话权限",
       "defaultNotice": "创建项目会话时使用的权限模式。已有会话的权限保持不变。",
-      "newChatDefault": "新会话默认",
-      "runtimeDefault": "跟随 Codex 设置",
       "workspaceWrite": "工作区访问",
       "readOnly": "只读",
-      "fullAccess": "完全访问（当前用户）"
+      "fullAccess": "完全访问（当前用户）",
+      "administratorUnavailable": "以管理员（root）模式运行 · 暂不可用"
     },
     "projectSandboxNotReady": "此项目会话的沙箱尚未就绪。",
     "projectPermissionUnavailable": "Codex 未能确认所选的会话权限。",

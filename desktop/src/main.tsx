@@ -1028,20 +1028,18 @@ function App() {
       setModelProblem(null);
     }} />;
 
+  const permissionOptions = [
+    { value: "readOnly", label: t.sessionPermission.readOnly },
+    { value: "workspaceWrite", label: t.sessionPermission.workspaceWrite },
+    { value: "fullAccess", label: t.sessionPermission.fullAccess },
+    { value: "administrator", label: t.sessionPermission.administratorUnavailable, disabled: true },
+  ];
   const draftPermissionControl = scope?.mode !== "personalAssistant" && <SettingsSelect
-    id="draft-session-permission" label={t.sessionPermission.title} value={draftPermission ?? "inherit"}
+    id="draft-session-permission" label={t.sessionPermission.title} value={draftPermission ?? appearance?.newChatPermission ?? ""}
     disabled={!canSend || busy}
-    options={[
-      { value: "inherit", label: appearance?.newChatPermission
-        ? t.sessionPermission[appearance.newChatPermission] + " · " + t.sessionPermission.newChatDefault
-        : t.sessionPermission.runtimeDefault },
-      { value: "workspaceWrite", label: t.sessionPermission.workspaceWrite },
-      { value: "readOnly", label: t.sessionPermission.readOnly },
-      { value: "fullAccess", label: t.sessionPermission.fullAccess },
-    ]}
+    options={permissionOptions}
     onChange={value => {
       if (value === "workspaceWrite" || value === "readOnly" || value === "fullAccess") setDraftPermission(value);
-      else setDraftPermission(null);
     }} />;
 
   const firstComposer = <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
@@ -1267,14 +1265,9 @@ function App() {
             {scope?.mode === "project" && history.can_send && !archived && !turnError &&
               <div className="composer-permission">
                 <SettingsSelect id="active-session-permission" label={t.sessionPermission.title}
-                  value={visiblePendingPermission ?? history.permission ?? "unknown"}
+                  value={visiblePendingPermission ?? history.permission ?? ""}
                   disabled={visiblePermissionApplying}
-                  options={[
-                    ...(!history.permission ? [{ value: "unknown", label: t.sessionPermission.unknown }] : []),
-                    { value: "workspaceWrite", label: t.sessionPermission.workspaceWrite },
-                    { value: "readOnly", label: t.sessionPermission.readOnly },
-                    { value: "fullAccess", label: t.sessionPermission.fullAccess },
-                  ]}
+                  options={permissionOptions}
                   onChange={value => {
                     if (value !== "workspaceWrite" && value !== "readOnly" && value !== "fullAccess") return;
                     if (runningTurns.current.has(history.id)) {

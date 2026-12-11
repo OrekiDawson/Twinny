@@ -7,7 +7,7 @@ use crate::personal_workspace::{个人助理目录, 核验工作目录};
 pub fn 默认项目根目录() -> io::Result<PathBuf> {
     系统文档目录()
         .filter(|目录| 目录.is_absolute())
-        .map(|目录| 目录.join("Codex"))
+        .map(|目录| 目录.join("Twinny"))
         .ok_or_else(|| io::Error::new(ErrorKind::NotFound, "系统 Documents 目录不可用"))
 }
 
@@ -125,7 +125,11 @@ fn 项目与助理重叠(项目: &Path, 助理: &Path) -> bool {
 }
 
 pub fn 核验现有项目目录(目录: &Path) -> io::Result<PathBuf> {
-    let 助理 = 待建绝对路径(&个人助理目录::从环境解析()?.工作目录)?;
+    核验项目与助理隔离(目录, &个人助理目录::从环境解析()?.工作目录)
+}
+
+pub fn 核验项目与助理隔离(目录: &Path, 助理: &Path) -> io::Result<PathBuf> {
+    let 助理 = 待建绝对路径(助理)?;
     let 目录 = 核验工作目录(目录)?;
     if 项目与助理重叠(&目录, &助理) {
         return Err(io::Error::new(
@@ -169,7 +173,11 @@ fn 核验项目名(名称: &str) -> io::Result<()> {
 }
 
 pub fn 核验项目根目录(根: &Path) -> io::Result<PathBuf> {
-    let 助理 = 待建绝对路径(&个人助理目录::从环境解析()?.工作目录)?;
+    核验项目根与助理隔离(根, &个人助理目录::从环境解析()?.工作目录)
+}
+
+pub fn 核验项目根与助理隔离(根: &Path, 助理: &Path) -> io::Result<PathBuf> {
+    let 助理 = 待建绝对路径(助理)?;
     let 根 = 核验工作目录(根)?;
     排除个人助理目录(&根, &助理)?;
     Ok(根)
@@ -178,17 +186,25 @@ pub fn 核验项目根目录(根: &Path) -> io::Result<PathBuf> {
 pub fn 分配项目目录(
     项目根: Option<&Path>, 项目名: Option<&str>
 ) -> io::Result<PathBuf> {
+    let 助理 = 个人助理目录::从环境解析()?.工作目录;
+    分配独立项目目录(项目根, 项目名, &助理)
+}
+
+pub fn 分配独立项目目录(
+    项目根: Option<&Path>,
+    项目名: Option<&str>,
+    助理: &Path,
+) -> io::Result<PathBuf> {
     let 默认根;
     let 根 = match 项目根 {
         Some(根) => 根,
         None => {
             默认根 = 默认项目根目录()?;
-            核验工作目录(默认根.parent().expect("Codex 子目录有父目录"))?;
+            核验工作目录(默认根.parent().expect("Twinny 子目录有父目录"))?;
             &默认根
         }
     };
-    let 助理 = 个人助理目录::从环境解析()?.工作目录;
-    在根目录分配(根, 项目名, &助理)
+    在根目录分配(根, 项目名, 助理)
 }
 
 fn 在根目录分配(根: &Path, 项目名: Option<&str>, 助理: &Path) -> io::Result<PathBuf> {
@@ -270,7 +286,7 @@ mod tests {
             std::env::var_os("TWINNY_TEST_SYSTEM_DOCUMENTS").expect("需提供 Documents 验收路径");
         assert_eq!(
             默认项目根目录().unwrap(),
-            PathBuf::from(系统路径).join("Codex")
+            PathBuf::from(系统路径).join("Twinny")
         );
     }
 

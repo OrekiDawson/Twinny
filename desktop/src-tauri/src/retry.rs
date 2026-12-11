@@ -52,41 +52,37 @@ pub enum RetryOperation {
     },
 }
 
-fn desktop_domain() -> Result<PathBuf, &'static str> {
-    let domain = match std::env::var_os("CODEX_HOME") {
-        Some(path) => PathBuf::from(path),
-        None => std::env::home_dir()
-            .ok_or("domain_unavailable")?
-            .join(".codex"),
-    };
-    if !domain.is_absolute() {
-        return Err("domain_unavailable");
-    }
-    domain.canonicalize().map_err(|_| "domain_unavailable")
+#[tauri::command]
+pub async fn retry_settings(
+    operation: RetryOperation,
+    domain: tauri::State<'_, crate::RuntimeDomain>,
+) -> Result<Value, &'static str> {
+    execute_retry_settings(
+        operation,
+        domain.codex.clone(),
+        domain.profile.clone(),
+        domain.codex_binary(),
+    )
+    .await
 }
 
 #[tauri::command]
-pub async fn retry_settings(operation: RetryOperation) -> Result<Value, &'static str> {
-    let domain = desktop_domain()?;
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    execute_retry_settings(operation, domain, cwd).await
-}
-
-#[tauri::command]
-pub async fn configured_providers() -> Result<Vec<已配置供应商>, &'static str> {
-    let domain = desktop_domain()?;
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
+pub async fn configured_providers(
+    domain: tauri::State<'_, crate::RuntimeDomain>,
+) -> Result<Vec<已配置供应商>, &'static str> {
     provider_catalog::读取已配置供应商(
-        if cfg!(windows) { "codex.exe" } else { "codex" },
-        &cwd,
-        &domain,
-    ).await
+        domain.codex_binary()?,
+        &domain.profile,
+        &domain.codex,
+    )
+    .await
 }
 
 async fn execute_retry_settings(
     operation: RetryOperation,
     domain: PathBuf,
     cwd: PathBuf,
+    program: Result<PathBuf, &'static str>,
 ) -> Result<Value, &'static str> {
     let path = domain.to_str().ok_or("domain_unavailable")?.to_owned();
     let (provider, edit) = match operation {
@@ -138,13 +134,9 @@ async fn execute_retry_settings(
         }
     };
 
-    let mut process = AppServerProcess::spawn(
-        if cfg!(windows) { "codex.exe" } else { "codex" },
-        &cwd,
-        Some(&domain),
-    )
-    .await
-    .map_err(|_| "engine_unavailable")?;
+    let mut process = AppServerProcess::spawn(program?, &cwd, Some(&domain))
+        .await
+        .map_err(|_| "engine_unavailable")?;
     let initialized = tokio::time::timeout(
         Duration::from_secs(10),
         process.initialize(
@@ -243,6 +235,7 @@ stream_max_retries = 4
                 serde_json::from_value(消息).unwrap(),
                 域.clone(),
                 根.clone(),
+                Ok(crate::测试运行程序().to_owned()),
             )
         };
         let 当前 = 执行(

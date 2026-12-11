@@ -173,17 +173,16 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
           <div className="setting-controls">
             <SettingsSelect id="new-chat-permission" label={labels.sessionPermission.defaultTitle}
               description="new-chat-permission-description" disabled={!appearance || saving}
-              value={appearance?.newChatPermission ?? "inherit"}
+              value={appearance?.newChatPermission ?? ""}
               options={[
-                { value: "inherit", label: labels.sessionPermission.runtimeDefault },
                 { value: "workspaceWrite", label: labels.sessionPermission.workspaceWrite },
                 { value: "readOnly", label: labels.sessionPermission.readOnly },
                 { value: "fullAccess", label: labels.sessionPermission.fullAccess },
               ]}
-              onChange={value => void updateSettings("set_new_chat_permission", { permission: value === "inherit" ? null : value })} />
+              onChange={value => void updateSettings("set_new_chat_permission", { permission: value })} />
             <ResetSettingButton label={labels.appearance.reset} setting={labels.sessionPermission.defaultTitle}
-              atDefault={!appearance?.newChatPermission} disabled={!appearance || saving}
-              onReset={() => void updateSettings("set_new_chat_permission", { permission: null })} />
+              atDefault={appearance?.newChatPermission === appearance?.defaultNewChatPermission} disabled={!appearance || saving}
+              onReset={() => appearance && void updateSettings("set_new_chat_permission", { permission: appearance.defaultNewChatPermission })} />
           </div>
         </div>
         <div className="setting-row">

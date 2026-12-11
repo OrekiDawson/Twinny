@@ -17,7 +17,7 @@ pub struct 已配置供应商 {
 
 /// 读取官方生效配置。仅返还展示字段，连接地址、请求头及凭据留在运行时。
 pub async fn 读取已配置供应商(
-    程序: &str,
+    程序: impl AsRef<Path>,
     工作目录: &Path,
     配置域: &Path,
 ) -> Result<Vec<已配置供应商>, &'static str> {

@@ -11,6 +11,7 @@ mod launch_intent;
 mod native_menu;
 mod network;
 mod retry;
+mod runtime_domain;
 mod session_permission;
 mod session_resume;
 mod source_control;
@@ -19,6 +20,7 @@ mod window_chrome;
 mod window_layout;
 mod desktop_lifecycle;
 
+use runtime_domain::RuntimeDomain;
 use twinny_core::codex::thread_catalog::{SessionPage, 查询聊天列表};
 
 use std::time::Duration;
@@ -54,13 +56,10 @@ use twinny_core::kody_appearance::{Kody外观快照, Kody外观操作, Kody外�
 
 #[tauri::command]
 async fn kody_appearance(
-    app: tauri::AppHandle,
+    domain: tauri::State<'_, RuntimeDomain>,
     operation: Kody外观操作,
 ) -> Result<Kody外观快照, &'static str> {
-    let directory = app
-        .path()
-        .app_local_data_dir()
-        .map_err(|_| "settings_directory_unavailable")?;
+    let directory = domain.data.clone();
     tokio::task::spawn_blocking(move || {
         Kody外观存储::打开(&directory)
             .and_then(|store| store.执行(operation))
@@ -237,14 +236,17 @@ fn parse_goal(value: Value, id: &str) -> Result<Option<GoalSnapshot>, &'static s
 }
 
 #[tauri::command]
-async fn read_goal(id: String) -> Result<Option<GoalSnapshot>, &'static str> {
+async fn read_goal(id: String, domain: tauri::State<'_, RuntimeDomain>) -> Result<Option<GoalSnapshot>, &'static str> {
+    read_goal_in(&id, &domain.codex_binary()?, &domain.codex).await
+}
+
+async fn read_goal_in(id: &str, program: &std::path::Path, home: &std::path::Path) -> Result<Option<GoalSnapshot>, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+    let mut process = AppServerProcess::spawn(program, home, Some(home))
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}})).await.map_err(|_| "connection_failed")?;
-        goal_management::read(&mut process, 2, &id).await.map_err(|_| "goal_unavailable")
+        goal_management::read(&mut process, 2, id).await.map_err(|_| "goal_unavailable")
     }).await.unwrap_or(Err("timeout"));
     if process.terminate_and_wait().await.is_err() { return Err("cleanup_failed"); }
     result
@@ -539,8 +541,8 @@ fn model_settings(value: &Value) -> Option<ModelChoice> {
 }
 
 #[tauri::command]
-async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>) -> Result<SessionHistory, &'static str> {
-    let mut 历史 = resume_session_checked(id, &registry).await?;
+async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>, domain: tauri::State<'_, RuntimeDomain>) -> Result<SessionHistory, &'static str> {
+    let mut 历史 = resume_session_checked(id, &registry, Some((&domain.codex_binary()?, &domain.codex))).await?;
     if let Some(thread) = 运行时.0.lock().await.get(&历史.id) {
         历史.can_send = true;
         历史.permission = thread.已核实权限;
@@ -548,17 +550,23 @@ async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, �
     Ok(历史)
 }
 
-async fn resume_session_checked(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+async fn resume_session_checked(id: String, registry: &TurnRegistry, domain: Option<(&std::path::Path, &std::path::Path)>) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
     let _lock = registry.thread_lock(&id)?;
     if registry.read_unknown()?.contains_key(&id) { return Err("result_unknown"); }
-    resume_session_inner(id).await
+    resume_session_inner(id, domain).await
 }
 
-async fn resume_session_inner(id: String) -> Result<SessionHistory, &'static str> {
+async fn resume_session_inner(id: String, domain: Option<(&std::path::Path, &std::path::Path)>) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+    let (program, cwd, home) = match domain {
+        Some((program, home)) => (program, home.to_path_buf(), Some(home)),
+        #[cfg(test)]
+        None => (测试运行程序(), std::env::current_dir().map_err(|_| "working_directory_unavailable")?, None),
+        #[cfg(not(test))]
+        None => return Err("domain_unavailable"),
+    };
+    let mut process = AppServerProcess::spawn(program, cwd, home)
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
@@ -616,20 +624,27 @@ struct TurnDraft {
 async fn recover_turn(
     id: String, draft: Option<TurnDraft>, registry: tauri::State<'_, TurnRegistry>,
     attachments: tauri::State<'_, attachments::DraftAttachments>, window: tauri::WebviewWindow,
+    domain: tauri::State<'_, RuntimeDomain>,
 ) -> Result<SessionHistory, &'static str> {
     attachments::check_window(&window)?;
     let expected = draft.and_then(|draft| attachments.prepare(&draft.text, &draft.attachment_ids).ok());
-    let mut history = recover_turn_inner(id, &registry).await?;
+    let mut history = recover_turn_inner(id, &registry, Some((&domain.codex_binary()?, &domain.codex))).await?;
     history.recovered_draft_matches = expected.is_some() && history.recovered_user_text == expected;
     Ok(history)
 }
 
-async fn recover_turn_inner(id: String, registry: &TurnRegistry) -> Result<SessionHistory, &'static str> {
+async fn recover_turn_inner(id: String, registry: &TurnRegistry, domain: Option<(&std::path::Path, &std::path::Path)>) -> Result<SessionHistory, &'static str> {
     if id.trim().is_empty() || id.len() > 256 { return Err("invalid_session"); }
     let _lock = registry.thread_lock(&id)?;
     let turn = registry.read_unknown()?.get(&id).cloned().flatten().ok_or("result_unknown")?;
-    let cwd = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    let mut process = AppServerProcess::spawn(if cfg!(windows) { "codex.exe" } else { "codex" }, cwd, None)
+    let (program, cwd, home) = match domain {
+        Some((program, home)) => (program, home.to_path_buf(), Some(home)),
+        #[cfg(test)]
+        None => (测试运行程序(), std::env::current_dir().map_err(|_| "working_directory_unavailable")?, None),
+        #[cfg(not(test))]
+        None => return Err("domain_unavailable"),
+    };
+    let mut process = AppServerProcess::spawn(program, cwd, home)
         .await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "result_unknown")?;
@@ -756,6 +771,7 @@ struct 活动线程 {
     权限待核实: bool,
     工作目录: PathBuf,
     配置域: Option<PathBuf>,
+    程序: PathBuf,
     模型: Option<ModelChoice>,
     计划模式: bool,
 }
@@ -787,7 +803,7 @@ impl 活动线程 {
             if 选定.provider != 当前.provider {
                 return Err("modelSelectionChanged");
             }
-            let 目录模型 = model_catalog::read(模型目录程序(), &self.工作目录, self.配置域.as_deref(), Some(&当前))
+            let 目录模型 = model_catalog::read(&self.程序, &self.工作目录, self.配置域.as_deref(), Some(&当前))
                 .await.map_err(|_| "modelListUnavailable")?;
             if !目录模型.supports(选定) { return Err("modelSelectionChanged"); }
             选定.apply_to_turn(&mut 参数);
@@ -833,7 +849,8 @@ struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
 #[derive(Default)]
 struct 模型目录查询(tokio::sync::Mutex<()>);
 
-fn 模型目录程序() -> &'static std::path::Path {
+#[cfg(test)]
+fn 测试运行程序() -> &'static std::path::Path {
     std::path::Path::new(if cfg!(windows) { "codex.exe" } else { "codex" })
 }
 
@@ -841,20 +858,20 @@ fn 模型目录程序() -> &'static std::path::Path {
 async fn composer_models(
     id: Option<String>, scope: Option<ChatScope>, parent: Option<PathBuf>, window: tauri::WebviewWindow,
     运行时: tauri::State<'_, 活动聊天>, appearance: tauri::State<'_, appearance::Appearance>,
-    gate: tauri::State<'_, 模型目录查询>,
+    gate: tauri::State<'_, 模型目录查询>, domain: tauri::State<'_, RuntimeDomain>,
 ) -> Result<ModelCatalog, &'static str> {
     attachments::check_window(&window)?;
     let _request = gate.0.try_lock().map_err(|_| "modelListUnavailable")?;
-    let (path, domain, model) = if let Some(id) = id {
+    let (path, profile, program, model) = if let Some(id) = id {
         let active = 运行时.0.lock().await;
         let thread = active.get(&id).ok_or("modelListUnavailable")?;
         let model = thread.模型.clone().ok_or("modelListUnavailable")?;
-        (thread.工作目录.clone(), thread.配置域.clone(), Some(model))
+        (thread.工作目录.clone(), thread.配置域.clone(), thread.程序.clone(), Some(model))
     } else {
         let path = match scope {
-            Some(ChatScope::Project { directory }) => chat_scope_directory(ChatScope::Project { directory }).await?,
+            Some(ChatScope::Project { directory }) => chat_scope_directory(ChatScope::Project { directory }, &domain).await?,
             Some(ChatScope::PersonalAssistant) => {
-                personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?.工作目录
+                personal_workspace::个人助理目录::独立配置域(&domain.profile).工作目录
             }
             None => parent.or(appearance.project_root()?)
                 .or_else(|| twinny_core::project_directory::默认项目根目录().ok())
@@ -872,9 +889,9 @@ async fn composer_models(
             }
             Err("modelListUnavailable")
         }).await.map_err(|_| "modelListUnavailable")??;
-        (path, None, None)
+        (path, Some(domain.codex.clone()), domain.codex_binary()?, None)
     };
-    model_catalog::read(模型目录程序(), &path, domain.as_deref(), model.as_ref())
+    model_catalog::read(&program, &path, profile.as_deref(), model.as_ref())
         .await.map_err(|_| "modelListUnavailable")
 }
 
@@ -906,8 +923,8 @@ async fn send_turn(
         return Err("permission_unconfirmed");
     }
     if let Some(现行权限) = 线程.助理权限 {
-        let 设置权限 = personal_workspace::个人助理目录::从环境解析()
-            .and_then(|路径| 路径.读取权限());
+        let scope = app.state::<RuntimeDomain>();
+        let 设置权限 = personal_workspace::个人助理目录::独立配置域(&scope.profile).读取权限();
         if !matches!(设置权限, Ok(选择) if 选择 == 现行权限) {
             线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
             return Err("assistant_permission_changed");
@@ -1133,11 +1150,11 @@ enum ChatScope {
     Project { directory: PathBuf },
 }
 
-async fn chat_scope_directory(scope: ChatScope) -> Result<PathBuf, &'static str> {
+async fn chat_scope_directory(scope: ChatScope, domain: &RuntimeDomain) -> Result<PathBuf, &'static str> {
+    let assistant = personal_workspace::个人助理目录::独立配置域(&domain.profile);
     tokio::task::spawn_blocking(move || match scope {
-        ChatScope::PersonalAssistant => personal_workspace::个人助理目录::从环境解析()
-            .and_then(|paths| paths.准备工作目录()),
-        ChatScope::Project { directory } => twinny_core::project_directory::核验现有项目目录(&directory),
+        ChatScope::PersonalAssistant => assistant.准备工作目录(),
+        ChatScope::Project { directory } => twinny_core::project_directory::核验项目与助理隔离(&directory, &assistant.工作目录),
     })
     .await
     .map_err(|_| "working_directory_unavailable")?
@@ -1155,9 +1172,9 @@ fn directory_error(error: std::io::Error) -> &'static str {
 }
 
 #[tauri::command]
-async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<String>, archived: Option<bool>) -> Result<SessionPage, &'static str> {
-    let directory = chat_scope_directory(scope).await?;
-    let mut page = 查询聊天列表(Some(directory), cursor, search, archived.unwrap_or(false)).await?;
+async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<String>, archived: Option<bool>, domain: tauri::State<'_, RuntimeDomain>) -> Result<SessionPage, &'static str> {
+    let directory = chat_scope_directory(scope, &domain).await?;
+    let mut page = 查询聊天列表(&domain.codex_binary()?, &domain.codex, Some(directory), cursor, search, archived.unwrap_or(false)).await?;
     for session in &mut page.sessions {
         let length = attachments::prompt_preview(&session.preview).len();
         session.preview.truncate(length);
@@ -1166,10 +1183,10 @@ async fn scoped_chats(scope: ChatScope, cursor: Option<String>, search: Option<S
 }
 
 #[tauri::command]
-async fn pick_project(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+async fn pick_project(window: tauri::WebviewWindow, title: String, domain: tauri::State<'_, RuntimeDomain>) -> Result<Option<PathBuf>, &'static str> {
     if window.label() != "main" { return Err("invalid_window"); }
     let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
-    chat_scope_directory(ChatScope::Project { directory }).await.map(Some)
+    chat_scope_directory(ChatScope::Project { directory }, &domain).await.map(Some)
 }
 
 async fn select_directory(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
@@ -1181,10 +1198,11 @@ async fn select_directory(window: tauri::WebviewWindow, title: String) -> Result
 }
 
 #[tauri::command]
-async fn pick_project_parent(window: tauri::WebviewWindow, title: String) -> Result<Option<PathBuf>, &'static str> {
+async fn pick_project_parent(window: tauri::WebviewWindow, title: String, domain: tauri::State<'_, RuntimeDomain>) -> Result<Option<PathBuf>, &'static str> {
     if window.label() != "main" { return Err("invalid_window"); }
     let Some(directory) = select_directory(window, title).await? else { return Ok(None); };
-    tokio::task::spawn_blocking(move || twinny_core::project_directory::核验项目根目录(&directory))
+    let assistant = personal_workspace::个人助理目录::独立配置域(&domain.profile);
+    tokio::task::spawn_blocking(move || twinny_core::project_directory::核验项目根与助理隔离(&directory, &assistant.工作目录))
         .await.map_err(|_| "working_directory_unavailable")?.map(Some).map_err(directory_error)
 }
 
@@ -1192,13 +1210,15 @@ async fn pick_project_parent(window: tauri::WebviewWindow, title: String) -> Res
 async fn allocate_project(
     window: tauri::WebviewWindow,
     appearance: tauri::State<'_, appearance::Appearance>,
+    domain: tauri::State<'_, RuntimeDomain>,
     parent: Option<PathBuf>,
     name: Option<String>,
 ) -> Result<PathBuf, &'static str> {
     if window.label() != "main" { return Err("invalid_window"); }
     let root = parent.or(appearance.project_root()?);
+    let assistant = personal_workspace::个人助理目录::独立配置域(&domain.profile);
     tokio::task::spawn_blocking(move || {
-        twinny_core::project_directory::分配项目目录(root.as_deref(), name.as_deref()).map_err(|error| {
+        twinny_core::project_directory::分配独立项目目录(root.as_deref(), name.as_deref(), &assistant.工作目录).map_err(|error| {
             if root.is_none() && matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotADirectory) {
                 "project_default_unavailable"
             } else {
@@ -1211,10 +1231,11 @@ async fn allocate_project(
 #[tauri::command]
 async fn assistant_permission(
     window: tauri::WebviewWindow, permission: Option<个人助理权限>,
+    domain: tauri::State<'_, RuntimeDomain>,
 ) -> Result<Value, &'static str> {
     attachments::check_window(&window)?;
+    let 路径 = personal_workspace::个人助理目录::独立配置域(&domain.profile);
     tokio::task::spawn_blocking(move || -> std::io::Result<_> {
-        let 路径 = personal_workspace::个人助理目录::从环境解析()?;
         if let Some(权限) = permission {
             路径.保存权限(权限)?;
         }
@@ -1227,6 +1248,7 @@ async fn assistant_permission(
 #[tauri::command]
 async fn new_chat(
     scope: ChatScope, model: Option<ModelChoice>, permission: Option<个人助理权限>, window: tauri::WebviewWindow,
+    domain: tauri::State<'_, RuntimeDomain>,
     运行时: tauri::State<'_, 活动聊天>, app: tauri::AppHandle,
 ) -> Result<SessionHistory, &'static str> {
     attachments::check_window(&window)?;
@@ -1235,31 +1257,31 @@ async fn new_chat(
     let 项目权限 = if matches!(&scope, ChatScope::Project { .. }) {
         match permission {
             Some(permission) => Some(permission),
-            None => app.state::<appearance::Appearance>().新会话权限()?,
+            None => Some(app.state::<appearance::Appearance>().新会话权限()?),
         }
     } else {
         None
     };
-    let (目录, 助理权限) = 准备聊天范围(scope).await?;
-    let (mut 历史, 线程) = 创建活动线程(目录, None, 助理权限, 项目权限, model.as_ref()).await?;
+    let (目录, 助理权限) = 准备聊天范围(scope, &domain).await?;
+    let (mut 历史, 线程) = 创建活动线程(目录, &domain.codex_binary()?, Some(&domain.codex), 助理权限, 项目权限, model.as_ref()).await?;
     历史.can_send = true;
     运行时.0.lock().await.insert(历史.id.clone(), 线程);
     Ok(历史)
 }
 
-async fn 准备聊天范围(scope: ChatScope) -> Result<(PathBuf, Option<个人助理权限>), &'static str> {
+async fn 准备聊天范围(scope: ChatScope, domain: &RuntimeDomain) -> Result<(PathBuf, Option<个人助理权限>), &'static str> {
+    let 路径 = personal_workspace::个人助理目录::独立配置域(&domain.profile);
     match scope {
-        ChatScope::PersonalAssistant => tokio::task::spawn_blocking(|| {
-            let 路径 = personal_workspace::个人助理目录::从环境解析().map_err(directory_error)?;
+        ChatScope::PersonalAssistant => tokio::task::spawn_blocking(move || {
             let 权限 = 路径.读取权限().map_err(|_| "assistant_permission_unavailable")?;
             Ok::<_, &'static str>((路径.准备工作目录().map_err(directory_error)?, Some(权限)))
         }).await.map_err(|_| "working_directory_unavailable")?,
-        项目 => Ok((chat_scope_directory(项目).await?, None)),
+        项目 => Ok((chat_scope_directory(项目, domain).await?, None)),
     }
 }
 
 async fn 创建活动线程(
-    directory: PathBuf, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
+    directory: PathBuf, program: &std::path::Path, codex_home: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
     项目权限: Option<个人助理权限>, selection: Option<&ModelChoice>,
 ) -> Result<(SessionHistory, 活动线程), &'static str> {
     let 选定权限 = 助理权限.or(项目权限);
@@ -1269,13 +1291,13 @@ async fn 创建活动线程(
         json!({"cwd": directory.to_str().ok_or("directory_invalid")?})
     };
     if let Some(selection) = selection {
-        let catalog = model_catalog::read(模型目录程序(), &directory, codex_home, None)
+        let catalog = model_catalog::read(program, &directory, codex_home, None)
             .await.map_err(|_| "modelListUnavailable")?;
         if !catalog.supports(selection) { return Err("modelSelectionChanged"); }
         selection.apply_to_thread(&mut 参数).map_err(|_| "modelSelectionChanged")?;
     }
     let mut process = AppServerProcess::spawn(
-        if cfg!(windows) { "codex.exe" } else { "codex" }, &directory, codex_home
+        program, &directory, codex_home
     ).await.map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny-desktop","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))
@@ -1310,7 +1332,7 @@ async fn 创建活动线程(
         Ok(历史) => {
             let 模型 = 历史.model_settings.clone();
             let 已核实权限 = 历史.permission;
-            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 已核实权限, 权限待核实: false, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 模型, 计划模式: false }))
+            Ok((历史, 活动线程 { 进程: process, 请求编号: 4, 助理权限, 已核实权限, 权限待核实: false, 工作目录: directory, 配置域: codex_home.map(std::path::Path::to_path_buf), 程序: program.to_owned(), 模型, 计划模式: false }))
         }
         Err(错误) => {
             process.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
@@ -1323,14 +1345,14 @@ async fn 创建活动线程(
 async fn new_chat_in(
     目录: PathBuf, codex目录: Option<&std::path::Path>, 助理权限: Option<个人助理权限>,
 ) -> Result<SessionHistory, &'static str> {
-    let (历史, mut 线程) = 创建活动线程(目录, codex目录, 助理权限, None, None).await?;
+    let (历史, mut 线程) = 创建活动线程(目录, 测试运行程序(), codex目录, 助理权限, None, None).await?;
     线程.进程.terminate_and_wait().await.map_err(|_| "cleanup_failed")?;
     Ok(历史)
 }
 
 #[tauri::command]
-async fn list_sessions(cursor: Option<String>) -> Result<SessionPage, &'static str> {
-    查询聊天列表(None, cursor, None, false).await
+async fn list_sessions(cursor: Option<String>, domain: tauri::State<'_, RuntimeDomain>) -> Result<SessionPage, &'static str> {
+    查询聊天列表(&domain.codex_binary()?, &domain.codex, None, cursor, None, false).await
 }
 
 #[cfg(test)]
@@ -1457,7 +1479,7 @@ fn main() {
     #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=cold_read"]
     async fn cold_session_read_does_not_resume() {
         use super::*;
-        let history = resume_session_inner("fixture-session".into()).await.unwrap();
+        let history = resume_session_inner("fixture-session".into(), None).await.unwrap();
         assert_eq!(history.id, "fixture-session");
         assert_eq!(history.status.as_deref(), Some("notLoaded"));
     }
@@ -1541,7 +1563,8 @@ fn main() {
         assert!(parse_goal(empty, &id).unwrap().is_none());
         process.request(4, "thread/goal/set", json!({"threadId":id,"objective":"Isolated desktop goal test"})).await.unwrap();
         process.terminate_and_wait().await.unwrap();
-        let goal = read_goal(id).await.unwrap().unwrap();
+        let home = PathBuf::from(std::env::var_os("CODEX_HOME").expect("isolated CODEX_HOME"));
+        let goal = read_goal_in(&id, 测试运行程序(), &home).await.unwrap().unwrap();
         assert_eq!(goal.objective, "Isolated desktop goal test");
         assert_eq!(goal.status, "active");
         assert_eq!(goal.time_used_seconds, Some(0));
@@ -1561,9 +1584,10 @@ fn main() {
     #[tokio::test]
     #[ignore = "requires fixture codex.exe on PATH and TWINNY_FIXTURE_MODE=pages"]
     async fn requests_next_session_page() {
-        let first = list_sessions(None).await.unwrap();
+        let home = std::env::temp_dir();
+        let first = 查询聊天列表(测试运行程序(), &home, None, None, None, false).await.unwrap();
         assert_eq!(first.sessions[0].id, "first");
-        let second = list_sessions(first.next_cursor).await.unwrap();
+        let second = 查询聊天列表(测试运行程序(), &home, None, first.next_cursor, None, false).await.unwrap();
         assert_eq!(second.sessions[0].id, "second");
         assert!(second.next_cursor.is_none());
     }
@@ -1678,7 +1702,7 @@ fn main() {
         let lease = registry.begin("unknown-thread").unwrap();
         lease.mark_unknown().unwrap();
         drop(lease);
-        assert!(matches!(resume_session_checked("unknown-thread".into(), &registry).await, Err("result_unknown")));
+        assert!(matches!(resume_session_checked("unknown-thread".into(), &registry, None).await, Err("result_unknown")));
         assert!(matches!(registry.begin("unknown-thread"), Err("result_unknown")));
         std::fs::remove_file(path).unwrap();
     }
@@ -1687,10 +1711,10 @@ fn main() {
     #[ignore = "requires an isolated CODEX_HOME with a real persisted session"]
     async fn resumes_real_session_and_reports_missing_session() {
         let id = std::env::var("TWINNY_TEST_SESSION_ID").expect("isolated test session id");
-        let history = resume_session_inner(id.clone()).await.expect("real session resumes");
+        let history = resume_session_inner(id.clone(), None).await.expect("real session resumes");
         assert_eq!(history.id, id);
         assert!(history.entries.iter().any(|entry| entry.text == "isolated smoke test"));
-        assert!(resume_session_inner("00000000-0000-0000-0000-000000000000".into()).await.is_err());
+        assert!(resume_session_inner("00000000-0000-0000-0000-000000000000".into(), None).await.is_err());
     }
 
     #[tokio::test]
@@ -1710,7 +1734,7 @@ fn main() {
                 lease.mark_unknown().unwrap();
                 lease.record_turn(&turn_id).unwrap();
             }
-            let 结果 = recover_turn_inner(id.clone(), &registry).await;
+            let 结果 = recover_turn_inner(id.clone(), &registry, None).await;
             match 预期 {
                 Some(终态) => {
                     let 历史 = 结果.expect("persisted terminal turn");
@@ -1765,7 +1789,7 @@ fn main() {
         lease.mark_unknown().unwrap();
         lease.record_turn("fixture-turn").unwrap();
         drop(lease);
-        let history = recover_turn_inner("fixture-session".into(), &registry).await.unwrap();
+        let history = recover_turn_inner("fixture-session".into(), &registry, None).await.unwrap();
         assert_eq!(history.recovered_turn_status.as_deref(), Some("failed"));
         assert!(history.entries.iter().any(|entry| entry.kind == "error" && entry.problem.is_some()));
         assert!(registry.begin("fixture-session").is_ok());
@@ -1848,15 +1872,12 @@ fn main() {
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .setup(move |app| {
             window_chrome::install(app.handle());
-            let directory = app.path().app_local_data_dir()?;
-            std::fs::create_dir_all(&directory)?;
-            let parent = directory.parent().ok_or_else(|| std::io::Error::other("data directory unavailable"))?;
-            let directories = [parent.join("com.twinny.desktop"), parent.join("com.twinny.desktop.candidate")];
-            for directory in &directories { std::fs::create_dir_all(directory)?; }
-            let registry = TurnRegistry::load_many(directories.iter().map(|path| path.join("turn-journal.jsonl")).collect())
+            let domain = RuntimeDomain::open(app.handle())?;
+            let registry = TurnRegistry::load_many(vec![domain.codex.join("turn-journal.jsonl")])
                 .map_err(std::io::Error::other)?;
             app.manage(registry);
-            let appearance = appearance::Appearance::load(&directory)?;
+            let appearance = appearance::Appearance::load(&domain.config, domain.legacy_appearance.as_deref())?;
+            app.manage(domain);
             appearance.apply(app.handle())?;
             app.manage(appearance);
             #[cfg(windows)]

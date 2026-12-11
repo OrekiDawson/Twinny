@@ -15,11 +15,10 @@ fn device_directory(window: &tauri::WebviewWindow) -> Result<PathBuf, &'static s
             .then_some(path)
             .ok_or("trust_unavailable");
     }
-    window
-        .path()
-        .app_local_data_dir()
-        .map(|path| path.join("agent-link"))
-        .map_err(|_| "trust_unavailable")
+    Ok(window
+        .state::<crate::RuntimeDomain>()
+        .data
+        .join("agent-link"))
 }
 
 #[tauri::command]

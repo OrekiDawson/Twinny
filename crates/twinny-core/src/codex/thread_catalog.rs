@@ -1,4 +1,7 @@
-use std::{path::PathBuf, time::Duration};
+use std::{
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use serde_json::{Value, json};
 
@@ -18,6 +21,8 @@ pub struct SessionPage {
 }
 
 pub async fn 查询聊天列表(
+    program: &Path,
+    domain: &Path,
     cwd: Option<PathBuf>,
     cursor: Option<String>,
     search: Option<String>,
@@ -32,14 +37,9 @@ pub async fn 查询聊天列表(
     if search.as_ref().is_some_and(|v| v.len() > 2048) {
         return Err("invalid_input");
     }
-    let launch_directory = std::env::current_dir().map_err(|_| "working_directory_unavailable")?;
-    let mut process = AppServerProcess::spawn(
-        if cfg!(windows) { "codex.exe" } else { "codex" },
-        launch_directory,
-        None,
-    )
-    .await
-    .map_err(|_| "engine_unavailable")?;
+    let mut process = AppServerProcess::spawn(program, domain, Some(domain))
+        .await
+        .map_err(|_| "engine_unavailable")?;
     let result = tokio::time::timeout(Duration::from_secs(30), async {
         process.initialize(1, json!({"clientInfo":{"name":"twinny","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await.map_err(|_| "connection_failed")?;
         let mut params = json!({"limit": 50, "cursor": cursor, "sourceKinds": ["cli", "vscode", "exec", "appServer", "unknown"]});

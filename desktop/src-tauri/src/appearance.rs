@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, Theme, WebviewWindow, WindowEvent};
+use twinny_core::personal_workspace::{个人助理权限, 个人助理目录};
 
 const CHANGE_EVENT: &str = "twinny:appearance-changed";
 
@@ -82,13 +83,33 @@ impl ThemePreference {
     }
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+pub(crate) const 默认新会话权限: 个人助理权限 = 个人助理权限::工作区写入;
+
+fn 读取新会话权限<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<个人助理权限, D::Error> {
+    Ok(Option::deserialize(deserializer)?.unwrap_or(默认新会话权限))
+}
+
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 struct Preferences {
     theme: ThemePreference,
     language: LanguagePreference,
     project_root: Option<PathBuf>,
-    new_chat_permission: Option<twinny_core::personal_workspace::个人助理权限>,
+    #[serde(deserialize_with = "读取新会话权限")]
+    new_chat_permission: 个人助理权限,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            theme: ThemePreference::default(),
+            language: LanguagePreference::default(),
+            project_root: None,
+            new_chat_permission: 默认新会话权限,
+        }
+    }
 }
 
 pub struct Appearance {
@@ -108,7 +129,8 @@ pub struct ThemeState {
     locale: &'static str,
     project_root: Option<PathBuf>,
     project_root_is_default: bool,
-    new_chat_permission: Option<twinny_core::personal_workspace::个人助理权限>,
+    new_chat_permission: 个人助理权限,
+    default_new_chat_permission: 个人助理权限,
 }
 
 fn 项目根目录显示路径(path: PathBuf) -> PathBuf {
@@ -136,9 +158,18 @@ fn 项目根目录显示路径(path: PathBuf) -> PathBuf {
 }
 
 impl Appearance {
-    pub fn load(directory: &Path) -> io::Result<Self> {
-        let path = directory.join("desktop-appearance.json");
-        let preferences = match fs::read(&path) {
+    pub fn load(directory: &Path, legacy: Option<&Path>) -> io::Result<Self> {
+        let filename = "desktop-appearance.json";
+        let path = directory.join(filename);
+        let content = fs::read(&path).or_else(|error| {
+            if error.kind() == io::ErrorKind::NotFound
+                && let Some(legacy) = legacy
+            {
+                return fs::read(legacy.join(filename));
+            }
+            Err(error)
+        });
+        let preferences = match content {
             Ok(content) => serde_json::from_slice(&content).map_err(io::Error::other)?,
             Err(error) if error.kind() == io::ErrorKind::NotFound => Preferences::default(),
             Err(error) => return Err(error),
@@ -200,9 +231,7 @@ impl Appearance {
         Ok(())
     }
 
-    pub(crate) fn 新会话权限(
-        &self,
-    ) -> Result<Option<twinny_core::personal_workspace::个人助理权限>, &'static str> {
+    pub(crate) fn 新会话权限(&self) -> Result<个人助理权限, &'static str> {
         Ok(self.偏好快照()?.new_chat_permission)
     }
 }
@@ -261,6 +290,7 @@ pub async fn theme_state(
         default_language: LanguagePreference::default(),
         locale: preferences.language.locale(&system_locale),
         new_chat_permission: preferences.new_chat_permission,
+        default_new_chat_permission: 默认新会话权限,
         project_root_is_default: preferences.project_root.is_none(),
         project_root: preferences
             .project_root
@@ -278,7 +308,7 @@ pub async fn theme_state(
 pub async fn set_new_chat_permission(
     app: AppHandle,
     window: WebviewWindow,
-    permission: Option<twinny_core::personal_workspace::个人助理权限>,
+    permission: 个人助理权限,
 ) -> Result<(), &'static str> {
     super::attachments::check_window(&window)?;
     let writer = app.clone();
@@ -305,8 +335,12 @@ pub async fn set_project_root(
             let Some(directory) = super::select_directory(window, title).await? else {
                 return Ok(());
             };
+            let assistant =
+                个人助理目录::独立配置域(&app.state::<crate::RuntimeDomain>().profile).工作目录;
             tokio::task::spawn_blocking(move || {
-                twinny_core::project_directory::核验项目根目录(&directory)?;
+                twinny_core::project_directory::核验项目根与助理隔离(
+                    &directory, &assistant,
+                )?;
                 Ok::<_, io::Error>(directory)
             })
             .await
@@ -385,14 +419,23 @@ pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
 
 #[cfg(test)]
 mod tests {
-    use super::{LanguagePreference, Preferences, ThemePreference};
+    use super::{
+        LanguagePreference, Preferences, ThemePreference, 个人助理权限, 默认新会话权限
+    };
 
     #[test]
     fn 旧外观配置保留主题并继承系统语言() {
         let preferences: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert_eq!(preferences.theme, ThemePreference::Light);
         assert_eq!(preferences.language, LanguagePreference::System);
-        assert!(preferences.new_chat_permission.is_none());
+        assert_eq!(preferences.new_chat_permission, 默认新会话权限);
+        for (json, expected) in [
+            (r#"{"new_chat_permission":null}"#, 默认新会话权限),
+            (r#"{"new_chat_permission":"readOnly"}"#, 个人助理权限::只读),
+        ] {
+            let 配置: Preferences = serde_json::from_str(json).unwrap();
+            assert_eq!(配置.new_chat_permission, expected);
+        }
         assert_eq!(preferences.language.locale("zh-Hans-SG"), "zh-CN");
         assert_eq!(preferences.language.locale("zh-Hant-TW"), "en-US");
         assert_eq!(preferences.language.locale("ja-JP"), "en-US");

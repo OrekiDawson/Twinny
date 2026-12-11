@@ -57,6 +57,9 @@ pub async fn open_launch_target(
     let Some(目标) = 目标 else {
         return Ok(None);
     };
+    let assistant = twinny_core::personal_workspace::个人助理目录::独立配置域(
+        &window.state::<crate::RuntimeDomain>().profile,
+    );
     tokio::task::spawn_blocking(move || {
         let 属性 = 目标.metadata().map_err(crate::directory_error)?;
         let (目录, 文件) = if 属性.is_file() {
@@ -68,7 +71,7 @@ pub async fn open_launch_target(
         } else {
             (目标.as_path(), None)
         };
-        let 目录 = twinny_core::project_directory::核验现有项目目录(目录)
+        let 目录 = twinny_core::project_directory::核验项目与助理隔离(目录, &assistant.工作目录)
             .map_err(crate::directory_error)?;
         let (attachments, attachment_error) = match 文件 {
             Some(文件) => match window.state::<DraftAttachments>().attach(vec![文件]) {

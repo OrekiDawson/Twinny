@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { Icon } from "./Icon";
 import { isCompositionKey } from "./composition";
 
-type Option = { value: string; label: string };
+type Option = { value: string; label: string; disabled?: boolean };
 
 export function SettingsSelect({ id, label, value, options, disabled, description, onChange }: {
   id: string; label: string; value: string; options: Option[]; disabled?: boolean;
@@ -19,7 +19,7 @@ export function SettingsSelect({ id, label, value, options, disabled, descriptio
     if (!open) return;
     const panel = menu.current;
     (panel?.querySelector<HTMLButtonElement>('[aria-selected="true"]') ??
-      panel?.querySelector<HTMLButtonElement>("button"))?.focus({ preventScroll: true });
+      panel?.querySelector<HTMLButtonElement>("button:not(:disabled)"))?.focus({ preventScroll: true });
     function outside(event: PointerEvent) {
       if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
     }
@@ -50,7 +50,7 @@ export function SettingsSelect({ id, label, value, options, disabled, descriptio
         close();
         return;
       }
-      const choices = [...(menu.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])];
+      const choices = [...(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
       if (!choices.length) return;
       const active = choices.findIndex(choice => choice === document.activeElement);
       const next = event.key === "Home" ? 0 : event.key === "End" ? choices.length - 1
@@ -69,7 +69,7 @@ export function SettingsSelect({ id, label, value, options, disabled, descriptio
     </button>
     {open && !disabled && <div ref={menu} id={menuId} role="listbox" aria-label={label} className="settings-select-list">
       {options.map(option => <button key={option.value} type="button" role="option" tabIndex={-1}
-        aria-selected={option.value === value} className="quiet-button"
+        aria-selected={option.value === value} disabled={option.disabled} className="quiet-button"
         onClick={() => { close(); if (option.value !== value) onChange(option.value); }}>
         <span className="button-label">{option.label}</span>
       </button>)}

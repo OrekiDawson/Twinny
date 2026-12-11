@@ -16,7 +16,8 @@ export type ThemeState = {
   locale: Locale;
   projectRoot: string | null;
   projectRootIsDefault: boolean;
-  newChatPermission: SessionPermission | null;
+  newChatPermission: SessionPermission;
+  defaultNewChatPermission: SessionPermission;
 };
 
 export function useAppearance() {

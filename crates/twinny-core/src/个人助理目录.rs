@@ -92,6 +92,13 @@ pub struct 个人助理目录 {
 }
 
 impl 个人助理目录 {
+    pub fn 独立配置域(数据目录: &Path) -> Self {
+        Self {
+            工作目录: 数据目录.join("workspace"),
+            数据目录: 数据目录.to_path_buf(),
+        }
+    }
+
     /// 跟随实际账户主目录，解析当前进程的 Twinny 路径覆盖。
     pub fn 从环境解析() -> io::Result<Self> {
         Self::解析(
