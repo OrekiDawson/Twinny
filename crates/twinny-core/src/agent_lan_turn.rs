@@ -498,6 +498,7 @@ impl 运行宿主 {
         文件: Arc<回执文件>,
         mut 待持久化: mpsc::UnboundedReceiver<控制回执>,
     ) -> io::Result<()> {
+        let mut 未保存 = None;
         while let Some(首项) = 待持久化.recv().await {
             let mut 批次 = vec![首项];
             for 尝试 in 1..=回执写入次数 {
@@ -506,27 +507,41 @@ impl 运行宿主 {
                 }
                 let 文件 = 文件.clone();
                 let 本次 = 批次.clone();
-                let 结果 = tokio::task::spawn_blocking(move || -> io::Result<()> {
+                let 结果 = tokio::task::spawn_blocking(move || -> io::Result<bool> {
                     let (_锁, mut 记录) = 文件.加锁读取::<回执>()?;
+                    let mut 有缺失 = false;
+                    let mut 有更新 = false;
                     for (身份, 状态) in 本次 {
-                        let 项 = 记录
-                            .iter_mut()
-                            .find(|项| 项.控制 && 项.身份 == 身份)
-                            .ok_or(io::ErrorKind::NotFound)?;
-                        项.状态 = 状态;
+                        if let Some(项) = 记录.iter_mut().find(|项| 项.控制 && 项.身份 == 身份)
+                        {
+                            项.状态 = 状态;
+                            有更新 = true;
+                        } else {
+                            有缺失 = true;
+                        }
                     }
-                    文件.保存(&记录)
+                    if 有更新 {
+                        文件.保存(&记录)?;
+                    }
+                    Ok(有缺失)
                 })
                 .await
-                .map_err(io::Error::other)?;
+                .unwrap_or_else(|错误| Err(io::Error::other(错误)));
                 match 结果 {
-                    Ok(()) => break,
-                    Err(错误) if 尝试 == 回执写入次数 => return Err(错误),
+                    Ok(有缺失) => {
+                        if 有缺失 {
+                            未保存.get_or_insert_with(|| io::ErrorKind::NotFound.into());
+                        }
+                        break;
+                    }
+                    Err(错误) if 尝试 == 回执写入次数 => {
+                        未保存.get_or_insert(错误);
+                    }
                     Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
                 }
             }
         }
-        Ok(())
+        未保存.map_or(Ok(()), Err)
     }
 
     async fn 记录控制结果(
@@ -1124,9 +1139,28 @@ mod tests {
             宿主.预留(&任务, [1; 32], 请求类别::运行, true, None).await,
             Ok(None)
         ));
+        let 有效控制 = 操作身份 {
+            请求: "known-control".into(),
+            ..任务.clone()
+        };
+        assert!(matches!(
+            宿主
+                .预留(
+                    &有效控制,
+                    [2; 32],
+                    请求类别::插话,
+                    true,
+                    Some(任务.请求.clone())
+                )
+                .await,
+            Ok(None)
+        ));
         let (发送, 接收) = mpsc::unbounded_channel();
         发送
             .send((控制.clone(), 状态::Steered("turn".into())))
+            .unwrap();
+        发送
+            .send((有效控制.clone(), 状态::Steered("turn".into())))
             .unwrap();
         drop(发送);
         let 写入 = tokio::spawn(运行宿主::批量写入控制回执状态(
@@ -1143,6 +1177,10 @@ mod tests {
             .unwrap_err();
         assert_eq!(错误.kind(), io::ErrorKind::NotFound);
         assert_eq!(宿主.查询(控制).await, QueryReply::AccessDenied);
+        assert_eq!(
+            宿主.查询(有效控制.clone()).await,
+            状态回执(&有效控制, 状态::Steered("turn".into()))
+        );
         let QueryReply::Completed(任务状态) = 宿主.查询(任务.clone()).await else {
             panic!("缺少任务终态");
         };
