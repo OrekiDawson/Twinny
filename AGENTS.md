@@ -35,7 +35,7 @@
 
 ## Git、CI、Kody 与持续交付
 
-- PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。双项目按各自[仓库额度](docs/policies/development.md#双项目总控与真实项目驱动开发)调度，依赖更新见[依赖维护](docs/policies/ci-release.md#依赖维护)。
+- PR 具有单一交付目标、验收、依赖和非目标，按真实首次创建时间执行范围锁定及 2/4 小时收口。Twinny 常态最多 3 个开放 PR，有明确独立并行需求时硬上限为 5 个。达到硬上限即冻结新增或重新打开；超额自动进入强制收口，暂停新增功能及非必要重构。双项目按各自[仓库额度](docs/policies/development.md#双项目总控与真实项目驱动开发)调度，依赖更新见[依赖维护](docs/policies/ci-release.md#依赖维护)。
 - 合并时核验最新 HEAD 的 CI、Rust、Socket 和真实验收，按发行规则确认 GitHub Kody 审查覆盖当前有效差异。Kody 工作台依赖 [Rust 核验的独立审查证据](docs/architecture/twinny.md#kody-命令交付与验收)。重要 GUI 使用独立 UI/UX 专项复审。见 [CI 与发行](docs/policies/ci-release.md)、[规则快照](docs/kody-rules.md) 和 [分支保护](docs/main分支保护验收.md)。
 
 - Git 与 GitHub（gh）在 GUI 中合为同一个「GitHub」工作台。左栏以 Lucide 风格 GitHub 线框图标进入（复用共享组件，24×24 视框、2 px 描边、圆形线端及圆角连接、currentColor；授权及正式品牌场景使用符合官方规范的标记），中央按当前项目、工作树和分支显示文件状态、Diff、暂存/取消暂存、中文提交、分支切换与创建、fetch/pull/push、PR、CI 与工作树管理；复用真实 Git/gh 执行链，写后刷新并隔离并发操作。分别检测 Git、gh 的安装、版本、路径和 gh 认证；缺失时提供一键安装所需或全部缺失工具，优先系统包管理器与官方来源，显示真实后台进度、权限提示、失败原因与重试，安装后重新探测并立即可用，无黑框、不要求重启 Twinny、不无故修改系统 PATH。登录与安装分离，复用用户已授权的 gh 认证，不自动获取更高权限。无远端、离线、未认证或检测失败仅在依赖对应能力的局部入口提示，不出现全局阻断横幅，普通会话、本地 Git 和无 Git 项目继续可用。
