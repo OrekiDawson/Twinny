@@ -19,14 +19,23 @@ $状态筛选 = '.variables[] | select(.name == "TWINNY_PR_CLOSEOUT_V1") | .valu
 $硬上限 = 5
 $行数上限 = 1500
 $文件上限 = 30
-# .github/pr-closeout-window.json 在已发布授权修订中的 Git 对象编号。
-$拆分授权对象 = '83ebe82cc9a0943f681af56ff033cae1acb02f5d'
+$拆分授权筛选 = '.variables[] | select(.name == "TWINNY_PR_SPLIT_AUTHORIZATION_V1") | .value'
 $拆分截止时间 = [DateTimeOffset]::new(2026, 12, 13, 11, 0, 0, [TimeSpan]::Zero)
 $完整提交格式 = '^[0-9a-f]{40}$'
 
+function 读取拆分授权对象 {
+    $对象 = gh api 'repos/OrekiDawson/Twinny/actions/variables' --hostname github.com --paginate --jq $拆分授权筛选
+    if ($LASTEXITCODE -ne 0 -or ($对象 -and $对象 -cnotmatch $完整提交格式)) {
+        throw '无法核实 GitHub 上当前生效的拆分授权。'
+    }
+    return $对象
+}
+
 function 读取拆分授权([DateTimeOffset]$现在) {
     if ($现在 -ge $拆分截止时间) { return $null }
-    # 固定到已发布的授权记录，候选工作树不能自行改写配额或登记。
+    # 由仓库变量选择已发布的授权对象，撤销后停止使用该对象。
+    $拆分授权对象 = 读取拆分授权对象
+    if (!$拆分授权对象) { return $null }
     $记录文本 = gh api "repos/OrekiDawson/Twinny/git/blobs/$拆分授权对象" --hostname github.com
     if ($LASTEXITCODE -ne 0 -or !$记录文本) { throw '无法读取已核准的巨型 PR 拆分授权修订。' }
     $记录对象 = $记录文本 | ConvertFrom-Json
@@ -57,7 +66,10 @@ function 读取拆分授权([DateTimeOffset]$现在) {
     $截止 = [DateTimeOffset]::ParseExact($授权.expiresAt, "yyyy-MM-dd'T'HH:mm:ss'Z'",
         [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
     if ($截止 -ne $拆分截止时间) { throw '拆分授权修订与本次批准的截止时间不符。' }
-    if ($授权.active -and $现在 -lt $截止) { return $授权 }
+    if ($授权.active -and $现在 -lt $截止) {
+        $授权 | Add-Member NoteProperty 授权对象 $拆分授权对象
+        return $授权
+    }
 }
 
 function 读取远端主干([string]$仓库) {
@@ -260,20 +272,24 @@ foreach ($名称 in $项目列表) {
             elseif ($数量 -ge $适用上限) { '常态上限冻结' }
             elseif ($授权) { '巨型 PR 临时拆分' }
             else { '正常' }
-        if ($核对规模 -or $审查程序) {
-            $实测规模 = @(核验开放规模 $仓库 $数量)
-        }
         if ($授权 -and $检查新增 -and $新状态 -cne 'active' -and $数量 -lt $适用上限) {
             核验拆分候选 $授权 $候选规模 $开放拆分来源[$拆分来源]
         }
         # 网络核验后重新检查时间，准入不能跨过截止时间。
-        if ($授权 -and [DateTimeOffset]::UtcNow -ge $拆分截止时间) {
+        if ($授权 -and ((读取拆分授权对象) -cne $授权.授权对象 -or [DateTimeOffset]::UtcNow -ge $拆分截止时间)) {
             throw '临时拆分授权已结束，请重新执行配额检查。'
         }
         # 由总控串行执行，只有跨越硬上限时才写入同一个仓库状态。
         if (($新状态 -ceq 'active' -and $状态 -cne 'active') -or ($新状态 -ceq 'clear' -and $状态 -ceq 'active')) {
             gh variable set $状态变量 --repo "github.com/$仓库" --body $新状态 | Out-Null
             if ($LASTEXITCODE -ne 0) { throw '无法同步 GitHub 中的收口状态。' }
+        }
+        if ($核对规模 -or $审查程序) {
+            $实测规模 = @(核验开放规模 $仓库 $数量)
+        }
+        if ($授权 -and $检查新增 -and ([DateTimeOffset]::UtcNow -ge $拆分截止时间 -or
+                (($核对规模 -or $审查程序) -and (读取拆分授权对象) -cne $授权.授权对象))) {
+            throw '临时拆分授权已结束，请重新执行配额检查。'
         }
         $允许新增 = $新状态 -cne 'active' -and $数量 -lt $适用上限
     } catch {
