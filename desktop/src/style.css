@@ -258,7 +258,9 @@ button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding
 .markdown-content :where(h4, h5, h6) { font-size: 1em; }
 .markdown-content :where(p, blockquote, ul, ol, .markdown-table, .markdown-code-block) { margin-block: 0.65em; }
 .markdown-content :where(ol, ul) { padding-inline-start: 1.55em; }
-.markdown-content li { padding: 0; max-inline-size: none; }
+.markdown-content ul { list-style: disc; }
+.markdown-content ol { list-style: decimal; }
+.markdown-content li { padding: 0; border: 0; max-inline-size: none; }
 .markdown-content .task-list-item { list-style: none; }
 .markdown-content .task-list-item input { accent-color: var(--primary); margin-inline: -1.25em 0.4em; }
 .markdown-content blockquote { border-inline-start: 2px solid var(--outline-variant); padding-inline-start: var(--space-3); margin-inline: 0; color: var(--on-surface-variant); }
@@ -386,7 +388,7 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 }
 
 .network-actions,
-.network-tasks li {
+.network-tasks > li {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
