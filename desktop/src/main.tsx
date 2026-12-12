@@ -318,11 +318,12 @@ function App() {
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const modelTrigger = useRef<HTMLButtonElement>(null);
   const 待核验发送 = useRef(new Map<string, TurnDraft>());
+  const 当前待核验草稿 = useRef<TurnDraft | null>(null);
   const selectedChat = useRef<string | null>(null);
   const 打开会话代次 = useRef(0);
   const 只读历史代次 = useRef(0);
-  const 只读历史请求 = useRef(new Map<string, Promise<History>>());
-  const 核验中的轮次 = useRef(new Set<string>());
+  const 只读历史请求 = useRef(new Map<string, { 键: string; 结果: Promise<History> }>());
+  const 正在核验会话 = useRef(new Map<string, Promise<History>>());
   const 已读会话修订 = useRef<{ id: string; revision: string } | null>(null);
   const 本地会话代数 = useRef(new Map<string, number>());
   const 正在读取历史 = useRef(new Map<string, {
@@ -390,6 +391,7 @@ function App() {
   }
   async function editAttachments(action: () => Promise<void>) {
     if (busy || pendingAttachment.current) return;
+    当前待核验草稿.current = null;
     pendingAttachment.current = true;
     setAttaching(true);
     setAttachmentError(null);
@@ -496,27 +498,33 @@ function App() {
   async function recoverTurn() {
     if (!history || opening) return;
     const id = history.id;
-    if (核验中的轮次.current.has(id)) return;
+    if (正在核验会话.current.has(id)) return;
     const 打开代次 = 打开会话代次.current;
     const 仍为当前会话 = () => selectedChat.current === id && 打开会话代次.current === 打开代次;
-    核验中的轮次.current.add(id);
+    const draft = 待核验发送.current.get(id) ?? null;
+    const 已在读取 = 只读历史请求.current.get(id)?.结果;
+    const 核验 = (async () => {
+      await 已在读取?.catch(() => undefined);
+      return invoke<History>("recover_turn", { id, draft });
+    })();
+    正在核验会话.current.set(id, 核验);
     setOpening(true);
     try {
-      const draft = 待核验发送.current.get(id) ?? null;
-      const 已核验 = await invoke<History>("recover_turn", { id, draft });
-      待核验发送.current.delete(id);
-      if (!仍为当前会话()) return;
-      if (draft && 已核验.recovered_draft_matches) {
+      const 已核验 = await 核验;
+      if (待核验发送.current.get(id) === draft) 待核验发送.current.delete(id);
+      if (draft && 已核验.recovered_draft_matches && selectedChat.current === id && 当前待核验草稿.current === draft) {
+        当前待核验草稿.current = null;
         setPrompt(草稿 => 草稿 === draft.text ? "" : 草稿);
         discardDraftAttachments(draft.attachmentIds);
       }
+      if (!仍为当前会话()) return;
       清除只读历史状态();
       setHistory(已核验);
       setTurnError(null);
     }
     catch { if (仍为当前会话()) setTurnError("turnUnknown"); }
     finally {
-      核验中的轮次.current.delete(id);
+      正在核验会话.current.delete(id);
       if (仍为当前会话()) setOpening(false);
     }
   }
@@ -585,10 +593,12 @@ function App() {
 
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope, executePlan: PlanTarget | null = null) {
     if (!chat.can_send || !text.trim() || runningTurns.current.has(chat.id) || pendingAttachment.current
+      || 正在核验会话.current.has(chat.id)
       || applyingPermissions.current.has(chat.id) || pendingPermissions.current.has(chat.id)
       || permissionProblems[chat.id] === "unconfirmed") return;
     const draft: TurnDraft = { text, attachmentIds: executePlan ? [] : draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection,
       plan: !executePlan && planMode, executePlan };
+    if (selectedChat.current === chat.id) 当前待核验草稿.current = executePlan ? null : draft;
     setPlanProgress(null);
     setPlanProblem(null);
     setModelProblem(null);
@@ -709,11 +719,23 @@ function App() {
     const 键 = JSON.stringify([id, 版本, 本地代数]);
     const 仍在查看 = () => selectedChat.current === id && 只读历史代次.current === 代次
       && (本地会话代数.current.get(id) ?? 0) === 本地代数;
-    let 结果 = 只读历史请求.current.get(键);
+    const 旧请求 = 只读历史请求.current.get(id);
+    let 结果 = 旧请求?.键 === 键 ? 旧请求.结果 : undefined;
     if (!结果) {
-      结果 = invoke<History>("resume_session", { id, readOnly: true });
-      只读历史请求.current.set(键, 结果);
-      const 清除 = () => { 只读历史请求.current.delete(键); };
+      const 核验 = 正在核验会话.current.get(id);
+      结果 = (async () => {
+        if (核验) {
+          const 已核验 = await 核验.catch(() => null);
+          if (已核验) return 已核验;
+        }
+        await 旧请求?.结果.catch(() => undefined);
+        if (!仍在查看()) throw new Error("history_request_superseded");
+        return invoke<History>("resume_session", { id, readOnly: true });
+      })();
+      只读历史请求.current.set(id, { 键, 结果 });
+      const 清除 = () => {
+        if (只读历史请求.current.get(id)?.结果 === 结果) 只读历史请求.current.delete(id);
+      };
       void 结果.then(清除, 清除);
     }
     设置只读历史状态({ id, 版本, 加载中: true });
@@ -727,6 +749,7 @@ function App() {
   }
 
   async function openSession(id: string) {
+    if (selectedChat.current === id && 正在核验会话.current.has(id)) return;
     const 代次 = ++打开会话代次.current;
     const 仍在打开 = () => selectedChat.current === id && 打开会话代次.current === 代次;
     selectedChat.current = id;
@@ -739,7 +762,9 @@ function App() {
     setModelProblem(null);
     goalRequest.current++; setGoal(null); setGoalState("idle");
     if (history?.id !== id) {
-      setPrompt(待核验发送.current.get(id)?.text ?? "");
+      const 草稿 = 待核验发送.current.get(id) ?? null;
+      当前待核验草稿.current = 草稿;
+      setPrompt(草稿?.text ?? "");
       discardDraftAttachments(draftAttachments.map(file => file.id));
       setAttachmentError(null);
     }
@@ -923,6 +948,7 @@ function App() {
     setModelProblem(null);
     ++goalRequest.current;
     selectedChat.current = null;
+    当前待核验草稿.current = null;
     setOpening(false);
     setHistory(null);
     setHistoryError(false);
@@ -1295,7 +1321,11 @@ function App() {
       else if (value === "workspaceWrite" || value === "readOnly" || value === "fullAccess") setDraftPermission(value);
     }} />;
 
-  const firstComposer = <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={busy} 正在打开={opening} 支持发送={canSend}
+  function 更新草稿(文字: string) {
+    当前待核验草稿.current = null;
+    setPrompt(文字);
+  }
+  const firstComposer = <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={busy} 正在打开={opening} 支持发送={canSend}
     attachments={attachmentControls} goalMode={goalMode} selectGoal={chooseGoalMode} cancelGoal={cancelGoalMode}
     planMode={planMode} selectPlan={choosePlanMode} cancelPlan={() => setPlanMode(false)}
     发送受限={false} 新聊天 首条提示={assistantHome ? t.assistantTaskPrompt : undefined}
@@ -1519,7 +1549,7 @@ function App() {
             <span role="status">{t.goalFailed}</span>
             <button type="button" className="quiet-button" onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
           </div>}
-          <Composer 文案={t} 草稿={prompt} 更新草稿={setPrompt} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
+          <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
             reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
               run: () => void reconnectChat(),
               action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
