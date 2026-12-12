@@ -193,7 +193,8 @@ def prepare(cache, output, offline, seed):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--out", type=Path, required=True, help="Application build resource directory")
-    default_cache = os.environ.get("TWINNY_FONT_CACHE") or Path.home() / ".cache" / "twinny" / "font-sources"
+    default_cache = (os.environ.get("TWINNY_FONT_CACHE") or os.environ.get("FONT_SOURCE_CACHE")
+                     or Path.home() / ".cache" / "twinny" / "font-sources")
     parser.add_argument("--cache", type=Path, default=default_cache, help="Verified download cache")
     parser.add_argument("--seed", type=Path, help="Import downloaded archives using the locked hashes")
     parser.add_argument("--offline", action="store_true", default=os.environ.get("TWINNY_FONT_OFFLINE") == "1")
