@@ -10,9 +10,9 @@ Windows AMD64 为主验收环境。保留 Rust 与 Tauri，采用 MSIX Full Trus
 
 ## 构建与签名
 
-使用 Windows SDK MakeAppx、SignTool 或经验证的兼容工具。构建 MSIX、MSIXBundle、AppInstaller 及两种便携包，检查架构、包内容、身份、签名和 SHA-256。统一项目 SemVer，构建时映射为合法的四段版本。比较实际发行通道版本及升级顺序，拒绝映射碰撞、回退和溢出。同一身份使用稳定 Publisher 与可信签名，保护密钥。签名缺席的测试包隔离身份，不宣称正式安装和发布通过。
+使用 Windows SDK MakeAppx、SignTool 或经验证的兼容工具。构建独立 x64 MSIX、AppInstaller 及两种便携包，检查架构、包内容、身份、签名和 SHA-256。统一项目 SemVer，构建时映射为合法的四段版本。比较实际发行通道版本及升级顺序，拒绝映射碰撞、回退和溢出。同一身份使用稳定 Publisher 与可信签名，保护密钥。签名缺席的测试包隔离身份，不宣称正式安装和发布通过。
 
-GitHub Actions、README、下载页、安装文档及发行脚本共用真实资产与版本。GitHub Releases 发布安装包和校验文件，稳定 HTTPS AppInstaller 地址服务自动更新。保留一条命令安装，按系统与已验证资产选择合适方式。保持系统签名验证、权限和网络边界。
+GitHub Actions、README、下载页、安装文档及发行脚本共用真实资产与版本。GitHub Releases 发布安装包和校验文件，稳定 HTTPS AppInstaller 地址服务自动更新。先运行 `cargo build --locked --release -p twinny-core --bin twinny-appinstaller`，再用 [Windows 更新入口生成器](../desktop/生成AppInstaller.ps1) 处理受信签名的 x64 MSIX。PowerShell 调用系统验签并锁定包文件和发布路径，Rust 核对包身份、发行地址和两个版本字段并生成描述。保留一条命令安装，按系统与已验证资产选择合适方式。保持系统签名验证、权限和网络边界。
 
 ## 更新、迁移和恢复
 
