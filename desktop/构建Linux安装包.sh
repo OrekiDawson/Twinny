@@ -63,4 +63,27 @@ node -e '
 cd -- "$desktop_dir"
 options=()
 if [[ $# -eq 7 ]]; then options+=("$7"); fi
+if [[ $bundle_target == appimage ]]; then
+  # linuxdeploy 会对静态 PIE 误写 RUNPATH，导致官方 Codex 无法启动。
+  # 保留受管运行时的原始字节，其他 ELF 仍交给真实 patchelf 处理。
+  cat > "$stage_dir/patchelf" <<'PATCHELF'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $# -eq 3 && $1 == --set-rpath ]]; then
+  case "$3" in
+    *.AppDir/usr/lib/Twinny/runtime/*) exit 0 ;;
+  esac
+fi
+linuxdeploy_dir=$(dirname -- "$(readlink -f -- "/proc/$PPID/exe")")
+if [[ -n ${TWINNY_ORIGINAL_PATCHELF:-} ]]; then
+  exec "$TWINNY_ORIGINAL_PATCHELF" "$@"
+elif [[ -x $linuxdeploy_dir/patchelf ]]; then
+  exec "$linuxdeploy_dir/patchelf" "$@"
+fi
+exec patchelf "$@"
+PATCHELF
+  chmod 0700 "$stage_dir/patchelf"
+  export TWINNY_ORIGINAL_PATCHELF=${PATCHELF:-}
+  export PATCHELF="$stage_dir/patchelf" NO_STRIP=1
+fi
 npm run tauri -- bundle --ci --config "$bundle_config" --bundles "$bundle_target" "${options[@]}"
