@@ -132,7 +132,12 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .workspace-empty .composer textarea { min-block-size: 96px; }
 .composer textarea::placeholder { color: var(--on-surface-variant); opacity: 1; }
 .composer textarea:focus-visible { outline: 0; }
-.composer-shortcuts { display: flex; flex-wrap: wrap; column-gap: var(--space-3); color: var(--on-surface-variant); font-size: var(--text-label); }
+.消息提交提示 { display: inline-flex; position: relative; }
+.消息快捷键提示 { position: absolute; z-index: 6; inset-inline-end: 0; inset-block-end: 100%; display: none;
+  grid-auto-flow: row; gap: var(--space-1); width: max-content; max-inline-size: calc(100vw - var(--space-8));
+  padding: var(--space-2) var(--space-3); background: var(--surface-raised); color: var(--on-surface);
+  border-radius: var(--shape-field); box-shadow: 0 2px 12px #0003; font-size: var(--text-label); }
+.消息提交提示:not([data-dismissed]):is(:hover, :focus-within) > .消息快捷键提示 { display: grid; }
 .composer-toolbar { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-2); margin-block-start: var(--space-2); }
 .composer-context { flex: 1; min-width: 0; display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); }
 button.primary-button.composer-action { display: grid; place-items: center; inline-size: calc(var(--space-8) + var(--space-2)); aspect-ratio: 1; padding: 0; }

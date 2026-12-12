@@ -161,7 +161,7 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
       {resolved && <p dir="auto">{resolved.branch}{resolved.pullRequestBase ? " → " + resolved.pullRequestBase : ""}</p>}
     </div>}
     {loading && <p role="status">{t.reviewLoading}</p>}
-    {contextError && <p role="alert">{t.reviewStatusUnavailable}</p>}
+    {(contextError || statusError) && <p role="alert">{t.reviewStatusUnavailable}</p>}
     {context?.selection === "none" && <p>{t.reviewNoBranchPr}</p>}
     {context?.selection === "ambiguous" && <p>{t.reviewMultiplePrs}</p>}
     {changed && <p role="alert">{t.reviewHeadChanged}</p>}
@@ -172,16 +172,14 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
       </button>
     </div>
     {resolved && !changed && <section className="review-summary">
-      <h3>{t.reviewChecks}</h3>
       <p>{t.reviewMergeState} · {reviewField(resolved.mergeState?.toLowerCase(), locale)}</p>
       {resolved.checks?.length ? <details>
         <summary>{t.reviewChecks} ({resolved.checks.length})</summary>
         <ul>{resolved.checks.map((check, index) => <li key={index}>
-          {check.name ?? t.reviewUnknown} · {reviewField((check.conclusion || check.state)?.toLowerCase(), locale)}
+          {check.name ?? t.reviewUnknown} · {reviewField((check.conclusion || check.state)?.toLowerCase(), locale, true)}
         </li>)}</ul>
       </details> : <p>{resolved.checks ? t.reviewNoChecks : t.reviewUnknown}</p>}
     </section>}
-    {statusError && <p role="alert">{t.reviewStatusUnavailable}</p>}
     {status && !changed && <section className="review-summary">
       <h3>{coverageLabel(coverageForResults(status.coverage, status, findings), t)}</h3>
       <details>
@@ -191,11 +189,11 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
           <dt>{t.reviewHead}</dt><dd><code>{status.pullRequest.headSha}</code></dd>
           <dt>{t.reviewLocalHead}</dt><dd><code>{status.localHeadSha}</code></dd>
           <dt>{t.reviewReviewedHead}</dt><dd><code>{status.currentEvidence?.reviewedCommitSha || t.reviewUnknown}</code></dd>
-          {status.activeReview && <><dt>{t.reviewActive}</dt><dd>{reviewField(status.activeReview.status, locale)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</dd></>}
+          {status.activeReview && <><dt>{t.reviewActive}</dt><dd>{reviewField(status.activeReview.status, locale, true)} · {status.activeReview.reviewedCommitSha || t.reviewUnknown}</dd></>}
         </dl>
         {status.recentReviews?.length > 0 && <><p>{t.reviewRecent}</p>
           <ul>{status.recentReviews.map((record, index) => <li key={index}>
-            <small>{reviewField(record.status, locale)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? " · " + record.createdAt : ""}</small>
+            <small>{reviewField(record.status, locale, true)} · {record.reviewedCommitSha || t.reviewUnknown}{record.createdAt ? " · " + record.createdAt : ""}</small>
           </li>)}</ul></>}
         {status.historyTruncated && <p role="status">{t.reviewHistoryTruncated}</p>}
       </details>

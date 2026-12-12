@@ -48,7 +48,6 @@ export function NetworkSettings({ labels }: { labels: Labels }) {
     <div className="setting-row">
       <div>
         <strong>{labels.service}</strong>
-        <p className="settings-path">{labels.description}</p>
         <p role="status">{failed ? labels.states.unverified : state ? labels.states[state.status] : labels.checking}</p>
       </div>
       {state?.canOpenSettings && <button type="button" className="quiet-button" disabled={opening}
@@ -57,6 +56,7 @@ export function NetworkSettings({ labels }: { labels: Labels }) {
     {openError && <p role="alert">{labels.openFailed}</p>}
     <details>
       <summary>{labels.diagnostics}</summary>
+      <p>{labels.description}</p>
       <p>{labels.guidance}</p>
     </details>
   </>;

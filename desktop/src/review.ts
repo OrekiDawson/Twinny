@@ -32,9 +32,9 @@ export function coverageForResults(coverage: string, status: ReviewTarget, findi
   return coverageKey(coverage);
 }
 
-export function reviewField(value: string | null | undefined, locale: keyof typeof messages): string {
+export function reviewField(value: string | null | undefined, locale: keyof typeof messages, 显示原值 = false): string {
   const { reviewFields, reviewUnknown, reviewUnknownDetail } = messages[locale];
   if (!value) return reviewUnknown;
   if (Object.hasOwn(reviewFields, value)) return reviewFields[value as keyof typeof reviewFields];
-  return reviewUnknownDetail.replace("{value}", () => value);
+  return 显示原值 ? reviewUnknownDetail.replace("{value}", () => value) : reviewUnknown;
 }

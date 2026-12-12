@@ -118,7 +118,6 @@
       "commitMessage": "Commit message",
       "noDiff": "No textual diff for this selection.",
       "tools": "Tools and GitHub account",
-      "localAvailable": "Local Git works offline and without a GitHub sign-in or remote repository.",
       "notInstalled": "Unavailable",
       "authenticated": "GitHub authorization verified.",
       "notAuthenticated": "GitHub authorization was not confirmed.",
@@ -189,6 +188,7 @@
     },
     "networkWorkspace": {
       "title": "Sessions on other devices",
+      "runtimeProvider": "Provider ID",
       "connecting": "Looking for sessions on paired devices…",
       "noDevices": "There are no paired devices.",
       "unavailable": "Some paired devices could not be reached or have no sessions available to share.",
@@ -326,6 +326,7 @@
     "goalFailed": "Goal unavailable",
     "goalEmpty": "No goal for this session",
     "goalControl": {
+      "existingDraft": "This session already has a goal. Your draft is still in the composer. Edit the existing goal above.",
       "mode": "Goal · paused on save",
       "leave": "Leave goal mode",
       "prompt": "Describe the goal you want to save",
@@ -619,7 +620,8 @@
         "chat": "Configured for Chat Completions",
         "unknown": "Protocol unavailable"
       },
-      "connection": "Connection details",
+      "connection": "Connection settings",
+      "connectionDetails": "Connection diagnostics",
       "provider": "Model provider",
       "select": "Select provider",
       "endpoint": "API address",
@@ -858,7 +860,6 @@
       "commitMessage": "提交说明",
       "noDiff": "此选择没有文本差异。",
       "tools": "工具与 GitHub 账号",
-      "localAvailable": "离线、未登录 GitHub 或没有远端仓库时，仍可使用本地 Git。",
       "notInstalled": "不可用",
       "authenticated": "已核实 GitHub 授权。",
       "notAuthenticated": "未能确认 GitHub 授权。",
@@ -929,6 +930,7 @@
     },
     "networkWorkspace": {
       "title": "其他设备上的会话",
+      "runtimeProvider": "供应商标识",
       "connecting": "正在查找已配对设备上的会话…",
       "noDevices": "没有已配对设备。",
       "unavailable": "部分已配对设备无法连接，或暂无可共享的会话。",
@@ -1066,6 +1068,7 @@
     "goalFailed": "目标不可用",
     "goalEmpty": "此会话没有目标",
     "goalControl": {
+      "existingDraft": "此会话已有目标，草稿仍在输入框。可在上方的目标栏编辑已有目标。",
       "mode": "目标 · 保存后暂停",
       "leave": "退出目标模式",
       "prompt": "描述要保存的目标",
@@ -1360,6 +1363,7 @@
         "unknown": "协议未知"
       },
       "connection": "连接参数",
+      "connectionDetails": "连接诊断",
       "provider": "模型供应商",
       "select": "选择供应商",
       "endpoint": "API 地址",

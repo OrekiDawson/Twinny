@@ -135,10 +135,13 @@ export function ProviderPresets({ labels, retryLabels }: { labels: Labels; retry
                   disabled={busy} onReset={() => { setEndpoint(preset.codexBaseUrl); setPreview(""); }} />
               </div>
             </div>
-            <p>{labels.keyVariable} <code>{preset.keyEnvironmentVariable}</code></p>
-            <p>{preset.verification.inference === "verified" && preset.verification.codexVersion
-              ? labels.verified.replace("{version}", preset.verification.codexVersion)
-              : labels.unverified}</p>
+            <details className="settings-disclosure">
+              <summary>{labels.connectionDetails}</summary>
+              <p>{labels.keyVariable} <code>{preset.keyEnvironmentVariable}</code></p>
+              <p>{preset.verification.inference === "verified" && preset.verification.codexVersion
+                ? labels.verified.replace("{version}", preset.verification.codexVersion)
+                : labels.unverified}</p>
+            </details>
           </div>
         </details>
         <button type="submit" disabled={busy}>{labels.preview}</button>

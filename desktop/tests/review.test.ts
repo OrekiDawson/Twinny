@@ -25,12 +25,14 @@ test("review metadata is localized without inventing unknown states", () => {
   assert.equal(reviewField("critical", "zh-CN"), "严重");
   assert.equal(reviewField("unresolved", "zh-CN"), "未解决");
   assert.equal(reviewField("root-comment", "zh-CN"), "PR 评论");
-  assert.equal(reviewField("new-state", "zh-CN"), "未知（new-state）");
-  assert.equal(reviewField("toString", "zh-CN"), "未知（toString）");
+  assert.equal(reviewField("new-state", "zh-CN"), "未知");
+  assert.equal(reviewField("toString", "zh-CN"), "未知");
+  assert.equal(reviewField("new-state", "zh-CN", true), "未知（new-state）");
   assert.equal(reviewField(null, "zh-CN"), "未知");
   assert.equal(reviewField("critical", "en-US"), "Critical");
   assert.equal(reviewField("changes_requested", "en-US"), "Changes requested");
-  assert.equal(reviewField("new-state", "en-US"), "Unknown (new-state)");
+  assert.equal(reviewField("new-state", "en-US"), "Unknown");
+  assert.equal(reviewField("new-state", "en-US", true), "Unknown (new-state)");
 });
 
 test("coverage cannot remain current when the findings target differs", () => {

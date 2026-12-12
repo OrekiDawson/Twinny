@@ -1,4 +1,4 @@
-import { useId, type ComponentPropsWithRef } from "react";
+import { useId, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { isCompositionKey } from "./composition";
 import { 会话输入按键 } from "./keyboard";
 import { 快捷键 } from "./快捷键";
@@ -9,6 +9,32 @@ type 输入属性 = Omit<ComponentPropsWithRef<"textarea">, "onKeyDown" | "value
   提交名称?: string;
   换行名称: string;
 };
+
+function 输入快捷键({ 提交名称, 换行名称 }: Pick<输入属性, "提交名称" | "换行名称">) {
+  return <>
+    {提交名称 && <span><快捷键 按键={["Enter"]} />{" "}{提交名称}{" "}</span>}
+    <span><快捷键 按键={["Shift", "Enter"]} />{" "}{换行名称}</span>
+  </>;
+}
+
+export function 消息提交提示({ 提交名称, 换行名称, children }: {
+  提交名称?: string; 换行名称: string; children: ReactNode;
+}) {
+  const [已关闭, 设置已关闭] = useState(false);
+  if (!提交名称) return <>{children}</>;
+  return <span className="消息提交提示" data-dismissed={已关闭 || undefined}
+    onPointerEnter={() => 设置已关闭(false)} onFocus={() => 设置已关闭(false)}
+    onKeyDown={事件 => {
+      if (事件.key !== "Escape" || 已关闭 || isCompositionKey(事件.nativeEvent)) return;
+      设置已关闭(true);
+      事件.stopPropagation();
+    }}>
+    {children}
+    <span className="消息快捷键提示" aria-hidden="true">
+      <输入快捷键 提交名称={提交名称} 换行名称={换行名称} />
+    </span>
+  </span>;
+}
 
 export function 消息输入框({ value, 可以提交, 提交名称, 换行名称, "aria-describedby": 描述, ...属性 }: 输入属性) {
   const 提示标识 = useId();
@@ -22,9 +48,6 @@ export function 消息输入框({ value, 可以提交, 提交名称, 换行名�
       事件.preventDefault();
       if (操作 === "提交") 事件.currentTarget.form?.requestSubmit();
     }} />
-    <div id={提示标识} className="composer-shortcuts">
-      {提交名称 && <span><快捷键 按键={["Enter"]} />{" "}{提交名称}</span>}
-      <span><快捷键 按键={["Shift", "Enter"]} />{" "}{换行名称}</span>
-    </div>
+    <div id={提示标识} className="sr-only"><输入快捷键 提交名称={提交名称} 换行名称={换行名称} /></div>
   </>;
 }

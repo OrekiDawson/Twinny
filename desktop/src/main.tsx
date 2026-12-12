@@ -12,7 +12,7 @@ import { settingsPaint, settingsTiming } from "./settingsTiming";
 import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
-import { 消息输入框 } from "./消息输入框";
+import { 消息提交提示, 消息输入框 } from "./消息输入框";
 import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
 import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
 import { SessionPlan, type PlanProgress } from "./SessionPlan";
@@ -104,13 +104,14 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim() && (!goalMode || [...草稿.trim()].length <= 4000);
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : goalMode ? t.goalControl.saveGoal : t.send;
+  const 提交名称 = 支持发送 && !停止 ? 主操作名称 : undefined;
   return <form className="composer" onSubmit={event => {
     event.preventDefault();
     if (!containsComposingInput(event.currentTarget) && !停止 && 可以发送) 发送();
   }}>
     <div className="composer-surface" ref={attachments.surface}>
       <消息输入框 ref={输入框} value={草稿} onChange={event => 更新草稿(event.target.value)} disabled={正在打开}
-        可以提交={可以发送 && !停止} 提交名称={支持发送 && !停止 ? 主操作名称 : undefined} 换行名称={t.composerNewLine}
+        可以提交={可以发送 && !停止} 提交名称={提交名称} 换行名称={t.composerNewLine}
         aria-label={t.prompt} aria-describedby={支持发送 ? undefined : "composer-availability"}
         placeholder={goalMode ? t.goalControl.prompt : planMode ? t.planControl.prompt : 新聊天 ? 首条提示 ?? t.firstPrompt : t.followupPrompt}
         maxLength={65536} rows={新聊天 ? 3 : 2} />
@@ -137,10 +138,12 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
             planLabel={t.planControl.mode} pickPlan={planMode ? undefined : selectPlan} />}
           {工具区}
         </div>
-        <button className="primary-button composer-action" type={停止 ? "button" : "submit"}
-          disabled={停止 ? 等待停止 : !可以发送} aria-label={主操作名称} title={主操作名称} onClick={停止}>
-          <Icon name={停止 ? "stop" : goalMode ? "goal" : "send"} />
-        </button>
+        <消息提交提示 提交名称={提交名称} 换行名称={t.composerNewLine}>
+          <button className="primary-button composer-action" type={停止 ? "button" : "submit"}
+            disabled={停止 ? 等待停止 : !可以发送} aria-label={主操作名称} title={停止 ? 主操作名称 : undefined} onClick={停止}>
+            <Icon name={停止 ? "stop" : goalMode ? "goal" : "send"} />
+          </button>
+        </消息提交提示>
       </div>
     </div>
     {!支持发送 && <div className="composer-status" id="composer-availability">
@@ -461,7 +464,6 @@ function App() {
       if (request === goalRequest.current) {
         setGoal(value);
         setGoalState("loaded");
-        if (value) setGoalMode(false);
       }
     } catch { if (request === goalRequest.current) setGoalState("error"); }
   }
@@ -1518,7 +1520,8 @@ function App() {
         {!窄窗口 && navigationVisible && <侧栏分隔条 侧栏={左侧栏} 方向="left" 标签={t.resizeNavigation} 保存={保存导航宽度} />}
       </aside>
       <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
-        visible={networkOpen && settingsPage === null} sidebar={networkSidebar} 换行名称={t.composerNewLine} />
+        visible={networkOpen && settingsPage === null} sidebar={networkSidebar} 换行名称={t.composerNewLine}
+        未命名会话={t.sessionUntitled} 档位文案={t.composerModel.efforts} />
       {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl}
         项目执行中={[...runningTurns.current.values()].some(turn => turn.scope?.mode === "project" && turn.scope.directory === project)}
         分支变更回调={() => 刷新仓库(版本 => 版本 + 1)}
@@ -1607,6 +1610,7 @@ function App() {
             {goalState === "error" && <button type="button" className="quiet-button"
               onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
           </div>}
+          {goal && goalMode && <p className="goal-load-error" role="status">{t.goalControl.existingDraft}</p>}
           <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
             reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
               run: () => void reconnectChat(),
@@ -1651,7 +1655,7 @@ function App() {
       {可用详情 && <aside className="kody-panel" id="kody-panel" ref={reviewPanel} hidden={!显示详情}
         aria-label={t.subagentPanel.sidebar} tabIndex={-1} style={!紧凑详情 ? { width: 详情宽度 } : undefined}>
         <div className="kody-panel-content">
-          {显示子Agent && <SubagentPanel key={history.id} labels={t.subagentPanel} agents={当前子Agent} />}
+          {显示子Agent && <SubagentPanel key={history.id} labels={t.subagentPanel} 状态={当前子Agent} />}
           {project && reviewVisible && (repositories?.length ? <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
             <ReviewPanel key={project + ":" + 仓库刷新} workspace={project} locale={locale}
               repositories={repositories} visible={显示详情} close={关闭审查} />

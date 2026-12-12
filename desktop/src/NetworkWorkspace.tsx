@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
-import { 消息输入框 } from "./消息输入框";
+import { 消息提交提示, 消息输入框 } from "./消息输入框";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
 import { 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝, 远端工作区权限,
@@ -60,8 +60,9 @@ export function 会话活动列表({ 活动, 文案 }: { 活动: 远端活动记
   </section>;
 }
 
-export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换行名称 }: {
+export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换行名称, 未命名会话, 档位文案 }: {
   labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null; 换行名称: string;
+  未命名会话: string; 档位文案: Readonly<Record<string, string>>;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [connections, setConnections] = useState({ pending: true, paired: 0, unavailable: 0, failed: false });
@@ -497,7 +498,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
       {!目录不可读 && sessions && <ul className="chat-list">{sessions.sessions.map(item =>
         <li key={item.id}><button type="button" className="session" disabled={busy} title={item.id}
           aria-current={item.id === session?.id ? "true" : undefined}
-          onClick={() => selectSession(item)}>{item.title || item.id}</button></li>)}</ul>}
+          onClick={() => selectSession(item)}>{item.title || 未命名会话}</button></li>)}</ul>}
       {当前项目 && !目录不可读 && sessions?.nextCursor && <button type="button" className="quiet-button"
         disabled={busy || 读取中的目录.has(项目范围键(当前项目))}
         onClick={() => void loadSessions(当前项目, sessions.nextCursor)}>{t.more}</button>}
@@ -524,7 +525,11 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         {selection && !目录不可读 && <>
           <h2>{projectName(selection)} · {selection.device.name}</h2>
           {!当前项目 && <p role="status">{t.statusUnavailable}</p>}
-          {runtime && <p>{runtime.provider} · {runtime.model} · {runtime.reasoningEffort}</p>}
+          {runtime && <details className="settings-disclosure">
+            <summary dir="auto">{runtime.model}{Object.hasOwn(档位文案, runtime.reasoningEffort)
+              ? " · " + 档位文案[runtime.reasoningEffort] : ""}</summary>
+            <p>{t.runtimeProvider} <code>{runtime.provider}</code></p>
+          </details>}
           {当前项目?.canCreate && !connections.failed && <form className="network-actions" onSubmit={event => {
             event.preventDefault();
             if (!containsComposingInput(event.currentTarget) && title.trim()) void act(() => create(当前项目, title.trim()));
@@ -536,7 +541,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         </>}
         {session && selection && !目录不可读 && <>
           <div className="workspace-heading">
-            <h2 title={session.id}>{session.title || session.id}</h2>
+            <h2>{session.title || 未命名会话}</h2>
             {当前可运行 && !任务不可读 && <button type="button" className="quiet-button"
               aria-expanded={提权说明 === session}
               onClick={() => 显示提权说明(提权说明 === session ? null : session)}>
@@ -590,9 +595,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
                 void act(() => send(selection, session, prompt.trim(), "steer", 活动轮次));
               }
             }}>{t.steer}</button>}
-          <button className="primary-button" disabled={!可提交 || !主要操作}>
-            {主要操作名称}
-          </button>
+          <消息提交提示 提交名称={主要操作 ? 主要操作名称 : undefined} 换行名称={换行名称}>
+            <button className="primary-button" disabled={!可提交 || !主要操作}>{主要操作名称}</button>
+          </消息提交提示>
         </div>
       </form>}
     </div>
