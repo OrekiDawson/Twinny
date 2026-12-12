@@ -1727,7 +1727,7 @@ function App() {
           {projects.length > 0 && <ul className="project-list">{projects.map(directory =>
             <ProjectActions key={directory} name={项目显示名称(directory)} directory={项目路径显示(directory, platform)}
               selected={project === directory} labels={t.projectMenu} actionLabel={t.projectActions.replace("{project}", 项目显示名称(directory))}
-              blocked={导航锁定} canEdit={!!当前配置域.current} desktopActions={platform !== "other"}
+              blocked={导航锁定} canEdit={!!当前配置域.current}
               open={() => openScope({ mode: "project", directory })}
               newChat={() => {
                 showNewChat();

@@ -1,16 +1,17 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 import { containsComposingInput } from "./composition";
 import { DialogActions, showConfirmation } from "./DialogActions";
 import { Icon } from "./Icon";
-import { use上下文菜单 } from "./上下文菜单";
+import { use上下文菜单, 复制上下文文本 } from "./上下文菜单";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"]["projectMenu"];
 
-export function ProjectActions({ name, directory, selected, labels, actionLabel, blocked, canEdit, desktopActions,
+export function ProjectActions({ name, directory, selected, labels, actionLabel, blocked, canEdit,
   open, newChat, openFolder, openTerminal, edit, remove, review }: {
   name: string; directory: string; selected: boolean; labels: Labels; actionLabel: string; blocked: boolean;
-  canEdit: boolean; desktopActions: boolean; open: () => void; newChat: () => void;
+  canEdit: boolean; open: () => void; newChat: () => void;
   openFolder: () => Promise<void>; openTerminal: () => Promise<void>; edit: (details: boolean) => void;
   remove: () => void; review?: { label: string; toggle: () => void };
 }) {
@@ -23,16 +24,21 @@ export function ProjectActions({ name, directory, selected, labels, actionLabel,
     press.current = null;
   }
   useEffect(() => cancelPress, []);
-  const menu = use上下文菜单<HTMLButtonElement>(() => [
+  const menu = use上下文菜单<HTMLButtonElement>((_, text) => [
     { label: labels.newChat, run: newChat, disabled: blocked },
-    ...(desktopActions ? [{ label: labels.openFolder, run: openFolder }, { label: labels.openTerminal, run: openTerminal }] : []),
+    ...(isTauri() ? [{ label: labels.openFolder, run: openFolder }, { label: labels.openTerminal, run: openTerminal }]
+      : "clipboard" in navigator ? [{ label: text.copyPath, run: () => 复制上下文文本(directory) }] : []),
     { label: labels.rename, run: () => edit(false), disabled: !canEdit },
     { label: labels.settings, run: () => edit(true), disabled: !canEdit },
     ...(review ? [{ label: review.label, run: review.toggle }] : []),
     { label: labels.remove, run: remove, disabled: !canEdit },
   ]);
 
-  return <li>
+  return <li onContextMenu={event => {
+    // 项目名称与更多按钮之间的空隙同样属于项目条目。
+    if (event.target === event.currentTarget && row.current &&
+      menu.openAt(row.current, { x: event.clientX, y: event.clientY })) event.preventDefault();
+  }}>
     <button ref={row} type="button" className="project-row icon-label" title={directory}
       aria-current={selected ? "true" : undefined} aria-haspopup="menu"
       aria-expanded={!!menu.origin && menu.origin === row.current}
@@ -46,7 +52,7 @@ export function ProjectActions({ name, directory, selected, labels, actionLabel,
         const fromPress = press.current !== null ||
           ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch");
         cancelPress();
-        if (held.current) { event.preventDefault(); return; }
+        if (held.current && fromPress) { event.preventDefault(); return; }
         menu.onContextMenu(event);
         if (fromPress && event.defaultPrevented) held.current = true;
       }}
@@ -70,7 +76,7 @@ export function ProjectActions({ name, directory, selected, labels, actionLabel,
     </button>
     <button ref={more} type="button" className="quiet-button workbench-icon project-actions"
       aria-label={actionLabel} title={actionLabel}
-      aria-haspopup="menu" aria-expanded={!!menu.origin && (menu.origin === more.current || menu.origin === row.current)}
+      aria-haspopup="menu" aria-expanded={!!menu.origin && menu.origin === more.current}
       onClick={event => menu.openAt(event.currentTarget)}
       onContextMenu={menu.onContextMenu} onKeyDown={event => {
         if (event.key === "ArrowDown" && !containsComposingInput(event.currentTarget)) {

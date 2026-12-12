@@ -91,7 +91,12 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
           // A long press can synthesize a click on the menu that just opened under the finger.
           if (event.detail > 0 && pointerSelection.current !== state) return;
           close();
-          void Promise.resolve().then(item.run).catch(() => setFailed(true));
+          try {
+            // 浏览器剪贴板需要在用户操作触发的事件里开始写入。
+            void Promise.resolve(item.run()).catch(() => setFailed(true));
+          } catch {
+            setFailed(true);
+          }
         }}>
         {item.label}
         {item.keys && <快捷键 按键={item.keys} />}
@@ -133,8 +138,10 @@ export function use上下文菜单<T extends HTMLElement>(选项: (origin: T, la
   };
 }
 
-export function 复制上下文文本(text: string) {
-  return invoke<void>("copy_message_code", { text });
+export async function 复制上下文文本(text: string) {
+  if (isTauri()) return invoke<void>("copy_message_code", { text });
+  if (!("clipboard" in navigator)) throw new Error("clipboard_unavailable");
+  return navigator.clipboard.writeText(text);
 }
 
 export function 文本编辑操作(输入: HTMLTextAreaElement, 文案: 文案, modifier: "Meta" | "Control"): 操作[] {
