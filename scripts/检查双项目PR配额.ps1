@@ -75,7 +75,7 @@ function 核验候选规模 {
 
 function 核验开放规模($仓库, $数量) {
     if ($数量 -eq 0) { return }
-    $拉取列表 = gh pr list --repo $仓库 --state open --limit $数量 --json number,headRefOid,baseRefOid,changedFiles,additions,deletions
+    $拉取列表 = gh pr list --repo $仓库 --state open --limit $数量 --json number,headRefOid,baseRefOid,changedFiles,additions,deletions,createdAt
     if ($LASTEXITCODE -ne 0) { throw '无法读取开放 PR 的完整规模快照。' }
     $拉取列表 = @($拉取列表 | ConvertFrom-Json)
     if ($拉取列表.Count -ne $数量) { throw '统计期间开放 PR 数发生变化。' }
@@ -93,6 +93,13 @@ function 核验开放规模($仓库, $数量) {
             throw "PR #$($拉取.number) 的文件或行数不完整。"
         }
         $规模 | Add-Member NoteProperty 拉取请求 $拉取.number
+        $开放小时 = ([DateTimeOffset]::UtcNow - [DateTimeOffset]$拉取.createdAt).TotalHours
+        $收口阶段 = if ($开放小时 -ge 24) { '专项升级' }
+            elseif ($规模.超限 -or $开放小时 -ge 4) { '强制收口' }
+            elseif ($开放小时 -ge 2) { '冻结非必要扩张' }
+            else { '正常' }
+        $规模 | Add-Member NoteProperty 开放小时 ([Math]::Round($开放小时, 2))
+        $规模 | Add-Member NoteProperty 收口阶段 $收口阶段
         if ($审查程序) {
             try {
                 $证据 = & $审查程序 $仓库 $拉取.number | ConvertFrom-Json
@@ -103,6 +110,7 @@ function 核验开放规模($仓库, $数量) {
                 $证据 = [pscustomobject]@{ state = 'unknown'; kodyGatePassed = $false }
             }
             $规模 | Add-Member NoteProperty 审查 $证据
+            $规模 | Add-Member NoteProperty 已核实审查门禁 ($证据.kodyGatePassed -eq $true)
         }
         $规模
     }
