@@ -3,7 +3,7 @@
 启动、恢复、上下文压缩后及整点先从 GitHub 核对最新主干和适用规范 PR，再按固定 SHA 全文读取本文件与[当前任务书](docs/tasks/2026-12-04-twinny-native-delivery.md)。分段时补齐截断并记仓库、分支、SHA、路径、行范围及时间。保持提醒，按改动加载[专题索引](docs/tasks/twinny-delivery-reference.md)。保留原 Goal、Thread、计时、授权与成果。
 
 ## 架构与产品
-- Rust/Tokio 生产核心，Tauri/MD3 共享前端，官方 Codex CLI/App Server 协议为准；GUI First，CLI/TUI/Headless 与 Web 共享业务、权限和事件。原子迁移并退役旧实现，自有工程工具逐步 Rust 化。见[架构](docs/architecture/twinny.md)、[运行时](docs/policies/runtime-interactions.md)。
+- Rust/Tokio 生产核心，Tauri/MD3 共享前端，官方 Codex CLI/App Server 协议为准。优先交付图形界面，命令行、终端界面、无图形界面服务及 Web 共享业务、权限和事件。原子迁移并退役旧实现，自有工程工具逐步 Rust 化。见[架构](docs/architecture/twinny.md)、[运行时](docs/policies/runtime-interactions.md)。
 - 所有授权独立会话实时进入统一目录；Subagent 仅在父会话右栏显示状态，不作为独立聊天。后台独立于 GUI，重连补齐去重。Agent Link 支持跨项目、跨设备对等联络、派生、原生 Steer、持久回执及授权隔离。个人助理与各通信渠道身份、会话分离。见[Agent Link](docs/architecture/agent-link.md)。
 - Web 与移动端完整业务等价，宿主专属能力提供等效操作或明确限制。默认本机监听；可信本机直接访问，远程密码登录、可撤销会话、加密、限速、来源校验与权限隔离；不强制注册、配对、手动 Token 或终端授权。
 - 所有交互接通真实业务；MD3、平台语义、国际化、触屏及无障碍统一。生产 WebView 使用业务右键菜单，托盘原生。耗时操作不得阻塞事件循环；外部请求超时、取消、恢复，局部故障隔离，正常 Turn 无任意整体硬超时。见[平台规范](docs/acceptance/platform-matrix.md)。
