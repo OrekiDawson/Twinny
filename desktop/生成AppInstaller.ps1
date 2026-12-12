@@ -62,24 +62,21 @@ $描述 = @"
   <UpdateSettings><OnLaunch HoursBetweenUpdateChecks="12" /></UpdateSettings>
 </AppInstaller>
 "@
-# Keep the current-version check and replacement in the same cross-process lock.
-$摘要算法 = [Security.Cryptography.SHA256]::Create()
-try {
-    $路径摘要 = [BitConverter]::ToString($摘要算法.ComputeHash(
-        [Text.Encoding]::UTF8.GetBytes($输出.ToUpperInvariant()))).Replace('-', '')
-} finally {
-    $摘要算法.Dispose()
-}
-$发布锁 = [Threading.Mutex]::new($false, "Global\Twinny.AppInstaller.$路径摘要")
-$已取得发布锁 = $false
-try {
+# The lock inherits the release directory's permissions.
+$发布锁路径 = Join-Path (Split-Path -Parent $输出) ('.' + [IO.Path]::GetFileName($输出) + '.publish.lock')
+$发布锁 = $null
+$计时 = [Diagnostics.Stopwatch]::StartNew()
+while (!$发布锁) {
     try {
-        $已取得发布锁 = $发布锁.WaitOne([TimeSpan]::FromSeconds(30))
-    } catch [Threading.AbandonedMutexException] {
-        # A previous publisher exited. Recheck the actual file while holding the lock.
-        $已取得发布锁 = $true
+        $发布锁 = [IO.File]::Open($发布锁路径, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+    } catch [IO.IOException] {
+        $错误码 = $_.Exception.GetBaseException().HResult -band 0xFFFF
+        if ($错误码 -ne 32 -and $错误码 -ne 33) { throw }
+        if ($计时.Elapsed.TotalSeconds -ge 30) { throw '另一个进程正在生成此更新入口，请稍后重试。' }
+        Start-Sleep -Milliseconds 100
     }
-    if (!$已取得发布锁) { throw '另一个进程正在生成此更新入口，请稍后重试。' }
+}
+try {
     $暂存 = Join-Path (Split-Path -Parent $输出) ([IO.Path]::GetRandomFileName())
     try {
         [IO.File]::WriteAllText($暂存, $描述, [Text.UTF8Encoding]::new($false))
@@ -107,6 +104,5 @@ try {
     }
     Get-FileHash -LiteralPath $输出 -Algorithm SHA256
 } finally {
-    if ($已取得发布锁) { $发布锁.ReleaseMutex() }
     $发布锁.Dispose()
 }

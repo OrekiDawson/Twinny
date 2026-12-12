@@ -152,7 +152,12 @@ impl 活动文件 {
             .pointer("/page/nextCursor")
             .and_then(Value::as_u64)
             .ok_or(io::ErrorKind::InvalidData)?;
-        let 头 = format!("{} {游标}\n", self.轮次);
+        let 头 = if 内容["runtimeSelection"].is_object() {
+            // A leading plus is accepted by older u64 cursor readers.
+            format!("{} +{游标}\n", self.轮次)
+        } else {
+            format!("{} {游标}\n", self.轮次)
+        };
         if 头.len() as u64 > 投影头上限 || (头.len() + 字节.len()) as u64 > 本机活动字节上限
         {
             return Err(io::ErrorKind::InvalidData.into());
@@ -258,6 +263,7 @@ pub fn 读取本机活动(
     会话: &str,
     已见轮次: Option<&str>,
     已见游标: u64,
+    已见核实组合: bool,
 ) -> io::Result<本机活动读取> {
     let 会话 = 规范会话标识(会话).map_err(|_| io::ErrorKind::InvalidInput)?;
     let 目录 = match 核验本机活动目录(配置域, false) {
@@ -287,11 +293,16 @@ pub fn 读取本机活动(
     let mut 输入 = BufReader::with_capacity(投影头上限 as usize, 文件);
     let mut 头 = String::new();
     let 已读 = (&mut 输入).take(投影头上限).read_line(&mut 头)?;
-    let (轮次, 游标) = 头
+    let (轮次, 游标, 核实组合) = 头
         .strip_suffix('\n')
         .and_then(|值| 值.split_once(' '))
-        .and_then(|(轮次, 游标)| 游标.parse::<u64>().ok().map(|游标| (轮次, 游标)))
-        .filter(|(轮次, _)| 合法轮次(轮次))
+        .and_then(|(轮次, 游标)| {
+            游标
+                .parse::<u64>()
+                .ok()
+                .map(|数值| (轮次, 数值, 游标.starts_with('+')))
+        })
+        .filter(|(轮次, _, _)| 合法轮次(轮次))
         .ok_or(io::ErrorKind::InvalidData)?;
     let 标记 = 发布锁路径(&数据, 轮次);
     let 文件 = match 目录.open_with(标记, 活动文件选项().read(true).write(true)) {
@@ -304,7 +315,8 @@ pub fn 读取本机活动(
         Err(TryLockError::WouldBlock) => {}
         Err(错误) => return Err(错误.into()),
     }
-    if 已见轮次 == Some(轮次) && 已见游标 == 游标 {
+    if 已见轮次 == Some(轮次) && 已见游标 == 游标 && 已见核实组合 == 核实组合
+    {
         return Ok(本机活动读取::无变化);
     }
     let mut 字节 = Vec::new();
@@ -319,9 +331,16 @@ pub fn 读取本机活动(
     if 快照["sessionId"] != 会话
         || 快照["turnId"] != 轮次
         || 页["nextCursor"] != 游标
-        || !首游标.is_some_and(|游标| 校验事件页(页, 游标.saturating_sub(1), 本机活动保留数))
+        || (核实组合 && !快照["runtimeSelection"].is_object())
+        || !校验事件页(页, 首游标.unwrap_or(1).saturating_sub(1), 本机活动保留数)
     {
         return Err(io::ErrorKind::InvalidData.into());
+    }
+    if 已见轮次 == Some(轮次)
+        && 已见游标 == 游标
+        && 快照["runtimeSelection"].is_object() == 已见核实组合
+    {
+        return Ok(本机活动读取::无变化);
     }
     let 连续游标 = if 已见轮次 == Some(轮次) {
         已见游标
@@ -432,15 +451,14 @@ impl Activity {
                     ),
                     _ => return,
                 };
-                let (摘要, 分类) = if kind.starts_with("command") {
-                    let 摘要 = 命令摘要(item);
-                    let 分类 = 命令分类(item, 摘要.as_deref());
-                    (摘要, 分类)
+                let 分类 = if kind.starts_with("command") {
+                    命令分类(item, 命令摘要(item).as_deref())
                 } else {
-                    (None, None)
+                    None
                 };
-                // Agent Link shares a bounded action summary.
-                let (text, truncated) = preview(摘要.as_deref().unwrap_or(label));
+                // A command's local summary can contain filenames or arguments.
+                // The LAN projection carries only the fixed operation classification.
+                let (text, truncated) = preview(label);
                 let 退出码 = if kind == "commandFinished" {
                     item["exitCode"]
                         .as_i64()
@@ -493,12 +511,16 @@ impl Activity {
     }
 
     pub(crate) fn 本机快照(
-        &self, 会话: &str, 轮次: &str, 已发送: &mut u64
+        &self,
+        会话: &str,
+        轮次: &str,
+        已发送: &mut (u64, bool),
+        已核实: bool,
     ) -> Option<Value> {
-        if *已发送 == self.cursor {
+        if *已发送 == (self.cursor, 已核实) {
             return None;
         }
-        *已发送 = self.cursor;
+        *已发送 = (self.cursor, 已核实);
         let 跳过 = self.events.len().saturating_sub(本机活动保留数);
         let 事件: Vec<_> = self.events.iter().skip(跳过).collect();
         Some(serde_json::json!({
@@ -645,9 +667,9 @@ mod tests {
                 轮次,
             );
         }
-        let mut 已发送 = 0;
-        let 快照 = 活动.本机快照(会话, 轮次, &mut 已发送).unwrap();
-        assert!(活动.本机快照(会话, 轮次, &mut 已发送).is_none());
+        let mut 已发送 = (0, false);
+        let 快照 = 活动.本机快照(会话, 轮次, &mut 已发送, false).unwrap();
+        assert!(活动.本机快照(会话, 轮次, &mut 已发送, false).is_none());
         let 文件 = 活动文件::打开(&根, 会话, 轮次).unwrap();
         let 前次暂存 = 根.join(本机活动目录).join(
             文件
@@ -658,7 +680,7 @@ mod tests {
         文件.发布(&快照).unwrap();
         文件.发布(&快照).unwrap();
         assert_eq!(fs::read(前次暂存).unwrap(), b"incomplete");
-        let 本机活动读取::有更新(读回) = 读取本机活动(&根, 会话, None, 0).unwrap()
+        let 本机活动读取::有更新(读回) = 读取本机活动(&根, 会话, None, 0, false).unwrap()
         else {
             panic!("活动发布后应能读取");
         };
@@ -671,17 +693,33 @@ mod tests {
         assert_eq!(读回["page"]["nextCursor"], 100);
         assert_eq!(读回["page"]["lost"], true);
         assert!(matches!(
-            读取本机活动(&根, 会话, Some(轮次), 100).unwrap(),
+            读取本机活动(&根, 会话, Some(轮次), 100, false).unwrap(),
             本机活动读取::无变化
         ));
-        let 本机活动读取::有更新(增量) = 读取本机活动(&根, 会话, Some(轮次), 99).unwrap()
+        let 本机活动读取::有更新(增量) = 读取本机活动(&根, 会话, Some(轮次), 99, false).unwrap()
         else {
             panic!("应返回游标之后的事件");
         };
         assert_eq!(增量["page"]["events"].as_array().unwrap().len(), 1);
         assert_eq!(增量["page"]["lost"], false);
+        let mut 设置更新 = 活动.本机快照(会话, 轮次, &mut 已发送, true).unwrap();
+        设置更新["runtimeSelection"] =
+            serde_json::json!({"provider":"custom","model":"model","reasoningEffort":"xhigh"});
+        文件.发布(&设置更新).unwrap();
+        let 本机活动读取::有更新(设置更新) =
+            读取本机活动(&根, 会话, Some(轮次), 100, false).unwrap()
+        else {
+            panic!("模型设置更新不能等待新活动");
+        };
+        assert_eq!(设置更新["runtimeSelection"]["reasoningEffort"], "xhigh");
+        assert_eq!(设置更新["page"]["events"], serde_json::json!([]));
         assert!(matches!(
-            读取本机活动(&根, 其他, None, 0).unwrap(),
+            读取本机活动(&根, 会话, Some(轮次), 100, true).unwrap(),
+            本机活动读取::无变化
+        ));
+        文件.发布(&快照).unwrap();
+        assert!(matches!(
+            读取本机活动(&根, 其他, None, 0, false).unwrap(),
             本机活动读取::无活动
         ));
 
@@ -694,7 +732,7 @@ mod tests {
             let 目录 = 根.join(本机活动目录);
             fs::set_permissions(&目录, fs::Permissions::from_mode(0o755)).unwrap();
             assert_eq!(
-                读取本机活动(&根, 会话, None, 0).unwrap_err().kind(),
+                读取本机活动(&根, 会话, None, 0, false).unwrap_err().kind(),
                 io::ErrorKind::PermissionDenied
             );
             fs::set_permissions(&目录, fs::Permissions::from_mode(0o700)).unwrap();
@@ -721,7 +759,7 @@ mod tests {
             .unwrap();
         drop(目录);
         assert!(matches!(
-            读取本机活动(&根, 会话, Some(轮次), 100).unwrap(),
+            读取本机活动(&根, 会话, Some(轮次), 100, false).unwrap(),
             本机活动读取::无活动
         ));
         fs::remove_dir_all(根).unwrap();
@@ -737,6 +775,7 @@ mod tests {
                 "item": {
                     "type": "commandExecution", "id": "command",
                     "command": "sensitive fixture", "exitCode": null,
+                    "commandActions":[{"type":"read","name":"private.txt","path":"C:/private.txt"}],
                 },
             },
         });
@@ -748,7 +787,8 @@ mod tests {
         assert!(valid_page(&页, 0));
         assert!(页["events"][0].get("exitCode").is_none());
         assert_eq!(页["events"][1]["exitCode"], 7);
-        assert!(!页.to_string().contains("sensitive fixture"));
+        assert_eq!(页["events"][1]["operation"], "read");
+        assert_eq!(页["events"][1]["text"], "");
         页["events"][0]["exitCode"] = serde_json::json!(0);
         assert!(!valid_page(&页, 0));
     }
@@ -783,7 +823,7 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
                 if matches!(
-                    读取本机活动(&根, 会话, None, 0).unwrap(),
+                    读取本机活动(&根, 会话, None, 0, false).unwrap(),
                     本机活动读取::有更新(_)
                 ) {
                     break;
@@ -800,7 +840,7 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(matches!(
-            读取本机活动(&根, 会话, Some("next"), 1).unwrap(),
+            读取本机活动(&根, 会话, Some("next"), 1, false).unwrap(),
             本机活动读取::无活动
         ));
         fs::remove_dir_all(根).unwrap();

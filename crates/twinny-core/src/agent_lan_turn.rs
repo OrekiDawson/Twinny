@@ -1212,7 +1212,7 @@ impl 运行宿主 {
         });
         let mut 投影节拍 = tokio::time::interval(Duration::from_millis(350));
         投影节拍.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut 已发送投影 = 0;
+        let mut 已发送投影 = (0, false);
         let mut 运行设置已核实 = false;
         let mut 编号 = 7;
         let mut 待确认: Option<待确认控制> = None;
@@ -1323,7 +1323,7 @@ impl 运行宿主 {
                 }
                 _ = 投影节拍.tick(), if !本机投影.is_closed() => {
                     if let Some((_, 活动)) = self.活动.lock().await.活动流.back()
-                        && let Some(mut 快照) = 活动.本机快照(&身份.会话, 轮次, &mut 已发送投影)
+                        && let Some(mut 快照) = 活动.本机快照(&身份.会话, 轮次, &mut 已发送投影, 运行设置已核实)
                     {
                         if 运行设置已核实 {
                             快照["runtimeSelection"] = json!(运行组合);

@@ -12,13 +12,20 @@ pub async fn local_agent_activity(
     id: String,
     turn_id: Option<String>,
     cursor: u64,
+    runtime_confirmed: Option<bool>,
     window: tauri::WebviewWindow,
     domain: tauri::State<'_, crate::运行域>,
 ) -> Result<twinny_core::本机活动读取, &'static str> {
     crate::attachments::check_window(&window)?;
     let 配置域 = domain.引擎配置目录.clone();
     tokio::task::spawn_blocking(move || {
-        twinny_core::读取本机活动(&配置域, &id, turn_id.as_deref(), cursor)
+        twinny_core::读取本机活动(
+            &配置域,
+            &id,
+            turn_id.as_deref(),
+            cursor,
+            runtime_confirmed.unwrap_or(false),
+        )
     })
     .await
     .map_err(|_| "activity_unavailable")?

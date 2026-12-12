@@ -129,10 +129,13 @@ fn matches_settings(event: &Value, id: &str, requested: &Value) -> Option<bool> 
     Some(
         policy["type"] == expected["type"]
             && actual["approvalPolicy"] == requested["approvalPolicy"]
-            && twinny_core::personal_workspace::核验审批方式(
-                &actual["approvalsReviewer"],
-                requested["approvalsReviewer"].as_str().unwrap_or("user"),
-            )
+            && requested["approvalsReviewer"].as_str().is_some_and(|预期| {
+                actual["approvalsReviewer"].is_string()
+                    && twinny_core::personal_workspace::核验审批方式(
+                        &actual["approvalsReviewer"],
+                        预期,
+                    )
+            })
             && (!workspace
                 || (policy["networkAccess"] == json!(false)
                     && workspace_root_matches(
@@ -167,7 +170,7 @@ mod tests {
 
     #[test]
     fn acknowledges_only_matching_thread_and_permission_scope() {
-        let expected = json!({"approvalPolicy":"on-request","sandboxPolicy":{
+        let expected = json!({"approvalPolicy":"on-request","approvalsReviewer":"user","sandboxPolicy":{
             "type":"workspaceWrite","networkAccess":false,"writableRoots":["/project"]
         }});
         let mut event = json!({"method":"thread/settings/updated","params":{
@@ -177,6 +180,11 @@ mod tests {
         let mut 自动审批 = expected.clone();
         自动审批["approvalsReviewer"] = json!("auto_review");
         assert_eq!(matches_settings(&event, "target", &自动审批), Some(false));
+        event["params"]["threadSettings"]
+            .as_object_mut()
+            .unwrap()
+            .remove("approvalsReviewer");
+        assert_eq!(matches_settings(&event, "target", &expected), Some(false));
         event["params"]["threadSettings"]["approvalsReviewer"] = json!("guardian_subagent");
         assert_eq!(matches_settings(&event, "target", &自动审批), Some(true));
         assert_eq!(matches_settings(&event, "target", &expected), Some(false));

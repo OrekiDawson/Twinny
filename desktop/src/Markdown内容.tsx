@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { toString } from "hast-util-to-string";
-import { memo, useDeferredValue, useState, type ReactNode } from "react";
+import { memo, useDeferredValue, useMemo, useState, type ReactNode } from "react";
 import Markdown, { type Options } from "react-markdown";
 import rehypeHighlight from "rehype-highlight";
 import rehypeKatex from "rehype-katex";
@@ -43,7 +43,7 @@ export const Markdown内容 = memo(function Markdown内容({ 正文, 文案, 流
 }) {
   const 延迟正文 = useDeferredValue(正文);
   const 失败文案 = 链接失败 ?? 文案.linkFailed;
-  const 组件: Options["components"] = {
+  const 组件 = useMemo<Options["components"]>(() => ({
     a: ({ href, children }) => href ? <外部网页链接 href={href} failed={失败文案}>{children}</外部网页链接> : <>{children}</>,
     img: ({ src, alt }) => src && src.startsWith("data:image/")
       ? <img src={src} alt={alt ?? ""} loading="lazy" />
@@ -58,7 +58,7 @@ export const Markdown内容 = memo(function Markdown内容({ 正文, 文案, 流
         .find(名称 => /^language-[a-z0-9_+#.-]{1,32}$/i.test(名称))?.slice("language-".length);
       return <代码块 内容={toString(项)} 语言={语言} 文案={文案}>{children}</代码块>;
     },
-  };
+  }), [文案, 失败文案]);
   return <div className="markdown-content" dir="auto">
     <Markdown skipHtml={!审查扩展} remarkPlugins={Markdown扩展}
       rehypePlugins={审查扩展 ? [...审查扩展, ...扩展] : 扩展}

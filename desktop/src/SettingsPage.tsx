@@ -30,16 +30,24 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
   const [忙碌, 设置忙碌] = useState(false);
   const [反馈, 设置反馈] = useState<keyof Labels["proxy"] | null>(null);
   const 保存锁 = useRef(false);
+  const 载入失败 = !配置 && 反馈 === "unavailable";
 
   function 加载() {
+    if (保存锁.current) return;
+    保存锁.current = true;
+    设置忙碌(true);
     设置反馈(null);
-    void invoke<代理配置>("network_proxy_settings").then(设置配置, () => 设置反馈("unavailable"));
+    void invoke<代理配置>("network_proxy_settings").then(设置配置, () => 设置反馈("unavailable")).finally(() => {
+      保存锁.current = false;
+      设置忙碌(false);
+    });
   }
   useEffect(加载, []);
 
   async function 保存(值: 代理 | null) {
-    if (!配置 || 保存锁.current || (!值 && 服务 === "default")) return;
-    const 新配置 = { ...配置, [服务]: 值 };
+    if (保存锁.current || (!值 && 服务 === "default")) return;
+    if (!配置 && (!载入失败 || 值?.mode !== "system" || 服务 !== "default")) return;
+    const 新配置 = { ...(配置 ?? { default: { mode: "system" as const }, codex: null, updates: null }), [服务]: 值 };
     保存锁.current = true;
     设置忙碌(true);
     设置反馈(null);
@@ -107,7 +115,7 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
       <div className="settings-actions">
         <button type="button" className="quiet-button" disabled={!配置 || 忙碌 || 自定义} onClick={() => void 测试()}>{t.test}</button>
         <ResetSettingButton label={t.reset} setting={t.title}
-          atDefault={!配置 || 模式 === (服务 === "default" ? "system" : "inherit")} disabled={忙碌}
+          atDefault={配置 ? 模式 === (服务 === "default" ? "system" : "inherit") : !载入失败} disabled={忙碌}
           onReset={() => void 保存(服务 === "default" ? { mode: "system" } : null)} />
       </div>
     </div>

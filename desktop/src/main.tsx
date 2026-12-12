@@ -888,7 +888,7 @@ function App() {
             | { state: "updated"; snapshot: {
               sessionId: string; turnId: string; page: 远端活动页; runtimeSelection?: 本机运行组合;
             } }
-          >("local_agent_activity", { id, turnId: 已见?.轮次 ?? null, cursor: 已见?.记录.游标 ?? 0 });
+          >("local_agent_activity", { id, turnId: 已见?.轮次 ?? null, cursor: 已见?.记录.游标 ?? 0, runtimeConfirmed: !!已见?.模型 });
           if (!当前会话()) return;
           if (结果.state === "absent") {
             if (本机活动游标.current?.会话 === id) {
@@ -900,7 +900,7 @@ function App() {
             const 范围 = JSON.stringify([id, 轮次]);
             const 现有 = 已见?.记录.范围 === 范围 ? 已见.记录
               : { 范围, 游标: 0, 缺失: false, 条目: new Map(), 待衔接: new Set<string>() };
-            if (页.nextCursor <= 现有.游标) return;
+            if (页.nextCursor < 现有.游标) return;
             const 活动: 本机活动 = {
               会话: id, 轮次, 记录: 合并远端活动(现有, 页),
               模型: 运行组合 ? { provider: 运行组合.provider, model: 运行组合.model, effort: 运行组合.reasoningEffort } : null,
