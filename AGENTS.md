@@ -6,13 +6,13 @@
 
 ## 架构与技术原则
 
-- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享会话、任务、权限及配置。所有由 Twinny 创建、接管或托管且当前用户有权查看的会话，无论来自 GUI、CLI、TUI、Web、个人助理、飞书、微信、Telegram、Android、后台服务或本机／局域网远程入口，都必须自动进入 GUI 统一会话目录，实时订阅原生状态、消息、工具、审批和结果。Subagent 属于父会话的委派执行单元，仅在父会话右栏的子 Agent 状态列表实时显示名称、任务、执行设备、状态及必要进度，不作为普通独立聊天条目，不展开详细会话；独立会话不因参与协作而被降级为 Subagent。不得依赖手动刷新、切换页面或任务结束后补录。后台与 GUI 生命周期独立，断线重连按事件游标补齐、去重并明确标记离线与未同步状态，尊重配置域、设备、项目及读取权限，不暴露无权会话。迁移以原子业务为单位，接管后同 PR 删除旧实现并登记退役范围。自有工程自动化以 Rust 为长期主语言，按[工程工具规范](docs/policies/ci-release.md#工程工具的-rust-迁移)逐步由 Rust 接管。前端、Android 客户端及必要平台引导沿用各自技术。见 [架构与接口](docs/architecture/twinny.md)。
+- Rust/Tokio 负责生产逻辑，官方 Codex CLI、App Server 和协议决定运行语义。按[运行时兼容规范](docs/policies/runtime-interactions.md)持续核对上游功能与实际宿主能力。遵循 GUI First，程序化 CLI、[外部 Agent 联络](docs/architecture/agent-link.md#外部-agent-联络与回执)与 Headless 能力完整，TUI 复用官方备用入口。各入口共享执行基础设施；飞书、微信、Telegram 与个人助理分别使用独立会话、Goal、上下文和记忆，不自动合并。所有由 Twinny 创建、接管或托管且当前用户有权查看的会话，无论来自 GUI、CLI、TUI、Web、个人助理、飞书、微信、Telegram、Android、后台服务或本机／局域网远程入口，都必须自动进入 GUI 统一会话目录，实时订阅原生状态、消息、工具、审批和结果。Subagent 属于父会话的委派执行单元，仅在父会话右栏的子 Agent 状态列表实时显示名称、任务、执行设备、状态及必要进度，不作为普通独立聊天条目，不展开详细会话；独立会话不因参与协作而被降级为 Subagent。不得依赖手动刷新、切换页面或任务结束后补录。后台与 GUI 生命周期独立，断线重连按事件游标补齐、去重并明确标记离线与未同步状态，尊重配置域、设备、项目及读取权限，不暴露无权会话。迁移以原子业务为单位，接管后同 PR 删除旧实现并登记退役范围。自有工程自动化以 Rust 为长期主语言，按[工程工具规范](docs/policies/ci-release.md#工程工具的-rust-迁移)逐步由 Rust 接管。前端、Android 客户端及必要平台引导沿用各自技术。见 [架构与接口](docs/architecture/twinny.md)。
 - MCP、Skills 共用 Rust 管理与原生运行时，遵守显式迁移授权及按需加载。能力与作用域见 [MCP 与 Skills 管理](docs/architecture/twinny.md#mcp-与-skills-管理)。
 - 供应商目录按固定来源提交核对共享元数据，区分公开资料、认证与实测能力。目录预览不写回用户配置。维护及验证见[供应商目录规范](docs/policies/供应商认证与安全规则.md#供应商目录维护)。
 - [Agent Link](docs/architecture/agent-link.md) 统一本机、远程、已有会话与子 Agent。协议绑定身份、配置域、项目、设备、执行权和实际状态。独立会话对等联络不依赖父子关系或同一项目；GUI、CLI 与助理共享真实消息来源、授权、持久回执及原生 Steer，具体见 Agent Link 专题。[个人助理](docs/architecture/twinny.md#个人助理与-github-备份)共享这些能力并具备独立持久身份。通信和部署适配按[架构](docs/architecture/twinny.md)使用共享宿主、确定性权限与事件路由。具体工具和数据边界按 [运行时交互](docs/policies/runtime-interactions.md) 与 [Provider 和安全](docs/policies/供应商认证与安全规则.md) 核对。
 - 采用[真实项目驱动开发](docs/policies/development.md#双项目总控与真实项目驱动开发)。既有总控聊天负责 Twinny 和 WowType，项目规则、工作树、会话和发行独立。WowType 正式开发以 [Twinny 局域网最小闭环](docs/architecture/agent-link.md#首个真实双机验收) 为接入条件，须由实际 Twinny GUI 发起、管理并观察真实会话；CLI、协议夹具、后台脚本仅作为支撑，不得替代 GUI 产品验收。总控可继续在 ChatGPT Desktop 修复 Twinny，不能把该宿主中的开发当作 Twinny 自身的使用证据。
 
-- 发行包内嵌官方 Codex CLI/App Server 与获准再分发的 Kodus CLI，作为独立受管运行时按平台固定版本、完整性校验、升级及回滚；Codex 是开发执行引擎，Kodus 是独立审查工具，不内嵌 Kodus 服务端。若 Kodus 需要 Node.js，仅随其隔离私有运行时交付，不要求用户安装 Node/npm，不恢复 Twinny 自有 Node Sidecar。Twinny 自有代码保持 MIT，第三方按实际发行版本保留独立许可证、NOTICE、归属及适用义务，生成依赖清单；未确认再分发权的产物不得打包，不以 MIT 覆盖第三方代码。Git 和 GitHub CLI（gh）不随 Twinny 安装包再分发，通过系统检测与官方安装渠道独立安装。
+- 发行包内嵌官方 Codex CLI/App Server 与获准再分发的 Kodus CLI，作为独立受管运行时按平台固定版本、完整性校验、升级及回滚；Codex 是开发执行引擎，Kodus 是独立审查工具，不内嵌 Kodus 服务端。若 Kodus 或官方微信适配需要 Node.js，仅随其隔离私有运行时交付，不要求用户安装 Node/npm，不恢复 Twinny 自有 Node Sidecar。Twinny 自有代码保持 MIT，第三方按实际发行版本保留独立许可证、NOTICE、归属及适用义务，生成依赖清单；未确认再分发权的产物不得打包，不以 MIT 覆盖第三方代码。Git 和 GitHub CLI（gh）不随 Twinny 安装包再分发，通过系统检测与官方安装渠道独立安装。
 
 - Twinny 为独立应用，Codex 仅作为受管执行引擎。Windows 由 Rust 统一选择受管 PowerShell 7、可用的系统 PowerShell 7 或 Windows PowerShell。发行验收使用不安装外部 Desktop 应用的 Windows 环境，Linux 与 macOS 继续使用系统 Shell。默认使用 Twinny 独立配置、数据与运行时，不共享外部 Codex 配置或进程，只允许显式授权导入，详见[配置与认证](docs/policies/供应商认证与安全规则.md#长期规范codex-环境配置与认证)。
 
@@ -22,7 +22,7 @@
 
 ## Agent 执行与授权
 
-- 个人助理与通信是核心产品能力。飞书、微信、Telegram 通过共享 Rust 通信网关接入，GUI 负责真实绑定、连接测试、状态、重连和解绑；仅使用平台支持及用户授权的接口。授权私人身份映射到同一持久助理主会话、任务和记忆，保留消息来源、按来源回复、实时同步 GUI；群组及不同身份隔离，权限不因渠道绑定而扩大。后台恢复、消息去重、取消和附件处理须真实可用，凭据安全存储。参考 OpenClaw/Hermes 等时核对源码和许可；不得用占位页面、模拟消息或未验证接口冒充完成。
+- 个人助理和各通信渠道具有独立会话边界。飞书参照 Twinny 上游源码使用 Rust 重写，保留成熟卡片和交互；微信复用腾讯官方 [openclaw-weixin](https://github.com/Tencent/openclaw-weixin) TS 实现，不自行重写高风控登录及通信协议；Telegram 使用官方 Bot API 自研 Rust 适配。微信仅允许使用腾讯官方 openclaw-weixin TypeScript 代码及随包隔离、锁版本的必要运行时，通过 Rust 适配桥管理；不要求系统 Node/npm，不恢复 Twinny 自有 Node 业务核心。 GUI 各自绑定、连接测试、重连、解绑并实时展示来源会话，按渠道、账号、聊天及授权身份隔离，禁止自动关联个人助理主会话或跨渠道共享历史、目标、记忆。三个渠道统一支持 `/new`（开新会话并切换当前路由，保留旧历史）、`/stop`（停止当前会话活动执行及自动续跑，不影响其他会话）、`/goal <目标>`（每次明确替换当前会话的上一个目标，不追加、不拒绝已有 Goal、不另建并行目标；保留原 Thread 和历史，归档旧目标及其计时，更新后核验并回复实际状态）、`/help`（列出实际支持命令）；按来源身份、会话、授权和事件 ID 隔离、去重。 真实验收、凭据安全及会话恢复遵循[架构](docs/architecture/twinny.md#个人助理通信渠道)。
 - 网络代理是共享生产能力，不是设置项占位。支持系统、直连和用户指定代理及适用 HTTP/HTTPS/SOCKS5，按需服务级覆盖；逐项保证受管运行时、Provider、搜索、渠道、Git/gh/Kodus、MCP 和下载的实际网络行为与配置一致。默认回环和局域网发现不代理，不擅改系统全局代理，不静默直连回退；秘密脱敏并以真实路由和故障恢复验收，不支持的链路明确反馈。 详见[统一网络代理](docs/policies/网络代理.md)与[通信渠道](docs/architecture/twinny.md#个人助理通信渠道)。
 
 - 开发总控及受委派 Agent 在知识缺口、陌生错误、技术选型、上游/API/许可变化、产品设计及用户明确要求搜索时主动联网检索；优先官方文档、源码与发行记录，重要结论交叉验证并记录来源、版本及适用性。先查本地事实，不机械搜索或重复检索，不以搜索替代实测。无网络时明确限制并推进安全事项。
