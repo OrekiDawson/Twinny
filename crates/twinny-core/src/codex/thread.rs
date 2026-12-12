@@ -373,6 +373,15 @@ struct 预期模型设置 {
     允许同供应商模型回退: bool,
 }
 
+#[cfg(feature = "agent-link-lan")]
+pub(crate) fn 核对新会话模型设置(
+    参数: &Map<String, Value>,
+    标识: &str,
+    响应: &Value,
+) -> Result<(), 会话错误> {
+    预期模型设置::读取(参数, true).校验(标识, 响应)
+}
+
 impl 预期模型设置 {
     fn 读取(参数: &Map<String, Value>, 支持模型回退: bool) -> Self {
         let 配置 = 参数.get("config").and_then(Value::as_object);

@@ -88,6 +88,10 @@ def _执行子进程():
             下载(参数["url"], 参数["limit"], time.monotonic() + 参数["timeout"], _目标=参数["target"])
             内容 = b""
             元数据 = {"ok": True}
+        elif 参数["operation"] == "provider_artifact":
+            from Provider验收 import 下载验收产物执行
+            内容 = 下载验收产物执行(参数["token"], 参数["artifact_id"], 参数["timeout"])
+            元数据 = {"ok": True}
         else:
             raise ValueError("无效网络操作")
     except Exception as 错误:

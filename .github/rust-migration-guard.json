@@ -1,4 +1,13 @@
 {
   "schemaVersion": 1,
-  "retiredModules": []
+  "retiredModules": [
+    {
+      "id": "codex-goal-orchestration",
+      "rustEntrypoint": "crates/twinny-core/src/bin/twinny-app-server-bridge.rs",
+      "legacyPaths": ["src/codex/goal.ts", "src/codex/goal.test.ts"],
+      "forbiddenImports": ["./goal.js", "./codex/goal.js", "../codex/goal.js"],
+      "forbiddenDependencies": [],
+      "forbiddenPackageEntries": []
+    }
+  ]
 }

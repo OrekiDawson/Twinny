@@ -1,118 +1,70 @@
-# Twinny Agent Installation Guide
+# Codex Twinny Bridge 安装指南 / Bridge installation
 
-Twinny ([https://github.com/OrekiDawson/codex-twinny-bridge](https://github.com/OrekiDawson/codex-twinny-bridge)) is a bridge between Feishu and Codex.
+这份指南适用于 GitHub Releases 中的飞书／Lark 桥接版。它需要 Node.js **22.18.0 或更新版本**（含 npm）、已配置的 Codex CLI **0.153.4 或更新版本**，以及可以授权的飞书／Lark 机器人应用。桌面开发版见 [Twinny 首页](./README.md)。
 
-This guide is for a coding agent installing Codex Twinny Bridge through the non-interactive installer.
+This guide is for the Feishu/Lark bridge distributed on GitHub Releases. It requires Node.js **22.18.0 or newer** with npm, a configured Codex CLI **0.153.4 or newer**, and a Feishu/Lark bot app you can authorize. See the [Twinny homepage](./README.en.md) for desktop preview information.
 
-## Goal
+## 安装发行包 / Install the release archive
 
-Install Codex Twinny Bridge with:
+从 [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases) 下载同一版本的 `.tgz` 和 `SHA256SUMS`。进入下载目录，用以下命令核对 SHA-256，再安装。以下以 [已验证的 Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) 为例。安装其他版本时，将示例文件名换成实际下载的文件名。
 
-```sh
-npm install -g codex-twinny-bridge
-codex-twinny-bridge install agent
+Download the `.tgz` and `SHA256SUMS` from the same [GitHub release](https://github.com/OrekiDawson/Twinny/releases). In the download directory, verify the SHA-256 before installing. These commands use the [verified Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) as an example. Substitute the actual filename for any other version.
+
+**Windows PowerShell**
+
+```powershell
+$archive = 'codex-twinny-bridge-1.0.0-alpha.486659741690001.tgz'
+$entries = @(Get-Content -LiteralPath SHA256SUMS | Where-Object { ($_ -split '\s+', 2)[1] -eq $archive })
+if ($entries.Count -ne 1) { throw 'Expected one SHA-256 entry for the archive' }
+$expected = ($entries[0] -split '\s+', 2)[0]
+if ((Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash -ine $expected) { throw 'SHA-256 mismatch' }
+npm.cmd install --global --offline --no-audit --no-fund ".\$archive"
+if ($LASTEXITCODE -ne 0) { throw "npm install failed with exit code $LASTEXITCODE" }
+codex-twinny-bridge.cmd --version
 ```
 
-For offline package installation, download the complete `.tgz` from GitHub Releases and use the actual local path:
+**Linux**
 
 ```sh
-npm install -g "./codex-twinny-bridge-VERSION.tgz" --offline --no-audit --no-fund
-codex-twinny-bridge install agent
+archive=codex-twinny-bridge-1.0.0-alpha.486659741690001.tgz
+expected=$(awk -v name="$archive" 'substr($0, 67) == name && length($1) == 64 && $1 !~ /[^[:xdigit:]]/ {print tolower($1); count++} END {if (count != 1) exit 1}' SHA256SUMS) &&
+actual=$(sha256sum "./$archive") &&
+[ "${actual%% *}" = "$expected" ] &&
+npm install --global --offline --no-audit --no-fund "./$archive" &&
+codex-twinny-bridge --version
 ```
 
-Feishu setup and remote model calls still require a network connection. Do not remove existing configuration, databases, sessions, or Goals during installation, updates, or uninstall.
-
-Use the installed `codex-twinny-bridge` command for follow-up actions.
-
-## Before Running
-
-Run the installer in a background non-TTY shell process so stdout can be parsed as NDJSON.
-
-Node.js 22.18.0 or newer with npm is required. Codex Twinny Bridge uses Node.js' built-in `node:sqlite` module.
-
-## Recommended Command
-
-Use the default homes unless the user requests another isolated instance:
+**macOS**
 
 ```sh
-codex-twinny-bridge install agent
+archive=codex-twinny-bridge-1.0.0-alpha.486659741690001.tgz
+expected=$(awk -v name="$archive" 'substr($0, 67) == name && length($1) == 64 && $1 !~ /[^[:xdigit:]]/ {print tolower($1); count++} END {if (count != 1) exit 1}' SHA256SUMS) &&
+actual=$(shasum -a 256 "./$archive") &&
+[ "${actual%% *}" = "$expected" ] &&
+npm install --global --offline --no-audit --no-fund "./$archive" &&
+codex-twinny-bridge --version
 ```
 
-For a custom home:
+## 授权并启动 / Authorize and start
 
-```sh
-TWINNY_HOME="$HOME/.codex-twinny-bridge-work" CODEX_HOME="$HOME/.codex-3rdparty" codex-twinny-bridge install agent
-```
+运行 `codex-twinny-bridge install` 打开交互向导。它会询问 Codex 路径和配置目录，并引导你授权机器人。完成[飞书／Lark 应用配置](./docs/usage.md#飞书lark-应用配置)后，在机器人私聊发送 `/status`。授权和模型请求需要联网。Windows PowerShell 可使用上面的 `.cmd` 入口。
 
-Default agent-mode choices are:
+Run `codex-twinny-bridge install` for the interactive wizard. It asks for your Codex executable and configuration directory and guides you through bot authorization. Once you've completed [Feishu/Lark app setup](./docs/usage.md#飞书lark-应用配置), send `/status` in a direct message to the bot. Authorization and model requests require a network connection. On Windows PowerShell you can use the `.cmd` entry point shown above.
 
-- `--env-mode default`: import all recommended launch environment variables.
-- `--install-codex auto`: install Codex CLI with npm if it is missing.
-- `--install-lark-cli auto`: install lark-cli after Twinny resources are uploaded if it is missing.
-- `--start true`: start the managed service after installation. In WSL2 without systemd, the installer cannot start a managed service and reports the foreground `codex-twinny-bridge run` command instead.
-- `--system-daemon`: on macOS, install as a sudo-managed LaunchDaemon with `UserName` set to the current user. Use this when the installer reports that the current environment has no GUI LaunchAgent.
+## 自动化安装 / Agent-assisted installation
 
-On native Windows, the installer creates a user-level Task Scheduler task. On Linux and WSL2 with systemd enabled, it creates a systemd user service.
+`codex-twinny-bridge install agent` 以 NDJSON 输出进度。读取 `action_required` 时，将验证链接及授权码交由用户处理。完成后使用生成的 `guide_file_url` 完成应用配置，再运行 `codex-twinny-bridge status` 和 `codex-twinny-bridge doctor`。若使用自定义 `TWINNY_HOME`，后续命令沿用同一目录。保留既有配置、会话、任务及凭据。
 
-Only override these when the user explicitly asks. For manual environment import, pass one `--env-key` per variable:
+`codex-twinny-bridge install agent` reports progress as NDJSON. When it emits `action_required`, give the verification link and authorization code to the user. Afterward, open the generated `guide_file_url` to complete the app setup, then run `codex-twinny-bridge status` and `codex-twinny-bridge doctor`. Keep using the same `TWINNY_HOME` if you chose a custom one. Preserve existing configuration, sessions, tasks, and credentials.
 
-```sh
-codex-twinny-bridge install agent --env-mode manual --env-key HTTP_PROXY --env-key HTTPS_PROXY
-```
+## 重试设置 / Retry settings
 
-## Handling Installer Events
+包含原生重试工具的发行包提供 `twinny-retry --help`。运行配置命令时指定 Codex 程序、`CODEX_HOME` 与项目目录。使用 `show-default` 查看配置域默认值，`set-default request 0` 关闭该域默认的请求重试，`reset-defaults` 恢复请求重试与流重连的默认继承。使用 `show <Provider>` 查看供应商覆盖，`set <Provider> request inherit` 清除请求重试覆盖，`reset-provider <Provider>` 清除该供应商的两项覆盖。`reset-connections` 清除该域的连接重试覆盖。已有会话继续使用启动时的配置。
 
-Read stdout line by line. Each line is a JSON object.
+Run `twinny-retry --help` in releases that ship the native retry tool. Configuration commands take the Codex executable, `CODEX_HOME`, and the project directory. Use `show-default` to inspect the configuration domain, `set-default request 0` to disable request retries by default, and `reset-defaults` to restore inheritance for request retries and stream reconnects. Use `show <Provider>` to see provider overrides, `set <Provider> request inherit` to clear its request retry override, or `reset-provider <Provider>` to clear both overrides. Use `reset-connections` to restore the engine’s connection retry behavior for that domain. Existing sessions keep their startup settings.
 
-For `progress` events, keep waiting.
+## 历史版本 / Older releases
 
-For `action_required` events, show the user the `verification_url` and `user_code`, then wait while the installer continues polling. These events are expected for:
+旧版 npm 注册表安装及服务说明保留在[此前的安装文档](https://github.com/OrekiDawson/Twinny/blob/411883bc9b281d500418c06156ef55df30836c47/agent_installation_guide.md)。安装或更新当前桥接版时，使用 GitHub Releases 发布的目标版本。
 
-- `bot_registration`: the user creates or authorizes the Feishu/Lark bot app in the browser.
-- `owner_authorization`: the owner authorizes Twinny in the browser.
-
-For `failed` events, report the `step`, `reason`, and `message`. Common recoveries:
-
-- `codex_login`: ask the user to run `codex login`, then rerun the install command.
-- `init`: the target `TWINNY_HOME` is not empty. Ask whether to use another home or clean the existing one.
-- `bot_registration` or `owner_authorization`: ask the user to retry the browser flow and rerun the install command.
-
-For `completed` events, record:
-
-- `home`
-- `app_id`
-- `started`
-- `guide_file_url`
-
-Show `guide_file_url` to the user. It points to the local Twinny Feishu/Lark configuration guide generated for this bot app.
-
-The installer stores secrets in Twinny home and should not print app secrets or access tokens. Do not echo secret files or environment values.
-
-## After Install
-
-Ask the user to open `guide_file_url` and finish the Feishu/Lark developer-console configuration shown there.
-
-If the user cannot open the local page, read the file behind `guide_file_url` and summarize the required configuration steps. If you have browser-use, computer-use, or an equivalent browser automation capability, you can ask user to let you operate the browser.
-
-Then verify:
-
-```sh
-codex-twinny-bridge status
-codex-twinny-bridge doctor
-```
-
-If a custom home was used, pass the same `TWINNY_HOME` to every follow-up command.
-
-## Updating Later
-
-Update the installed Twinny runner with the same npm tag you want to install:
-
-```sh
-codex-twinny-bridge update
-```
-
-The update command restarts Twinny automatically when the current managed service uses the installed runner. To update without restart:
-
-```sh
-codex-twinny-bridge update --no-restart
-```
+The [previous installation guide](https://github.com/OrekiDawson/Twinny/blob/411883bc9b281d500418c06156ef55df30836c47/agent_installation_guide.md) documents the old npm registry installation and service options. For a current bridge installation or update, use the intended version from GitHub Releases.

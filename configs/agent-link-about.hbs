@@ -1,0 +1,14 @@
+Twinny Agent Link third-party notices
+
+Corresponding source and local modifications are available from the Twinny
+release tag and its Cargo.lock. Registry crate source is linked below.
+
+{{#each licenses}}
+==============================================================================
+{{name}} ({{id}})
+{{#each used_by}}
+- {{crate.name}} {{crate.version}} https://crates.io/crates/{{crate.name}}/{{crate.version}}
+{{/each}}
+
+{{{text}}}
+{{/each}}

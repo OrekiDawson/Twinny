@@ -1,0 +1,27 @@
+name: 验证 Agent Link 便携包启动
+description: 用官方目标环境和隔离 PATH 启动已验证的候选包
+inputs:
+  version:
+    description: 已校验的候选 SemVer
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Windows AMD64
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
+      run: uv run --locked python scripts/发行渠道.py smoke-agent-link $env:RELEASE_VERSION artifacts
+    - name: Debian 13 AMD64 用户态
+      if: runner.os == 'Linux'
+      shell: bash
+      env:
+        RELEASE_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        docker run --rm --network none --platform linux/amd64 \
+          --mount "type=bind,src=$GITHUB_WORKSPACE/scripts,dst=/source,readonly" \
+          --mount "type=bind,src=$GITHUB_WORKSPACE/artifacts,dst=/artifacts,readonly" \
+          python:3.14.10-slim-trixie@sha256:080b4f1282edb604b21e61dfca35d1d215ed6cd1c17de27ccfc34e6fadc4ee49 \
+          python -B /source/发行渠道.py smoke-agent-link "$RELEASE_VERSION" /artifacts

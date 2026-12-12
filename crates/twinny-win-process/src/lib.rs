@@ -1,5 +1,8 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(all(windows, feature = "device-identity"))]
+pub mod device_identity;
+
 #[cfg(windows)]
 #[path = "Windows进程.rs"]
 #[allow(non_snake_case)]
@@ -9,8 +12,35 @@ mod Windows进程;
 #[path = "Windows用户启动通道.rs"]
 mod windows_user_launch;
 
+#[cfg(all(windows, feature = "device-identity"))]
+pub use windows_user_launch::{创建设备目录, 打开设备目录, 核验设备存储权限};
 #[cfg(windows)]
 pub use windows_user_launch::{启动入口, 用户启动通道};
+
+#[cfg(all(windows, feature = "device-identity"))]
+pub fn 文件身份(文件: &std::fs::File) -> std::io::Result<(u64, [u8; 16])> {
+    use std::{mem::MaybeUninit, os::windows::io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ID_INFO, FileIdInfo, GetFileInformationByHandleEx,
+    };
+
+    let mut 信息 = MaybeUninit::<FILE_ID_INFO>::uninit();
+    // SAFETY: 文件句柄仍有效，缓冲区按 FileIdInfo ABI 分配，成功才读取。
+    let 成功 = unsafe {
+        GetFileInformationByHandleEx(
+            文件.as_raw_handle(),
+            FileIdInfo,
+            信息.as_mut_ptr().cast(),
+            std::mem::size_of::<FILE_ID_INFO>() as u32,
+        )
+    };
+    if 成功 == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: 系统已成功写入整个 FILE_ID_INFO。
+    let 信息 = unsafe { 信息.assume_init() };
+    Ok((信息.VolumeSerialNumber, 信息.FileId.Identifier))
+}
 
 #[cfg(windows)]
 pub use Windows进程::{
