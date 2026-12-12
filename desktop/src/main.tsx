@@ -361,7 +361,9 @@ function App() {
   const modelSelection = modelOverride?.context === modelContext ? modelOverride.choice : null;
   const [historyError, setHistoryError] = useState(false);
   const [只读历史状态, 设置只读历史状态] = useState<{ id: string; 版本: string; 加载中: boolean } | null>(null);
-  const [opening, setOpening] = useState(false);
+  const [会话操作中, setOpening] = useState(false);
+  const [正在打开历史, 设置正在打开历史] = useState(false);
+  const opening = 会话操作中 || 正在打开历史;
   const [resumeProblem, setResumeProblem] = useState<"resumeProviderChanged" | "resumeProviderModelRequired" | "resumeForkPending" | "resumeForkQueue" | "resumeForkAttachments" | "resumeForkUnsupported" | "resumeUnverifiedFork" | "resumeEndpointUnverified" | "resumeGoalActive" | "resumeFailed" | null>(null);
   const [resumeTarget, setResumeTarget] = useState<ResumeTarget | null>(null);
   const [forkedChat, setForkedChat] = useState<string | null>(null);
@@ -380,6 +382,9 @@ function App() {
   const 当前待核验草稿 = useRef<TurnDraft | null>(null);
   const selectedChat = useRef<string | null>(null);
   const 打开会话代次 = useRef(0);
+  const 正在打开的历史 = useRef(new Map<string, Promise<{
+    state: string; revision: string; history?: History;
+  }>>());
   const 只读历史代次 = useRef(0);
   const 只读历史请求 = useRef(new Map<string, { 键: string; 结果: Promise<History> }>());
   const 正在核验会话 = useRef(new Map<string, Promise<History>>());
@@ -432,7 +437,8 @@ function App() {
   const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | "readTimedOut" | "writerUnavailable" | null>(null);
   const goalSavingRef = useRef(false);
   const goalRequest = useRef(0);
-  const busy = opening || picking || attaching || goalSaving || !!visibleTurn && !visibleTurn.started;
+  const 导航锁定 = 会话操作中 || picking || attaching || goalSaving || !!visibleTurn && !visibleTurn.started;
+  const busy = opening || 导航锁定;
   const composerBusy = busy || !!visibleTurn || visiblePermissionApplying;
   const sessionRows = [...(sessions ?? [])];
   if (scope && !archived && !query) {
@@ -839,7 +845,9 @@ function App() {
   }
 
   async function openSession(id: string) {
-    if (selectedChat.current === id && (正在核验会话.current.has(id) || 正在恢复会话.current.has(id))) return;
+    if (导航锁定 || (selectedChat.current === id && (
+      正在打开的历史.current.has(id) || 正在核验会话.current.has(id) || 正在恢复会话.current.has(id)
+    ))) return;
     待恢复发送.current = null;
     const 代次 = ++打开会话代次.current;
     const 仍在打开 = () => selectedChat.current === id && 打开会话代次.current === 代次;
@@ -866,29 +874,37 @@ function App() {
     const visible = runningTurns.current.get(id);
     if (visible) {
       setHistory(visible.chat);
-      setOpening(false);
+      设置正在打开历史(false);
       return;
     }
-    setOpening(true);
+    设置正在打开历史(true);
+    let 请求 = 正在打开的历史.current.get(id);
+    if (!请求) {
+      请求 = invoke<{ state: string; revision: (string | null)[] }>("turn_state", { id }).then(async 快照 => {
+        if (快照.state !== "ready") return { state: 快照.state, revision: JSON.stringify([快照.state, 快照.revision]) };
+        return { state: 快照.state, revision: JSON.stringify(快照.revision), history: await invoke<History>("resume_session", { id }) };
+      });
+      正在打开的历史.current.set(id, 请求);
+      const 清除 = () => { 正在打开的历史.current.delete(id); };
+      void 请求.then(清除, 清除);
+    }
     try {
-      const 快照 = await invoke<{ state: string; revision: (string | null)[] }>("turn_state", { id });
+      const 快照 = await 请求;
       if (!仍在打开()) return;
-      if (快照.state === "ready") {
-        const 已保存 = await invoke<History>("resume_session", { id });
-        if (!仍在打开()) return;
-        已读会话修订.current = { id, revision: JSON.stringify(快照.revision) };
-        setHistory(已保存);
+      if (快照.history) {
+        已读会话修订.current = { id, revision: 快照.revision };
+        setHistory(快照.history);
       }
       else {
         setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false,
           preserve_draft: false, model_settings: null, model_selection_applied: null, planning: false, executable_plan: null, entries: [] });
         setTurnError(快照.state === "unknown" ? "turnUnknown" : "turnBusy");
         // 轮次锁只限制写入。会话历史仍可读，读取期间也可开始观察其他进程的活动。
-        读取只读历史(id, JSON.stringify([快照.state, 快照.revision]));
+        读取只读历史(id, 快照.revision);
       }
     }
     catch { if (仍在打开()) setHistoryError(true); }
-    finally { if (仍在打开()) setOpening(false); }
+    finally { if (仍在打开()) 设置正在打开历史(false); }
   }
   type 本机运行组合 = { provider: string; model: string; reasoningEffort: string };
   type 本机活动 = { 会话: string; 轮次: string; 记录: 远端活动记录; 模型: ModelChoice | null };
@@ -1061,6 +1077,7 @@ function App() {
     selectedChat.current = null;
     当前待核验草稿.current = null;
     setOpening(false);
+    设置正在打开历史(false);
     setHistory(null);
     setHistoryError(false);
     setDraftPermission(null);
@@ -1185,7 +1202,7 @@ function App() {
   }
 
   function showNewChat() {
-    if (busy) return;
+    if (导航锁定) return;
     const 间隔 = 1 + Math.floor(Math.random() * (t.welcome.length - 1));
     设置欢迎序号(上次 => (上次 + 间隔) % t.welcome.length);
     setNetworkOpen(false);
@@ -1256,7 +1273,7 @@ function App() {
   }
 
   async function pickProject(forDraft = false) {
-    if (busy) return;
+    if (导航锁定 || (forDraft && opening)) return;
     setPicking(true);
     setSessionError(null);
     try {
@@ -1371,7 +1388,7 @@ function App() {
   useEffect(() => {
     menuActions.current = {
       openSettings, pickProject, showNewChat,
-      showAssistant: () => { if (!busy) openScope({ mode: "personalAssistant" }); },
+      showAssistant: () => { if (!导航锁定) openScope({ mode: "personalAssistant" }); },
       showRunning: () => {
         setTrayStatus(!活动轮次);
         if (活动轮次) conversationStream.current?.focus();
@@ -1601,11 +1618,11 @@ function App() {
         data-collapsed={!navigationVisible || undefined} style={!窄窗口 && navigationVisible ? { width: 导航宽度 } : undefined}>
         <div className="workspace-navigation-scroll" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
-          <button className="navigation-item icon-label" disabled={busy} onClick={() => {
+          <button className="navigation-item icon-label" disabled={导航锁定} onClick={() => {
             showNewChat();
             if (窄窗口) setNavigationVisible(false);
           }}><Icon name="newChat" /><span className="button-label">{t.newChat}</span></button>
-          <button className="navigation-item icon-label" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={busy}
+          <button className="navigation-item icon-label" aria-current={scope?.mode === "personalAssistant" ? "page" : undefined} disabled={导航锁定}
             onClick={() => openScope({ mode: "personalAssistant" })}>
             <Icon name="assistant" filled={scope?.mode === "personalAssistant"} />
             <span className="button-label">{t.personalAssistant}</span>
@@ -1630,7 +1647,7 @@ function App() {
           <div className="workspace-heading">
             <h2>{t.projects}</h2>
             <button className="quiet-button workbench-icon" aria-label={t.addProject} title={t.addProject}
-              disabled={busy} onClick={() => void pickProject()}><Icon name="addProject" /></button>
+              disabled={导航锁定} onClick={() => void pickProject()}><Icon name="addProject" /></button>
           </div>
           {等待打开启动目标 && <button type="button" className="navigation-item icon-label"
             disabled={busy || !!活动轮次} onClick={() => void openLaunchTarget()}>
@@ -1639,7 +1656,7 @@ function App() {
           {projects.length > 0 && <ul className="project-list">{projects.map(directory =>
             <ProjectActions key={directory} name={项目显示名称(directory)} directory={项目路径显示(directory, platform)}
               selected={project === directory} labels={t.projectMenu} actionLabel={t.projectActions.replace("{project}", 项目显示名称(directory))}
-              blocked={busy} canEdit={!!当前配置域.current} desktopActions={platform !== "other"}
+              blocked={导航锁定} canEdit={!!当前配置域.current} desktopActions={platform !== "other"}
               open={() => openScope({ mode: "project", directory })}
               newChat={() => {
                 showNewChat();
@@ -1678,8 +1695,8 @@ function App() {
           {sessionRows.length > 0 && <ul className="chat-list">{sessionRows.map(chat => {
             const running = runningTurns.current.get(chat.id);
             const turn = running?.turnId;
-            return <SessionRow key={chat.id} title={chat.preview || t.sessionUntitled} current={history?.id === chat.id}
-              running={!!running} busy={busy} labels={t} open={() => {
+            return <SessionRow key={chat.id} title={chat.preview || t.sessionUntitled} current={selectedChat.current === chat.id}
+              running={!!running} busy={导航锁定} labels={t} open={() => {
                 if (窄窗口) setNavigationVisible(false);
                 setSourceOpen(false);
                 void openSession(chat.id);
@@ -1713,7 +1730,7 @@ function App() {
       <section className="conversation" hidden={networkOpen || sourceOpen} aria-label={t.sessions} inert={networkOpen || sourceOpen || 窄窗口 && navigationVisible}>
         {assistantHome ? <会话工作区 标题={t.personalAssistant} 输入={firstComposer} 最新消息={t.latestMessages}>
           <AssistantWorkspace labels={t}
-            sessions={query || archived ? null : sessions || sessionRows.length ? sessionRows : null} loading={loadingSessions} busy={busy}
+            sessions={query || archived ? null : sessions || sessionRows.length ? sessionRows : null} loading={loadingSessions} busy={导航锁定}
             onOpen={id => void openSession(id)}
             onHistory={() => { setNavigationVisible(true); setSearchVisible(true); }} />
           </会话工作区>
