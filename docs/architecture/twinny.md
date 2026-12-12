@@ -7,7 +7,7 @@
 - 优先交付可安装、可运行、可真实日常使用的端到端产品增量，而不是等待全部长期功能完备。按依赖和用户实际使用闭环划分首版与后续迭代，先完成核心生产调用链、配置隔离、会话连续性、必要交互与可靠发行；后续功能、视觉完善和非必要抽象不得阻塞已满足门禁的可用增量。每组实际接管后原子清除对应旧实现，使用真实集成及安装/更新验收判断可用性；不以首版可用替代全量目标、不降低质量门禁、不伪造验收或提前宣称正式稳定版。
 - Twinny 是独立的 Rust 原生、桌面优先跨平台 AI 开发工作台与智能体运行框架，官方 Codex 是其受管执行引擎而非上级应用；默认配置、进程、权限及会话权威均由 Twinny 独立管理。官方 Codex CLI、App Server、协议及原生行为是唯一语义基准。目标、实时插话、会话恢复、上下文压缩、审批及任务完成由官方原生机制执行，Twinny 在这些交互中负责权限校验、协议调用、状态同步和呈现。宿主侧的定时任务、巡检和主动提醒按[个人助理规范](#个人助理与-github-备份)独立运行，服务范围包含没有活动轮次的场景。
 - **执行权分层**：模型和官方 Codex/Harness 在活动 Turn 内负责持续分析、执行工具与判断下一步；Twinny Rust Core 负责受控配置、事件转发、权限、会话归属及可恢复状态；原生 Goal 保持持久目标与未完成事项，仅在实际 Turn 结束后的合法边界提供必要接续。优先减少新 Turn 的重复派发，不以 Goal 反复续跑模拟一个长 Turn；活动 Turn 的 Steer 用于真实用户纠偏，不能用定时、重复指令延长模型输出。官方完成事件必须真实呈现，不绕过上游完成、暂停、取消及审批边界。直接运行官方 CLI/TUI 的执行权仍归官方，不可宣称 Twinny 可控制外部宿主的 Turn 生命周期。
-- 正式产品范围为三大宿主系统 Windows、Linux、macOS，以及七类交互入口（CLI、TUI、GUI、Web、飞书、微信、Android 接口）。
+- 正式产品范围为三大宿主系统 Windows、Linux、macOS，以及八类交互入口（CLI、TUI、GUI、Web、飞书、微信、Telegram、Android 接口）。
   三大系统运行同一 Rust Core。桌面 GUI 是主要人机入口，面向用户的新功能先在 GUI 交付。CLI 为自动化、脚本、第三方集成和无头运行提供完整稳定的程序化接口。TUI 作为 GUI 不可用时的备用入口，复用官方 Codex 原生终端并保持最小差异。Web 尽量复用 GUI 前端，飞书和微信面向助理通信与远程管理，Android 作为原生远程控制台。
   Android 是远程客户端接口及原生客户端交付范围，不是第四个 Codex 宿主。
   仅经 Twinny Rust Core 管理的入口共享权威配置域、会话、事件、权限、调度与斜杠命令语义，并按能力适配呈现；直接启动官方 Codex CLI/TUI 时，原生交互和斜杠命令由官方原样处理，Twinny 不拦截、不接入统一命令路由，原生会话仍由官方终端管理，未经验证不承诺热接管或并发写入。
@@ -277,13 +277,13 @@ README 双语及产品界面随真实交付体现定位，不为品牌调整中�
 
 ### 个人助理通信渠道
 
-飞书和微信是个人助理 P0 渠道。Rust Core 的 Channel Gateway 注册 Channel Adapter，复用已有飞书事件、权限、卡片和媒体实现的有效语义。飞书优先 WebSocket，按 API 能力支持 Webhook 等部署形态。微信采用腾讯确认的扫码、登录状态轮询、期限及重新绑定。按服务端要求处理 PIN 和实名确认，按实际 iLink 支持处理消息和媒体。GUI 与后台分离，Windows、Linux、macOS 及无头部署共用持久化状态。Telegram、QQ、钉钉与企业微信按同一接口后续接入。
+飞书、微信和 Telegram 是个人助理最高 P0 发行门槛。Rust Core 的 Channel Gateway 注册 Channel Adapter，复用已有飞书事件、权限、卡片和媒体实现的有效语义。飞书优先 WebSocket，按 API 能力支持 Webhook 等部署形态。微信采用腾讯确认的扫码、登录状态轮询、期限及重新绑定。按服务端要求处理 PIN 和实名确认，按实际 iLink 支持处理消息和媒体。GUI 与后台分离，Windows、Linux、macOS 及无头部署共用持久化状态。Telegram 使用官方 Bot API 的 getMe、getUpdates 与相应发送和文件接口，以明确授权的用户及私聊绑定，使用已持久化的 update_id 确认长轮询。渲染平台支持的 Markdown，遇到不兼容格式按可读文本降级。QQ、钉钉与企业微信按同一接口后续接入。
 
 绑定以已核验平台账号、机器人和私聊为作用域。指定私聊和 GUI 默认路由到同一助理的持久主会话。独立校验普通身份、通知范围、用户授权及设备能力；陌生用户及群聊保持隔离。来信保存来源和实际事件标识，向原渠道投递获准的回复并同步 GUI。每次投递和重试前按目标渠道、接收者、内容来源与数据范围独立核验外发授权。以平台账号及消息 ID 去重，先将游标覆盖的入站消息写入可恢复的持久队列，再落盘并确认游标。重复投递复用已入队记录。同步保留派发记录和已确认出站，重试前核对副作用并拒绝跨渠道回环。转发、会话定位与通知采用确定性处理。凭据仅在所属宿主受保护存储，解绑后撤销授权并停止相关派发。
 
 上游核验以具体提交和源码为准。[OpenClaw](https://github.com/openclaw/openclaw/tree/172dab9032bb417f01bc848efa69e9e5851eaaa7) 的 `extensions/feishu/src` 参考长连接、配置、私聊与群聊策略，`src/gateway/server-channels.ts` 与 `src/routing/resolve-route.ts` 参考生命周期和路由。[Hermes](https://github.com/NousResearch/hermes-agent/tree/b071c23b08aaf0a03b78b010df03ebee072cc793) 的 `gateway/session.py`、适配器、持久投递和 `cron/scheduler_delivery.py` 参考会话来源及定时投递。[腾讯微信插件](https://github.com/Tencent/openclaw-weixin/tree/ffc7ae1686e84da944579af37f4fbef522183688) 的 `src/auth`、`src/api`、`src/monitor`、`src/cdn` 与入站授权用于核对登录、长轮询、媒体和权限。三者源码许可为 MIT，复用保持版权与许可，服务使用另按平台授权。微信插件在未配置 owner 时的宽松行为不适用于私人助理。
 
-按官方接口约束支持文本、图片、语音、文件和视频。适用渠道可发任务结果、提醒、授权请求及 CI/Kody 证据，获得权限后调用 Agent Link。GUI 的绑定、状态与归属见[设置中心](../acceptance/platform-matrix.md#统一设置中心)。
+按官方接口约束支持文本、图片、语音、文件和视频。适用渠道可发任务结果、提醒、授权请求及 CI/Kody 证据，获得权限后调用 Agent Link。三种渠道各自使用按服务生效的[网络代理](../policies/网络代理.md)。GUI 的绑定、状态与归属见[设置中心](../acceptance/platform-matrix.md#统一设置中心)。
 
 ## 阶段任务：官方功能覆盖
 

@@ -29,6 +29,8 @@ pub mod command_router;
 #[path = "数据目录.rs"]
 pub mod data_directory;
 pub mod process;
+#[path = "网络代理.rs"]
+pub mod network_proxy;
 #[cfg(windows)]
 #[path = "Shell运行时.rs"]
 mod shell_runtime;

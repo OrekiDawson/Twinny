@@ -659,6 +659,15 @@
       "unavailable": "Provider presets are unavailable."
     },
     "settings": "Settings",
+    "proxy": {
+      "title": "Network proxy", "scope": "Applies to", "global": "Default for supported services", "codex": "Codex runtime",
+      "updates": "Software updates", "mode": "Connection", "inherit": "Use default", "system": "System proxy",
+      "direct": "Direct", "custom": "Custom proxy", "address": "Proxy address", "save": "Save", "saved": "Saved",
+      "test": "Test connection", "reset": "Restore default", "retry": "Retry", "connected": "The update service responded.",
+      "invalid": "Enter an HTTP, HTTPS or SOCKS5 proxy address with a port when required.",
+      "unavailable": "Couldn’t load or save proxy settings.", "timeout": "The update connection timed out.",
+      "connection": "Couldn’t connect to the update service.", "service": "The update service rejected the request."
+    },
     "settingsPages": {
       "models": "Models",
       "advanced": "Network and retries"
@@ -1415,6 +1424,15 @@
       "unavailable": "无法读取供应商预设。"
     },
     "settings": "设置",
+    "proxy": {
+      "title": "网络代理", "scope": "作用范围", "global": "受支持服务的默认值", "codex": "Codex 运行时",
+      "updates": "软件更新", "mode": "连接方式", "inherit": "使用默认设置", "system": "跟随系统代理",
+      "direct": "直连", "custom": "自定义代理", "address": "代理地址", "save": "保存", "saved": "已保存",
+      "test": "测试连接", "reset": "恢复默认", "retry": "重试", "connected": "更新服务已响应。",
+      "invalid": "请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址，必要时填写端口。",
+      "unavailable": "无法读取或保存代理设置。", "timeout": "连接更新服务超时。",
+      "connection": "无法连接更新服务。", "service": "更新服务拒绝了请求。"
+    },
     "settingsPages": {
       "models": "模型",
       "advanced": "网络与重试"

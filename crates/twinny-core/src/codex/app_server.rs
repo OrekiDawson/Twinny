@@ -436,7 +436,8 @@ impl AppServerProcess {
         let 工作目录 =
             std::path::absolute(working_directory.as_ref()).map_err(AppServerError::Spawn)?;
         // 相对可执行路径交给底层进程 API，保持既有平台解析语义。
-        let mut 配置 = ProcessSpec::new(binary.as_ref(), &工作目录).args(app_server_args());
+        let 网络 = crate::network_proxy::网络设置::读取().map_err(AppServerError::Spawn)?;
+        let mut 配置 = 网络.codex().进程(ProcessSpec::new(binary.as_ref(), &工作目录).args(app_server_args()));
         #[cfg(windows)]
         {
             let 路径 =

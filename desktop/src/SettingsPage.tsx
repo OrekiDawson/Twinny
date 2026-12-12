@@ -16,8 +16,106 @@ import { SettingsSelect } from "./SettingsSelect";
 import { Windows会话沙箱 } from "./Windows会话沙箱";
 
 type Labels = typeof messages["en-US"];
-export const settingsPages = ["appearance", "projects", "models", "assistant", "devices", "advanced", "about"] as const;
+export const settingsPages = ["appearance", "projects", "models", "assistant", "devices", "proxy", "advanced", "about"] as const;
 export type SettingsPage = typeof settingsPages[number];
+type 代理模式 = "system" | "direct" | "custom";
+type 代理 = { mode: "system" | "direct" } | { mode: "custom"; address: string };
+type 代理配置 = { default: 代理; codex: 代理 | null; updates: 代理 | null };
+
+function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
+  const [配置, 设置配置] = useState<代理配置 | null>(null);
+  const [服务, 设置服务] = useState<keyof 代理配置>("default");
+  const [自定义, 设置自定义] = useState(false);
+  const [地址, 设置地址] = useState("");
+  const [忙碌, 设置忙碌] = useState(false);
+  const [反馈, 设置反馈] = useState<keyof Labels["proxy"] | null>(null);
+  const 保存锁 = useRef(false);
+
+  function 加载() {
+    设置反馈(null);
+    void invoke<代理配置>("network_proxy_settings").then(设置配置, () => 设置反馈("unavailable"));
+  }
+  useEffect(加载, []);
+
+  async function 保存(值: 代理 | null) {
+    if (!配置 || 保存锁.current || (!值 && 服务 === "default")) return;
+    const 新配置 = { ...配置, [服务]: 值 };
+    保存锁.current = true;
+    设置忙碌(true);
+    设置反馈(null);
+    try {
+      await invoke("save_network_proxy_settings", { settings: 新配置 });
+      设置配置(新配置);
+      设置自定义(false);
+      设置反馈("saved");
+    } catch (错误) {
+      设置反馈(错误 === "invalid_address" ? "invalid" : "unavailable");
+    } finally {
+      保存锁.current = false;
+      设置忙碌(false);
+    }
+  }
+
+  async function 测试() {
+    if (!配置 || 保存锁.current) return;
+    保存锁.current = true;
+    设置忙碌(true);
+    设置反馈(null);
+    try {
+      await invoke("test_update_connection", { proxy: 配置.updates ?? 配置.default });
+      设置反馈("connected");
+    } catch (错误) {
+      设置反馈(错误 === "timeout" || 错误 === "connection" || 错误 === "service" ? 错误 : "unavailable");
+    } finally {
+      保存锁.current = false;
+      设置忙碌(false);
+    }
+  }
+
+  const 当前 = 配置?.[服务];
+  const 模式: 代理模式 | "inherit" = 自定义 ? "custom" : 当前?.mode ?? "inherit";
+  const 方式 = [
+    ...(服务 === "default" ? [] : [{ value: "inherit", label: t.inherit }]),
+    { value: "system", label: t.system }, { value: "direct", label: t.direct }, { value: "custom", label: t.custom },
+  ];
+
+  return <>
+    <div className="settings-row"><label htmlFor="proxy-service">{t.scope}</label>
+      <SettingsSelect id="proxy-service" label={t.scope} value={服务} disabled={!配置 || 忙碌}
+        options={[{ value: "default", label: t.global }, { value: "codex", label: t.codex }, { value: "updates", label: t.updates }]}
+        onChange={值 => {
+          if (值 !== "default" && 值 !== "codex" && 值 !== "updates") return;
+          设置服务(值); 设置自定义(false); 设置反馈(null);
+        }} /></div>
+    <div className="settings-row"><label htmlFor="proxy-mode">{t.mode}</label>
+      <SettingsSelect id="proxy-mode" label={t.mode} value={配置 ? 模式 : ""} disabled={!配置 || 忙碌}
+        options={方式} onChange={值 => {
+          if (值 === "custom") { 设置地址(当前?.mode === "custom" ? 当前.address : ""); 设置自定义(true); }
+          else if (值 === "direct" || 值 === "system") void 保存({ mode: 值 });
+          else if (值 === "inherit") void 保存(null);
+        }} /></div>
+    {模式 === "custom" && <form className="settings-row"
+      onSubmit={事件 => { 事件.preventDefault(); if (地址.trim()) void 保存({ mode: "custom", address: 地址.trim() }); }}>
+      <label htmlFor="proxy-address">{t.address}</label>
+      <input id="proxy-address" type="text" spellCheck={false} maxLength={1024} autoComplete="off" disabled={忙碌}
+        value={自定义 ? 地址 : 当前?.mode === "custom" ? 当前.address : ""}
+        placeholder="http://127.0.0.1:7890"
+        onChange={事件 => { 设置自定义(true); 设置地址(事件.target.value); }} />
+      <button type="submit" className="quiet-button" disabled={!自定义 || 忙碌 || !地址.trim()}>{t.save}</button>
+    </form>}
+    <div className="settings-row"><span>{t.updates}</span>
+      <div className="settings-actions">
+        <button type="button" className="quiet-button" disabled={!配置 || 忙碌 || 自定义} onClick={() => void 测试()}>{t.test}</button>
+        <ResetSettingButton label={t.reset} setting={t.title}
+          atDefault={!配置 || 模式 === (服务 === "default" ? "system" : "inherit")} disabled={忙碌}
+          onReset={() => void 保存(服务 === "default" ? { mode: "system" } : null)} />
+      </div>
+    </div>
+    {反馈 && <p role={反馈 === "saved" || 反馈 === "connected" ? "status" : "alert"}>{t[反馈]}</p>}
+    {!配置 && 反馈 && <button type="button" className="quiet-button" onClick={加载}>{t.retry}</button>}
+  </>;
+}
+
 type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
 type 权限快照 = { current: 助理权限; default: 助理权限 };
 
@@ -209,6 +307,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
     { id: "models", label: labels.settingsPages.models, icon: "providers" },
     { id: "assistant", label: labels.personalAssistant, icon: "assistant" },
     { id: "devices", label: labels.lanFirewall.title, icon: "设备" },
+    { id: "proxy", label: labels.proxy.title, icon: "设备" },
     { id: "advanced", label: labels.settingsPages.advanced, icon: "retry" },
     { id: "about", label: labels.nativeMenu.about, icon: "info" },
   ];
@@ -341,6 +440,9 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
       </section>
       <section id="devices" aria-label={labels.lanFirewall.title} hidden={page !== "devices"}>
         {page === "devices" && <NetworkSettings labels={labels.lanFirewall} />}
+      </section>
+      <section id="proxy" aria-label={labels.proxy.title} hidden={page !== "proxy"}>
+        {(page === "proxy" || 访问过.has("proxy")) && <代理设置 文案={labels.proxy} />}
       </section>
       <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
         <p className="settings-intro">{labels.retry.description}</p>

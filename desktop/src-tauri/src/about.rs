@@ -151,7 +151,11 @@ fn 发布结果(
 pub async fn check_desktop_update(window: WebviewWindow) -> Result<更新检查, &'static str> {
     crate::attachments::check_window(&window)?;
     let 当前 = window.app_handle().package_info().version.clone();
-    let 客户端 = reqwest::Client::builder()
+    let 设置 = crate::网络设置::network_proxy_settings(window)
+        .await
+        .map_err(|_| "update_check_unavailable")?;
+    let 客户端 = crate::网络设置::客户端(reqwest::Client::builder(), 设置.updates())
+        .map_err(|_| "update_check_unavailable")?
         .timeout(Duration::from_secs(10))
         .user_agent(format!("Twinny/{当前}"))
         .redirect(reqwest::redirect::Policy::none())
