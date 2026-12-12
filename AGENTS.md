@@ -2,7 +2,7 @@
 
 - 默认数据根统一为用户主目录下可见的 `~/Twinny`（Windows `%USERPROFILE%\Twinny`），会话位于 `~/Twinny/sessions`；配置、受管 CODEX_HOME、日志及其他用户数据独立于外部 Codex，避免深层隐藏目录。设置提供打开目录、自定义位置及安全迁移；保留源数据、会话、Goal 和项目关联，敏感凭据使用系统安全存储。MSIX 必须验证实际可写性，不静默回退隐藏目录。 默认一级目录结构固定为 `sessions/`（会话）、`config/`（配置）、`projects/`（项目）、`skills/`（技能）、`logs/`（日志）、`runtime/`（内嵌运行时）、`cache/`（缓存），均直接位于 `~/Twinny` 下；不得将会话重复存储或要求用户移动已有外部项目。
 
-启动、恢复 Goal、上下文压缩后及每小时规则刷新时，按[权威规范读取流程](docs/policies/development.md#长期规范持续开发与协作)核对 GitHub 项目、分支与最新 SHA，从头至尾读完本文件和 [Twinny 任务书](docs/tasks/2026-12-04-twinny-native-delivery.md)，加载适用专题，记录路径、版本、覆盖范围及时间，并立即按新要求纠偏。沿用原 Goal 和计时。
+GitHub 是本项目任务书及长期规则的权威来源。启动、恢复 Goal、上下文压缩后及每小时规则刷新时，按[权威规范读取流程](docs/policies/development.md#长期规范持续开发与协作)获取最新远端状态，从已核实的规范来源完整读取本文件和 [Twinny 任务书](docs/tasks/2026-12-04-twinny-native-delivery.md)，加载适用专题，记录仓库、分支、SHA、路径、覆盖范围及时间，立即按新要求纠偏。规范来源、工作树开发分支及 Kody 审查基线各按实际用途核定。沿用原 Goal 和计时。
 
 ## 架构与技术原则
 
