@@ -69,13 +69,15 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   const [目录拒绝, 设置目录拒绝] = useState(false);
   const [已确认配对, 更新已确认配对] = useState<Set<string> | null>(null);
   const [拒绝共享的设备, 更新拒绝共享的设备] = useState<Set<string>>(new Set());
+  const [待复核设备, 设置待复核设备] = useState<string | null>(null);
   const 所选设备 = selection?.device.deviceId;
   const 当前项目 = projects.find(项目 => 项目.device.deviceId === selection?.device.deviceId && 项目.project === selection?.project);
   const 目录不可读 = 目录拒绝 || (!!所选设备 && (
     已确认配对?.has(所选设备) === false || 拒绝共享的设备.has(所选设备)
     || (!当前项目 && projects.some(项目 => 项目.device.deviceId === 所选设备))
   ));
-  const 当前可运行 = 当前项目?.canRun === true && !目录不可读 && !connections.failed;
+  const 当前设备待复核 = 所选设备 !== undefined && 待复核设备 === 所选设备;
+  const 当前可运行 = 当前项目?.canRun === true && !目录不可读 && !connections.failed && !当前设备待复核;
   const 项目仅共享 = 当前项目?.canRun === false;
   const 当前可读取活动 = 当前项目?.activityAvailable === true && 当前可运行;
   const [sessions, setSessions] = useState<SessionPage | null>(null);
@@ -91,6 +93,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   const [problem, setProblem] = useState<keyof Labels["errors"] | null>(null);
   const [任务读取状态, 设置任务读取状态] = useState<"访问被拒绝" | "暂不可用" | null>(null);
   const [refresh, setRefresh] = useState(0);
+  const 设备发现代次 = useRef(0);
   const [sessionRefresh, setSessionRefresh] = useState(0);
   const [待确认请求, 设置待确认请求] = useState<Record<string, {
     requestId: string; 状态: "accepted" | "queued";
@@ -165,41 +168,55 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   useEffect(() => {
     if (!visible) return;
     let active = true;
+    const 仍在发现 = () => active && 设备发现代次.current === refresh;
     let timer: number | undefined;
     setConnections(previous => ({ ...previous, pending: true }));
     async function discover() {
       try {
         const peers = await invoke<Peer[]>("paired_devices");
-        if (!active) return;
+        if (!仍在发现()) return;
         const 已配对 = new Set(peers.map(设备 => 设备.deviceId));
+        setConnections(之前 => ({ ...之前, paired: peers.length, failed: false }));
         更新已确认配对(已配对);
-        const results = await Promise.allSettled(peers.map(async device => {
+        setProjects(之前 => 之前.filter(项目 => 已配对.has(项目.device.deviceId)));
+        设置待复核设备(设备 => 设备 && 已配对.has(设备) ? 设备 : null);
+        更新拒绝共享的设备(之前 => new Set([...之前].filter(设备 => 已配对.has(设备))));
+        let 不可用 = 0;
+        await Promise.all(peers.map(async device => {
           try {
-            return { ...await query<Omit<Project, "device">>(device, { operation: "projects" }), device };
+            const 项目 = { ...await query<Omit<Project, "device">>(device, { operation: "projects" }), device };
+            if (!仍在发现()) return;
+            setProjects(之前 => {
+              const 位置 = 之前.findIndex(值 => 值.device.deviceId === device.deviceId);
+              return 位置 < 0 ? [...之前, 项目].sort((甲, 乙) => 甲.device.name.localeCompare(乙.device.name))
+                : 之前.map((值, 索引) => 位置 === 索引 ? 项目 : 值);
+            });
+            更新拒绝共享的设备(之前 => {
+              if (!之前.has(device.deviceId)) return 之前;
+              const 更新 = new Set(之前);
+              更新.delete(device.deviceId);
+              return 更新;
+            });
           } catch (错误) {
-            if (active && 远端访问被拒绝(错误)) {
+            if (!仍在发现()) return;
+            ++不可用;
+            setProjects(之前 => 之前.filter(项目 => 项目.device.deviceId !== device.deviceId));
+            if (远端访问被拒绝(错误)) {
               更新拒绝共享的设备(之前 => 之前.has(device.deviceId) ? 之前 : new Set([...之前, device.deviceId]));
             }
-            throw 错误;
+          } finally {
+            if (仍在发现()) 设置待复核设备(设备 => 设备 === device.deviceId ? null : 设备);
           }
         }));
-        if (!active) return;
-        更新拒绝共享的设备(之前 => {
-          const 目前 = new Set([...之前].filter(设备 => 已配对.has(设备)));
-          for (const 结果 of results) {
-            if (结果.status === "fulfilled") 目前.delete(结果.value.device.deviceId);
-          }
-          return 目前;
-        });
-        setProjects(results.flatMap(result => result.status === "fulfilled" ? [result.value] : []));
-        setConnections({ pending: false, paired: peers.length,
-          unavailable: results.filter(result => result.status === "rejected").length, failed: false });
+        if (!仍在发现()) return;
+        setConnections({ pending: false, paired: peers.length, unavailable: 不可用, failed: false });
       } catch {
-        if (active) {
+        if (仍在发现()) {
+          设置待复核设备(null);
           setConnections({ pending: false, paired: 0, unavailable: 0, failed: true });
         }
       } finally {
-        if (active) timer = window.setTimeout(() => void discover(), 15000);
+        if (仍在发现()) timer = window.setTimeout(() => void discover(), 15000);
       }
     }
     void discover();
@@ -262,7 +279,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   }, [selection, sessionRefresh, visible]);
 
   useEffect(() => {
-    if (!session || !selection || !当前可运行 || connections.pending) return;
+    if (!session || !selection || !当前可运行) return;
     let active = true;
     let timer: number | undefined;
     async function poll(project: Project, id: string) {
@@ -301,7 +318,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     }
     void poll(selection, session.id);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [selection, session, sessionRefresh, 当前可运行, connections.pending]);
+  }, [selection, session, sessionRefresh, 当前可运行]);
 
   useLayoutEffect(() => {
     if (!visible || !当前可读取活动 || 任务不可读 || !selection || !session || !activityRequest || !活动范围) return;
@@ -435,7 +452,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
 
   const 活动轮次 = task?.turnId ?? null;
   const 操作可用 = 当前可运行 && !任务读取状态;
-  const 权限状态 = 远端工作区权限(当前项目, 操作可用 && !connections.pending ? task : undefined);
+  const 权限状态 = 远端工作区权限(当前项目, 操作可用 ? task : undefined);
   const [权限标题, 权限说明] = {
     confirmed: [t.confirmedWorkspacePermission, t.confirmedWorkspacePermissionDetail],
     planned: [t.workspacePermission, t.workspacePermissionDetail],
@@ -492,10 +509,10 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
           <button type="button" className="quiet-button" disabled={busy || connections.pending}
             onClick={() => {
               ++taskLoad.current;
-              任务记录.current = null;
               if (session) 设置任务读取状态("暂不可用");
+              设置待复核设备(所选设备 ?? null);
               setConnections(之前 => ({ ...之前, pending: true }));
-              setRefresh(代次 => 代次 + 1);
+              setRefresh(++设备发现代次.current);
             }}>{t.reconnect}</button>
         </div>
         {connections.pending && <p role="status">{t.connecting}</p>}
