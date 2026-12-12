@@ -33,6 +33,8 @@ pub(crate) async fn configure_windows_session_sandbox(
         return Ok(());
     }
 
+    // 固定版本的 App Server 对已经生效的限制令牌后端返回 ready。
+    // 只有仍未配置或需要修复时，才发起经确认的隔离账户设置。
     let 响应 = tokio::time::timeout(
         Duration::from_secs(10),
         引擎.request(3, "windowsSandbox/setupStart", json!({"mode": "elevated"})),
@@ -89,7 +91,7 @@ pub(crate) enum 就绪状态 {
     #[serde(rename = "ready")]
     就绪,
     #[serde(rename = "setupRequired")]
-    需要更新,
+    需要设置,
 }
 
 async fn 读取就绪状态(引擎: &mut AppServerProcess) -> Result<就绪状态, &'static str> {
@@ -102,7 +104,7 @@ async fn 读取就绪状态(引擎: &mut AppServerProcess) -> Result<就绪状�
     .map_err(|_| "sandbox_setup_failed")?;
     match 响应.pointer("/result/status").and_then(Value::as_str) {
         Some("ready") => Ok(就绪状态::就绪),
-        Some("notConfigured" | "updateRequired") => Ok(就绪状态::需要更新),
+        Some("notConfigured" | "updateRequired") => Ok(就绪状态::需要设置),
         _ => Err("sandbox_setup_failed"),
     }
 }

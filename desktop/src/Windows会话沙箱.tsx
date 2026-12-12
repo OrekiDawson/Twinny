@@ -24,6 +24,10 @@ export function Windows会话沙箱({ labels, onReady }: { labels: 文案; onRea
     return () => { 当前 = false; };
   }, [查询代次]);
 
+  useEffect(() => {
+    if (状态 === "ready") onReady();
+  }, [状态, onReady]);
+
   function 重新检查() {
     设置状态("checking");
     更新查询(代次 => 代次 + 1);
@@ -36,7 +40,6 @@ export function Windows会话沙箱({ labels, onReady }: { labels: 文案; onRea
       await invoke("configure_windows_session_sandbox");
       设置状态("ready");
       对话框.current?.close();
-      onReady();
     } catch (原因) {
       设置错误(原因 === "sandbox_setup_policy" ? "policy"
         : 原因 === "sandbox_setup_unconfirmed" || 原因 === "sandbox_setup_running" ? "unconfirmed"

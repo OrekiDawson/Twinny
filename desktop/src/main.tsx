@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
@@ -259,6 +259,8 @@ function App() {
   const [sessions, setSessions] = useState<ChatSummary[] | null>(null);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const [sessionError, setSessionError] = useState<"assistantPermissionUnavailable" | "assistantSandboxNotReady" | "projectSandboxNotReady" | "projectPermissionUnavailable" | "directoryMissing" | "directoryDenied" | "directoryInvalid" | "directoryUnavailable" | "directoryExists" | "projectDefaultUnavailable" | "sessionFailed" | "openProjectFailed" | "createChatFailed" | null>(null);
+  const 清除沙箱提示 = useCallback(() => setSessionError(错误 =>
+    错误 === "projectSandboxNotReady" || 错误 === "assistantSandboxNotReady" ? null : 错误), []);
   const 当前配置域 = useRef<string | null>(null);
   const 当前项目列表 = useRef<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
@@ -1507,8 +1509,7 @@ function App() {
       </div>
       {settingsPage && <SettingsPage page={settingsPage} selectPage={routeToSettings} close={returnToWorkbench}
         appearance={appearance} unavailable={unavailable} labels={t} platform={platform}
-        onSandboxReady={() => setSessionError(错误 =>
-          错误 === "projectSandboxNotReady" || 错误 === "assistantSandboxNotReady" ? null : 错误)} />}
+        onSandboxReady={清除沙箱提示} />}
     </div>
     {授权引导 && <ElevationSetupDialog presentation={提权界面} labels={t.sessionPermission.elevation}
       sudoLabels={t.nativeSudo} dismiss={() => 显示授权引导(false)} />}
