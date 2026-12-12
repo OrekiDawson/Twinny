@@ -11,6 +11,7 @@
     "prebuild": "npm run prepare:fonts && node generate-theme.mjs --check && node generate-brand-icons.mjs --check",
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "build": "tsc --noEmit && vite build",
+    "build:acceptance": "node 手动验收构建.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

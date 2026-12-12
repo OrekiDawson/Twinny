@@ -1,6 +1,8 @@
-use std::{path::Path, time::Duration};
-
-use crate::codex::app_server::AppServerProcess;
+use std::{
+    fs::File,
+    io::{ErrorKind, Read},
+    path::Path,
+};
 
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -15,51 +17,40 @@ pub struct 已配置供应商 {
     pub protocol: &'static str,
 }
 
-/// 读取官方生效配置。仅返还展示字段，连接地址、请求头及凭据留在运行时。
-pub async fn 读取已配置供应商(
-    程序: impl AsRef<Path>,
-    工作目录: &Path,
-    配置域: &Path,
-) -> Result<Vec<已配置供应商>, &'static str> {
-    let cwd = 工作目录.to_str().ok_or("working_directory_unavailable")?;
-    let mut 进程 = AppServerProcess::spawn(程序, 工作目录, Some(配置域))
-        .await
-        .map_err(|_| "engine_unavailable")?;
-    let 结果 = tokio::time::timeout(Duration::from_secs(10), async {
-        进程.initialize(1, json!({
-            "clientInfo":{"name":"twinny-provider-settings","version":env!("CARGO_PKG_VERSION")},
-            "capabilities":null
-        })).await.map_err(|_| "engine_unavailable")?;
-        let 响应 = 进程
-            .request(2, "config/read", json!({"cwd":cwd}))
-            .await
-            .map_err(|_| "configured_providers_unavailable")?;
-        解析已配置供应商(&响应)
-    })
-    .await
-    .unwrap_or(Err("configured_providers_unavailable"));
-    进程
-        .terminate_and_wait()
-        .await
-        .map_err(|_| "cleanup_failed")?;
-    结果
-}
-
-fn 解析已配置供应商(响应: &Value) -> Result<Vec<已配置供应商>, &'static str> {
-    let 配置 = 响应
-        .pointer("/result/config")
-        .and_then(Value::as_object)
-        .ok_or("configured_providers_unavailable")?;
-    let 目录 = 配置.get("model_providers").and_then(Value::as_object);
+/// 读取当前配置域存储的用户级声明。生效模型与项目层覆盖仍由原生运行时决定。
+pub fn 读取已配置供应商(配置域: &Path) -> Result<Vec<已配置供应商>, &'static str> {
+    const 大小上限: u64 = 1024 * 1024;
+    let 路径 = 配置域.join("config.toml");
+    let 读取失败 = "configured_providers_unavailable";
+    let 属性 = match std::fs::metadata(&路径) {
+        Ok(属性) => 属性,
+        Err(错误) if 错误.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(读取失败),
+    };
+    if !属性.is_file() || 属性.len() > 大小上限 {
+        return Err(读取失败);
+    }
+    let mut 原文 = String::new();
+    File::open(路径)
+        .map_err(|_| 读取失败)?
+        .take(大小上限 + 1)
+        .read_to_string(&mut 原文)
+        .map_err(|_| 读取失败)?;
+    if 原文.len() as u64 > 大小上限 {
+        return Err(读取失败);
+    }
+    let 配置 = toml::from_str::<toml::Table>(原文.trim_start_matches('\u{feff}'))
+        .map_err(|_| 读取失败)?;
+    let 目录 = 配置.get("model_providers").and_then(toml::Value::as_table);
     Ok(目录
         .into_iter()
         .flatten()
         .filter_map(|(id, 条目)| {
-            let name = 条目["name"].as_str()?.trim();
+            let name = 条目.get("name")?.as_str()?.trim();
             if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) {
                 return None;
             }
-            let protocol = match 条目["wire_api"].as_str() {
+            let protocol = match 条目.get("wire_api").and_then(toml::Value::as_str) {
                 Some("responses") => "responses",
                 Some("chat") => "chat",
                 _ => "unknown",

@@ -1,4 +1,10 @@
-use std::time::Duration;
+use serde::Serialize;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+use tauri::ipc::Channel;
+use tokio::task::AbortHandle;
 use twinny_core::network_proxy::{本地例外, 网络代理, 网络设置};
 
 pub(crate) fn 客户端(
@@ -47,29 +53,85 @@ pub(crate) async fn save_network_proxy_settings(
         })
 }
 
-#[tauri::command]
-pub(crate) async fn test_update_connection(
-    window: tauri::WebviewWindow,
-    proxy: 网络代理,
-) -> Result<(), &'static str> {
-    crate::attachments::check_window(&window)?;
+const 更新探测地址: &str = "https://api.github.com/repos/OrekiDawson/Twinny";
+
+#[derive(Default)]
+pub(crate) struct 连接测试(Mutex<Option<(u32, AbortHandle)>>);
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct 测试结果 {
+    target: &'static str,
+    mode: &'static str,
+    elapsed_ms: u64,
+    status: Option<u16>,
+    error: Option<&'static str>,
+}
+
+async fn 探测(proxy: 网络代理) -> Result<u16, &'static str> {
     let 构建器 = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(4))
         .timeout(Duration::from_secs(9))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("Twinny");
     let 客户端 = 客户端(构建器, &proxy)?.build().map_err(|_| "unavailable")?;
-    let 响应 = 客户端
-        .get("https://api.github.com/repos/OrekiDawson/Twinny")
-        .send()
-        .await
-        .map_err(|错误| {
-            if 错误.is_timeout() {
-                "timeout"
-            } else {
-                "connection"
-            }
-        })?;
-    响应.status().is_success().then_some(()).ok_or("service")
+    let 响应 = 客户端.get(更新探测地址).send().await.map_err(|错误| {
+        if 错误.is_timeout() {
+            "timeout"
+        } else {
+            "connection"
+        }
+    })?;
+    Ok(响应.status().as_u16())
+}
+
+#[tauri::command]
+pub(crate) fn start_update_connection_test(
+    window: tauri::WebviewWindow,
+    tests: tauri::State<'_, 连接测试>,
+    request: u32,
+    proxy: 网络代理,
+    result: Channel<测试结果>,
+) -> Result<(), &'static str> {
+    crate::attachments::check_window(&window)?;
+    let mut 当前 = tests.0.lock().map_err(|_| "unavailable")?;
+    if let Some((_, 任务)) = 当前.take() {
+        任务.abort();
+    }
+    let 任务 = tauri::async_runtime::spawn(async move {
+        let 开始 = Instant::now();
+        let 方式 = match &proxy {
+            网络代理::System => "system",
+            网络代理::Direct => "direct",
+            网络代理::Custom { .. } => "custom",
+        };
+        let 结果 = 探测(proxy).await;
+        let _ = result.send(测试结果 {
+            target: 更新探测地址,
+            mode: 方式,
+            elapsed_ms: 开始.elapsed().as_millis() as u64,
+            status: 结果.as_ref().ok().copied(),
+            error: 结果.err(),
+        });
+    });
+    *当前 = Some((request, 任务.inner().abort_handle()));
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn cancel_update_connection_test(
+    window: tauri::WebviewWindow,
+    tests: tauri::State<'_, 连接测试>,
+    request: u32,
+) -> Result<(), &'static str> {
+    crate::attachments::check_window(&window)?;
+    let mut 当前 = tests.0.lock().map_err(|_| "unavailable")?;
+    if 当前.as_ref().is_some_and(|(编号, _)| *编号 == request)
+        && let Some((_, 任务)) = 当前.take()
+    {
+        任务.abort();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -13,6 +13,7 @@ import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
 import { 消息提交提示, 消息输入框 } from "./消息输入框";
+import { 上下文菜单区域 } from "./上下文菜单";
 import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
 import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
 import { SessionPlan, type PlanProgress } from "./SessionPlan";
@@ -1488,7 +1489,7 @@ function App() {
           </Composer>
   </>;
 
-  return <PlatformUX.Provider value={platform}><div className="app" onKeyDown={event => {
+  return <PlatformUX.Provider value={platform}><上下文菜单区域 labels={t.contextMenu}><div className="app" onKeyDown={event => {
     if (settingsPage || event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.key !== "Escape") return;
     if (窄窗口 && navigationVisible) {
       setNavigationVisible(false);
@@ -1665,7 +1666,12 @@ function App() {
               const entry = 分组.原项;
               return <li key={index} data-kind={entry.kind}>
               {!entry.problem && entry.kind !== "plan" && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
-              {entry.kind !== "plan" && entry.text && <Markdown内容 正文={entry.text} 文案={t.markdown} />}
+              {entry.kind !== "plan" && entry.text && <Markdown内容 正文={entry.text} 文案={t.markdown}
+                引用={!archived && !goalMode ? 文字 => {
+                  const 引用 = 文字.split("\n").map(行 => "> " + 行).join("\n");
+                  const 新草稿 = prompt ? prompt + "\n\n" + 引用 + "\n\n" : 引用 + "\n\n";
+                  if (新草稿.length <= 65536) 更新草稿(新草稿);
+                } : undefined} />}
               {entry.kind === "plan" && <SessionPlan labels={t.planControl} text={entry.text}
                 revise={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !composerBusy && !turnError ? choosePlanMode : undefined}
                 execute={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !composerBusy && !turnError && !goalMode && goal?.status !== "active"
@@ -1745,7 +1751,7 @@ function App() {
     {授权引导 && <ElevationSetupDialog presentation={提权界面} labels={t.sessionPermission.elevation}
       sudoLabels={t.nativeSudo} dismiss={() => 显示授权引导(false)} />}
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
-  </div></PlatformUX.Provider>;
+  </div></上下文菜单区域></PlatformUX.Provider>;
 }
 
 observeInputComposition();

@@ -59,6 +59,8 @@ npm ci
 npm run tauri -- build --no-bundle
 ```
 
+本地桌面验收使用 `npm run build:acceptance`，将候选及运行时暂存到当前用户的持久目录。按任务书完成实机验收后，用 `npm run build:acceptance -- --promote <版本目录>` 原子更新桌面「Twinny」。正在使用的应用继续运行，下次启动使用新版本。首次构建可用 `TWINNY_ACCEPTANCE_RUNTIME` 指定经校验的官方 Codex 运行时目录。
+
 The executable is created in `src-tauri/target/release/`. This build does not
 create an installer, bundle Codex, or validate installation, updates, signing,
 or ordinary-user release acceptance. Those require separate implementation and

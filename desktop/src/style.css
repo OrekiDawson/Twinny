@@ -502,3 +502,49 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 .settings-select-list [data-tone="caution"] > .material-symbol { color: light-dark(#984800, #ffba7b); }
 .settings-select-list [data-tone="danger"] { border-block-start: 1px solid var(--outline-variant); }
 .settings-select-list [data-tone="danger"] > .material-symbol { color: var(--error); }
+.context-menu {
+  position: fixed;
+  z-index: 1000;
+  display: grid;
+  min-width: min(192px, calc(100vw - 16px));
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid var(--outline-variant);
+  border-radius: var(--shape-menu);
+  background: var(--surface-window);
+  color: var(--on-surface);
+  box-shadow: 0 8px 24px #0005;
+}
+.context-menu button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  min-height: 32px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--shape-field);
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: start;
+}
+.context-menu button:hover:not(:disabled), .context-menu button:focus-visible {
+  color: var(--on-surface-selected);
+  background: var(--surface-selected);
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+.context-menu button:disabled { opacity: .45; }
+.context-menu-feedback {
+  position: fixed;
+  z-index: 1000;
+  right: 20px;
+  bottom: 20px;
+  padding: 8px 12px;
+  border-radius: var(--shape-menu);
+  background: var(--error-container);
+  color: var(--on-error-container);
+}

@@ -68,14 +68,14 @@ pub async fn retry_settings(
 
 #[tauri::command]
 pub async fn configured_providers(
+    window: tauri::WebviewWindow,
     domain: tauri::State<'_, crate::运行域>,
 ) -> Result<Vec<已配置供应商>, &'static str> {
-    provider_catalog::读取已配置供应商(
-        domain.引擎程序()?,
-        &domain.配置域目录,
-        &domain.引擎配置目录,
-    )
-    .await
+    crate::attachments::check_window(&window)?;
+    let 配置目录 = domain.引擎配置目录.clone();
+    tokio::task::spawn_blocking(move || provider_catalog::读取已配置供应商(&配置目录))
+        .await
+        .map_err(|_| "configured_providers_unavailable")?
 }
 
 async fn execute_retry_settings(

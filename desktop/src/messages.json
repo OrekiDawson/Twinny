@@ -156,6 +156,12 @@
         "unknown": "Couldn’t confirm the system setting."
       }
     },
+    "contextMenu": {
+      "title": "Context menu", "cut": "Cut", "copy": "Copy", "paste": "Paste",
+      "undo": "Undo", "redo": "Redo", "selectAll": "Select all",
+      "copyMarkdown": "Copy Markdown", "quote": "Quote in reply", "details": "Show details",
+      "collapse": "Collapse", "failed": "Couldn’t complete the action."
+    },
     "lanFirewall": {
       "title": "Devices and local network",
       "service": "Twinny LAN collaboration service",
@@ -670,7 +676,10 @@
     },
     "settings": "Settings",
     "proxy": {
-      "title": "Network proxy", "scope": "Applies to", "global": "Default for supported services", "codex": "Codex runtime",
+      "title": "Network proxy", "scope": "Applies to", "global": "Global default proxy", "codex": "Codex runtime",
+      "cancel": "Cancel test", "cancelled": "Connection test cancelled.", "cancelFailed": "Couldn’t confirm cancellation.",
+      "testing": "Testing the Twinny update service on api.github.com · {mode}",
+      "testResult": "{target} · {mode} · {elapsed} ms · {status}", "noHttpStatus": "No HTTP response",
       "updates": "Software updates", "mode": "Connection", "inherit": "Use default", "system": "System proxy",
       "direct": "Direct", "custom": "Custom proxy", "address": "Proxy address", "save": "Save", "saved": "Saved",
       "test": "Test connection", "reset": "Restore default", "retry": "Retry", "connected": "The update service responded.",
@@ -930,6 +939,12 @@
         "policyRestricted": "系统策略限制内联运行。",
         "unknown": "暂时无法确认系统设置。"
       }
+    },
+    "contextMenu": {
+      "title": "上下文菜单", "cut": "剪切", "copy": "复制", "paste": "粘贴",
+      "undo": "撤销", "redo": "重做", "selectAll": "全选",
+      "copyMarkdown": "复制 Markdown", "quote": "引用到输入框", "details": "查看详情",
+      "collapse": "折叠", "failed": "操作未完成。"
     },
     "lanFirewall": {
       "title": "设备与局域网",
@@ -1445,7 +1460,10 @@
     },
     "settings": "设置",
     "proxy": {
-      "title": "网络代理", "scope": "作用范围", "global": "受支持服务的默认值", "codex": "Codex 运行时",
+      "title": "网络代理", "scope": "作用范围", "global": "全局默认代理", "codex": "Codex 运行时",
+      "cancel": "取消测试", "cancelled": "已取消连接测试。", "cancelFailed": "暂时无法确认已取消。",
+      "testing": "正在测试 api.github.com 上的 Twinny 更新服务 · {mode}",
+      "testResult": "{target} · {mode} · {elapsed} ms · {status}", "noHttpStatus": "未收到 HTTP 响应",
       "updates": "软件更新", "mode": "连接方式", "inherit": "使用默认设置", "system": "跟随系统代理",
       "direct": "直连", "custom": "自定义代理", "address": "代理地址", "save": "保存", "saved": "已保存",
       "test": "测试连接", "reset": "恢复默认", "retry": "重试", "connected": "更新服务已响应。",

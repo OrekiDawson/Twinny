@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Icon, type SymbolName } from "./Icon";
@@ -21,6 +21,9 @@ export type SettingsPage = typeof settingsPages[number];
 type 代理模式 = "system" | "direct" | "custom";
 type 代理 = { mode: "system" | "direct" } | { mode: "custom"; address: string };
 type 代理配置 = { default: 代理; codex: 代理 | null; updates: 代理 | null };
+type 连接结果 = { target: string; mode: 代理模式; elapsedMs: number; status: number | null;
+  error: "timeout" | "connection" | "unavailable" | "invalid_address" | null };
+type 连接测试 = { request: number; mode: 代理模式; started: Promise<void> };
 
 function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
   const [配置, 设置配置] = useState<代理配置 | null>(null);
@@ -29,6 +32,9 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
   const [地址, 设置地址] = useState("");
   const [忙碌, 设置忙碌] = useState(false);
   const [反馈, 设置反馈] = useState<keyof Labels["proxy"] | null>(null);
+  const [测试中, 设置测试中] = useState<代理模式 | null>(null);
+  const [结果, 设置结果] = useState<连接结果 | null>(null);
+  const 测试任务 = useRef<连接测试 | null>(null);
   const 保存锁 = useRef(false);
   const 载入失败 = !配置 && 反馈 === "unavailable";
 
@@ -42,7 +48,14 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
       设置忙碌(false);
     });
   }
-  useEffect(加载, []);
+  useEffect(() => {
+    加载();
+    return () => {
+      const 任务 = 测试任务.current;
+      测试任务.current = null;
+      if (任务) void 任务.started.then(() => invoke("cancel_update_connection_test", { request: 任务.request })).catch(() => {});
+    };
+  }, []);
 
   async function 保存(值: 代理 | null) {
     if (保存锁.current || (!值 && 服务 === "default")) return;
@@ -64,20 +77,41 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
     }
   }
 
-  async function 测试() {
-    if (!配置 || 保存锁.current) return;
-    保存锁.current = true;
-    设置忙碌(true);
+  function 测试() {
+    if (!配置 || 保存锁.current || 测试任务.current) return;
+    const proxy = 配置.updates ?? 配置.default;
+    const request = crypto.getRandomValues(new Uint32Array(1))[0];
+    const channel = new Channel<连接结果>();
+    设置测试中(proxy.mode);
+    设置结果(null);
     设置反馈(null);
-    try {
-      await invoke("test_update_connection", { proxy: 配置.updates ?? 配置.default });
-      设置反馈("connected");
-    } catch (错误) {
-      设置反馈(错误 === "timeout" || 错误 === "connection" || 错误 === "service" ? 错误 : "unavailable");
-    } finally {
-      保存锁.current = false;
-      设置忙碌(false);
-    }
+    channel.onmessage = result => {
+      if (测试任务.current?.request !== request) return;
+      测试任务.current = null;
+      设置测试中(null);
+      设置结果(result);
+      设置反馈(result.error === "invalid_address" ? "invalid" : result.error ??
+        (result.status !== null && result.status >= 200 && result.status < 300 ? "connected" : "service"));
+    };
+    const started = invoke<void>("start_update_connection_test", { proxy, request, result: channel });
+    测试任务.current = { request, mode: proxy.mode, started };
+    void started.catch(() => {
+      if (测试任务.current?.request !== request) return;
+      测试任务.current = null;
+      设置测试中(null);
+      设置反馈("unavailable");
+    });
+  }
+
+  function 取消测试() {
+    const 任务 = 测试任务.current;
+    if (!任务) return;
+    测试任务.current = null;
+    设置测试中(null);
+    设置反馈("cancelled");
+    void 任务.started.then(() => invoke("cancel_update_connection_test", { request: 任务.request })).catch(() => {
+      if (!测试任务.current) 设置反馈("cancelFailed");
+    });
   }
 
   const 当前 = 配置?.[服务];
@@ -113,13 +147,18 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
     </form>}
     <div className="settings-row"><span>{t.updates}</span>
       <div className="settings-actions">
-        <button type="button" className="quiet-button" disabled={!配置 || 忙碌 || 自定义} onClick={() => void 测试()}>{t.test}</button>
+        {测试中 ? <button type="button" className="quiet-button" onClick={取消测试}>{t.cancel}</button>
+          : <button type="button" className="quiet-button" disabled={!配置 || 忙碌 || 自定义} onClick={测试}>{t.test}</button>}
         <ResetSettingButton label={t.reset} setting={t.title}
           atDefault={配置 ? 模式 === (服务 === "default" ? "system" : "inherit") : !载入失败} disabled={忙碌}
           onReset={() => void 保存(服务 === "default" ? { mode: "system" } : null)} />
       </div>
     </div>
-    {反馈 && <p role={反馈 === "saved" || 反馈 === "connected" ? "status" : "alert"}>{t[反馈]}</p>}
+    {测试中 && <p role="status">{t.testing.replace("{mode}", t[测试中])}</p>}
+    {反馈 && <p role={反馈 === "saved" || 反馈 === "connected" || 反馈 === "cancelled" ? "status" : "alert"}>{t[反馈]}</p>}
+    {结果 && <p className="settings-path">{t.testResult.replace("{target}", 结果.target)
+      .replace("{mode}", t[结果.mode]).replace("{elapsed}", String(结果.elapsedMs))
+      .replace("{status}", 结果.status === null ? t.noHttpStatus : "HTTP " + 结果.status)}</p>}
     {!配置 && 反馈 && <button type="button" className="quiet-button" onClick={加载}>{t.retry}</button>}
   </>;
 }

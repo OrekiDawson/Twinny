@@ -1,7 +1,9 @@
-import { useId, useState, type ComponentPropsWithRef, type ReactNode } from "react";
+import { useContext, useId, useState, type ComponentPropsWithRef, type ReactNode } from "react";
 import { isCompositionKey } from "./composition";
 import { 会话输入按键 } from "./keyboard";
 import { 快捷键 } from "./快捷键";
+import { PlatformUX } from "./DialogActions";
+import { use上下文菜单, 文本编辑操作 } from "./上下文菜单";
 
 type 输入属性 = Omit<ComponentPropsWithRef<"textarea">, "onKeyDown" | "value"> & {
   value: string;
@@ -39,10 +41,14 @@ export function 消息提交提示({ 提交名称, 换行名称, children }: {
 export function 消息输入框({ value, 可以提交, 提交名称, 换行名称, "aria-describedby": 描述, ...属性 }: 输入属性) {
   const 提示标识 = useId();
   const 描述标识 = 描述 ? `${提示标识} ${描述}` : 提示标识;
+  const 平台 = useContext(PlatformUX);
+  const 菜单 = use上下文菜单<HTMLTextAreaElement>((输入, 文案) =>
+    文本编辑操作(输入, 文案, 平台 === "macos" ? "Meta" : "Control"));
 
   return <>
     <div className="消息编辑区" data-measure={value + " "}>
-    <textarea {...属性} value={value} aria-describedby={描述标识} onKeyDown={事件 => {
+    <textarea {...属性} value={value} aria-describedby={描述标识} onContextMenu={菜单.onContextMenu} onKeyDown={事件 => {
+      菜单.onKeyDown(事件);
       if (事件.defaultPrevented) return;
       const 操作 = 会话输入按键(事件.nativeEvent, isCompositionKey(事件.nativeEvent), 可以提交 && !!value.trim());
       if (!操作) return;

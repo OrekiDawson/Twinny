@@ -7,6 +7,7 @@ import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import { 可打开网页, 外部网页链接 } from "./外部网页链接";
+import { use上下文菜单, 复制上下文文本 } from "./上下文菜单";
 import type messages from "./messages.json";
 import "katex/dist/katex.min.css";
 
@@ -37,9 +38,9 @@ function 代码块({ 内容, 语言, 文案, children }: {
   </figure>;
 }
 
-export const Markdown内容 = memo(function Markdown内容({ 正文, 文案, 流式 = false, 来源, 审查扩展, 链接失败 }: {
+export const Markdown内容 = memo(function Markdown内容({ 正文, 文案, 流式 = false, 来源, 审查扩展, 链接失败, 引用 }: {
   正文: string; 文案: Markdown文案; 流式?: boolean; 来源?: string | null;
-  审查扩展?: Options["rehypePlugins"]; 链接失败?: string;
+  审查扩展?: Options["rehypePlugins"]; 链接失败?: string; 引用?: (文字: string) => void;
 }) {
   const 延迟正文 = useDeferredValue(正文);
   const 失败文案 = 链接失败 ?? 文案.linkFailed;
@@ -59,7 +60,18 @@ export const Markdown内容 = memo(function Markdown内容({ 正文, 文案, 流
       return <代码块 内容={toString(项)} 语言={语言} 文案={文案}>{children}</代码块>;
     },
   }), [文案, 失败文案]);
-  return <div className="markdown-content" dir="auto">
+  const 菜单 = use上下文菜单<HTMLDivElement>((区域, 文案) => {
+    if (!正文.trim()) return [];
+    const 选区 = document.getSelection();
+    const 可复制文本 = 选区 && 区域.contains(选区.anchorNode) && 区域.contains(选区.focusNode) && !选区.isCollapsed
+      ? 选区.toString() : 区域.innerText;
+    return [
+      { label: 文案.copy, run: () => 复制上下文文本(可复制文本) },
+      { label: 文案.copyMarkdown, run: () => 复制上下文文本(正文) },
+      ...(引用 ? [{ label: 文案.quote, run: () => 引用(可复制文本) }] : []),
+    ];
+  });
+  return <div className="markdown-content" dir="auto" {...菜单}>
     <Markdown skipHtml={!审查扩展} remarkPlugins={Markdown扩展}
       rehypePlugins={审查扩展 ? [...审查扩展, ...扩展] : 扩展}
       urlTransform={(值, 属性) => 属性 === "src" && !审查扩展 && 值.length <= 1_400_000 && 小型栅格图片.test(值)
