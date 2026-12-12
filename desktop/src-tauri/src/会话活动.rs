@@ -46,7 +46,7 @@ fn 命令摘要(条目: &Value) -> Option<String> {
     let 动作 = 条目["commandActions"]
         .as_array()
         .and_then(|动作| 动作.first());
-    if let Some(名称) = 动作.and_then(|动作| 动作["name"].as_str()) {
+    if let Some(名称) = 动作.and_then(|动作| 动作["name"].as_str()).filter(|名称| 名称.len() <= 512) {
         let 名称 = 名称.rsplit(['/', '\\']).next()?.trim();
         if !名称.is_empty() {
             return Some(名称.to_owned());
@@ -55,6 +55,7 @@ fn 命令摘要(条目: &Value) -> Option<String> {
     let 命令 = 动作
         .and_then(|动作| 动作["command"].as_str())
         .or_else(|| 条目["command"].as_str())?;
+    let 命令 = &命令[..命令.floor_char_boundary(命令.len().min(512))];
     let 小写 = 命令.to_ascii_lowercase();
     let 主体 = if let Some((位置, 参数)) = [" -command ", " -c ", " /c "]
         .into_iter()

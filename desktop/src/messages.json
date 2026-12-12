@@ -393,7 +393,8 @@
       "inheritConfig": "Use default settings",
       "defaultEffort": "Default",
       "empty": "No selectable models are available.",
-      "configOnly": "This provider’s catalog is unconfirmed. New messages use the configured model.",
+      "configOnly": "This provider’s model catalog is unavailable.",
+      "useProviderConfig": "Use provider settings",
       "changed": "The available models or reasoning options changed. Choose again before sending.",
       "unconfirmed": "The runtime did not confirm the selected model settings.",
       "efforts": {
@@ -1145,7 +1146,8 @@
       "inheritConfig": "使用默认设置",
       "defaultEffort": "默认",
       "empty": "暂无可选模型。",
-      "configOnly": "此供应商的模型目录未能确认。发送时使用当前配置。",
+      "configOnly": "暂时无法读取供应商的模型目录。",
+      "useProviderConfig": "使用供应商设置",
       "changed": "可用模型或推理强度已变化，请重新选择后再发送。",
       "unconfirmed": "运行时未确认选定的模型设置。",
       "efforts": {

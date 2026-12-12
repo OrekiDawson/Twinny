@@ -530,13 +530,19 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
     let turns = thread.get("turns").and_then(Value::as_array).ok_or("invalid_response")?;
     let mut entries = Vec::new();
     let mut 活动预算 = 512 * 1024;
+    // Allocate previews newest first so old output cannot hide the latest work.
+    let mut 活动预览: Vec<_> = turns.iter().rev()
+        .filter_map(|轮次| 轮次["items"].as_array())
+        .flat_map(|条目| 条目.iter().rev())
+        .map(|条目| 会话活动::活动展示::从条目(条目, &mut 活动预算, None))
+        .collect();
     let mut subagent_events = Vec::new();
     let 最近成功 = turns.iter().rposition(twinny_core::codex::重试状态::已完成模型响应);
     for (位置, turn) in turns.iter().enumerate() {
         if let Some(items) = turn.get("items").and_then(Value::as_array) {
             for item in items {
                 subagent_events.extend(subagents::events(item, id));
-                if let Some(activity) = 会话活动::活动展示::从条目(item, &mut 活动预算, None) {
+                if let Some(activity) = 活动预览.pop().flatten() {
                     entries.push(HistoryEntry { kind: "activity".into(), text: String::new(), problem: None,
                         attachments: Vec::new(), plan_target: None, activity: Some(activity) });
                     continue;
@@ -1520,6 +1526,23 @@ mod tests {
         let live = live_notification(&delta, "s", "t").unwrap();
         assert_eq!(live.kind, "command_output");
         assert_eq!(live.text.as_deref(), Some("内容"));
+    }
+
+    #[test]
+    fn 会话活动预览优先保留最近轮次并按时间展示() {
+        let 旧命令 = json!({"type":"commandExecution","status":"completed","command":"git status",
+            "aggregatedOutput":"a".repeat(16 * 1024)});
+        let 旧条目 = vec![旧命令; 40];
+        let 历史 = parse_history(json!({"result":{"thread":{"id":"s","turns":[
+            {"items":旧条目},
+            {"items":[{"type":"commandExecution","status":"completed","command":"git diff","aggregatedOutput":"最新输出"}]}
+        ]}}}), "s").unwrap();
+        let 记录 = serde_json::to_value(&历史).unwrap();
+        let 条目 = 记录["entries"].as_array().unwrap();
+        assert_eq!(条目.len(), 41);
+        assert_eq!(条目[40]["activity"]["summary"], "git diff");
+        assert_eq!(条目[0]["activity"]["truncated"], true);
+        assert_eq!(条目[40]["activity"]["output"], "最新输出");
     }
 
     #[test]

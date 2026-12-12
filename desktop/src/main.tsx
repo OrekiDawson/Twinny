@@ -757,15 +757,19 @@ function App() {
     let 结果 = 旧请求?.键 === 键 ? 旧请求.结果 : undefined;
     if (!结果) {
       const 核验 = 正在核验会话.current.get(id);
-      结果 = (async () => {
+      const 本次读取 = Promise.resolve().then(async () => {
         if (核验) {
           const 已核验 = await 核验.catch(() => null);
           if (已核验) return 已核验;
         }
         await 旧请求?.结果.catch(() => undefined);
-        if (!仍在查看()) throw new Error("history_request_superseded");
+        // A new view may attach to this same read while it is queued.
+        // Only a different read or a local write invalidates the request.
+        if (只读历史请求.current.get(id)?.结果 !== 本次读取
+          || (本地会话代数.current.get(id) ?? 0) !== 本地代数) throw new Error("history_request_superseded");
         return invoke<History>("resume_session", { id, readOnly: true });
-      })();
+      });
+      结果 = 本次读取;
       只读历史请求.current.set(id, { 键, 结果 });
       const 清除 = () => {
         if (只读历史请求.current.get(id)?.结果 === 结果) 只读历史请求.current.delete(id);
@@ -1343,10 +1347,7 @@ function App() {
   const 其他进程正在运行 = turnError === "turnBusy" && !visibleTurn;
   const 当前活动模型 = 本机接收活动 && 本机接收活动.会话 === history?.id
     ? 本机接收活动.模型 : null;
-  const 显示模型 = 其他进程正在运行
-    ? 当前活动模型
-    : history?.model_settings && !history.can_send ? { ...history.model_settings, effort: null }
-      : history?.model_settings ?? null;
+  const 显示模型 = 其他进程正在运行 ? 当前活动模型 : history?.model_settings ?? null;
   const modelControl = <ComposerModel key={modelContext}
     labels={t.composerModel} disabled={composerBusy || !(history?.can_send ?? canSend)} active={!!history}
     selection={modelSelection} triggerRef={modelTrigger} openSettings={() => openSettings("models")}

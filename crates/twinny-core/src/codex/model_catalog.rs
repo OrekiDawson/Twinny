@@ -57,16 +57,22 @@ pub enum ModelCatalogError {
 
 impl ModelCatalog {
     pub fn supports(&self, choice: &ModelChoice) -> bool {
-        choice.provider == self.provider
-            && self.models.iter().any(|option| {
-                option.model == choice.model
-                    && choice.effort.as_ref().is_none_or(|effort| {
-                        option
-                            .supported_reasoning_efforts
-                            .iter()
-                            .any(|option| &option.reasoning_effort == effort)
-                    })
-            })
+        if choice.provider != self.provider {
+            return false;
+        }
+        if self.catalog_unconfirmed {
+            return self.configured_model.as_deref() == Some(choice.model.as_str())
+                && self.configured_effort == choice.effort;
+        }
+        self.models.iter().any(|option| {
+            option.model == choice.model
+                && choice.effort.as_ref().is_none_or(|effort| {
+                    option
+                        .supported_reasoning_efforts
+                        .iter()
+                        .any(|option| &option.reasoning_effort == effort)
+                })
+        })
     }
 }
 
@@ -163,19 +169,15 @@ async fn query(
     };
     let configured_provider =
         读取非空配置字符串("model_provider").unwrap_or_else(|| "openai".to_owned());
-    let (provider, configured_model, configured_effort) = if let Some(bound) = bound {
-        (
-            bound.provider.clone(),
-            Some(bound.model.clone()),
-            bound.effort.clone(),
-        )
-    } else {
-        (
-            Some(configured_provider.clone()),
-            读取非空配置字符串("model"),
-            读取非空配置字符串("model_reasoning_effort"),
-        )
-    };
+    let provider = bound.map_or_else(
+        || Some(configured_provider.clone()),
+        |bound| bound.provider.clone(),
+    );
+    let 配置适用 = provider.as_deref() == Some(configured_provider.as_str());
+    let configured_model = 配置适用.then(|| 读取非空配置字符串("model")).flatten();
+    let configured_effort = 配置适用
+        .then(|| 读取非空配置字符串("model_reasoning_effort"))
+        .flatten();
     let mut catalog = ModelCatalog {
         provider,
         configured_model,
@@ -258,6 +260,28 @@ fn take_id(next_id: &mut u64) -> Result<u64, ModelCatalogError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 无目录时仅接受同一供应商显式配置的模型和档位() {
+        let 目录 = ModelCatalog {
+            provider: Some("custom".into()),
+            configured_model: Some("configured".into()),
+            configured_effort: Some("xhigh".into()),
+            catalog_unconfirmed: true,
+            models: Vec::new(),
+        };
+        let mut 选择 = ModelChoice {
+            provider: 目录.provider.clone(),
+            model: "configured".into(),
+            effort: Some("xhigh".into()),
+        };
+        assert!(目录.supports(&选择));
+        选择.effort = None;
+        assert!(!目录.supports(&选择));
+        选择.effort.clone_from(&目录.configured_effort);
+        选择.provider = Some("other".into());
+        assert!(!目录.supports(&选择));
+    }
 
     #[test]
     fn requires_the_reported_provider_and_a_supported_effort() {

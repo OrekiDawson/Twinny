@@ -33,11 +33,27 @@ pub(crate) async fn configure_windows_session_sandbox(
         return Ok(());
     }
 
-    // 固定版本的 App Server 对已经生效的限制令牌后端返回 ready。
-    // 只有仍未配置或需要修复时，才发起经确认的隔离账户设置。
+    // 只修复当前配置使用的沙箱，保留原有模式。
+    let 配置 = tokio::time::timeout(
+        Duration::from_secs(10),
+        引擎.request(3, "config/read", json!({})),
+    )
+    .await
+    .map_err(|_| "sandbox_setup_failed")?
+    .map_err(|_| "sandbox_setup_failed")?;
+    let 配置 = 配置
+        .pointer("/result/config")
+        .and_then(Value::as_object)
+        .ok_or("sandbox_setup_failed")?;
+    let 模式 = match 配置.get("windows").and_then(|配置| 配置.get("sandbox")) {
+        Some(值) if 值 == "unelevated" => "unelevated",
+        Some(值) if 值 == "elevated" || 值.is_null() => "elevated",
+        None => "elevated",
+        _ => return Err("sandbox_setup_policy"),
+    };
     let 响应 = tokio::time::timeout(
         Duration::from_secs(10),
-        引擎.request(3, "windowsSandbox/setupStart", json!({"mode": "elevated"})),
+        引擎.request(4, "windowsSandbox/setupStart", json!({"mode": 模式})),
     )
     .await
     .map_err(|_| "sandbox_setup_unconfirmed")?
@@ -54,7 +70,7 @@ pub(crate) async fn configure_windows_session_sandbox(
     if 响应.pointer("/result/started").and_then(Value::as_bool) != Some(true) {
         return Err("sandbox_setup_failed");
     }
-    tokio::time::timeout(Duration::from_secs(180), 等待设置结果(&mut 引擎))
+    tokio::time::timeout(Duration::from_secs(180), 等待设置结果(&mut 引擎, 模式))
         .await
         .map_err(|_| "sandbox_setup_unconfirmed")??;
 
@@ -109,12 +125,14 @@ async fn 读取就绪状态(引擎: &mut AppServerProcess) -> Result<就绪状�
     }
 }
 
-async fn 等待设置结果(引擎: &mut AppServerProcess) -> Result<(), &'static str> {
+async fn 等待设置结果(
+    引擎: &mut AppServerProcess, 模式: &str
+) -> Result<(), &'static str> {
     loop {
         match 引擎.next_event().await {
             Ok(AppServerEvent::Notification(事件))
                 if 事件["method"] == "windowsSandbox/setupCompleted"
-                    && 事件["params"]["mode"] == "elevated" =>
+                    && 事件["params"]["mode"] == 模式 =>
             {
                 return match 事件["params"]["success"].as_bool() {
                     Some(true) => Ok(()),

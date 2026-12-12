@@ -74,6 +74,10 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
   const selectedEffort = active ? effective?.effort
     : selection ? selection.effort ?? chosen?.defaultReasoningEffort : catalog?.configuredEffort;
   const effort = selectedEffort ? effortText(selectedEffort) : "";
+  const 配置选择 = catalog?.catalogUnconfirmed && catalog.configuredModel
+    ? { provider: catalog.provider, model: catalog.configuredModel, effort: catalog.configuredEffort } : null;
+  const 配置名称 = 配置选择
+    ? [模型显示名称(配置选择.model), 配置选择.effort && effortText(配置选择.effort)].filter(Boolean).join(" · ") : "";
   return <div className="composer-model" ref={target}
     onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
     onKeyDown={event => {
@@ -119,6 +123,9 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
           <span className="button-label">{active ? labels.inheritSession : labels.inheritConfig}</span>
         </button>
         {catalog.models.length === 0 && <p role="status">{catalog.catalogUnconfirmed ? labels.configOnly : labels.empty}</p>}
+        {active && 配置选择 && <button type="button" className="quiet-button icon-label" disabled={disabled}
+          aria-current={selection?.model === 配置选择.model && selection.effort === 配置选择.effort ? "true" : undefined}
+          onClick={() => select(配置选择)}>{labels.useProviderConfig} · {配置名称}</button>}
         <div className="composer-model-options" role="group" aria-label={labels.label}>
           {catalog.models.map(item => <button type="button" key={item.model} className="quiet-button icon-label"
             disabled={disabled} aria-current={item.model === selection?.model ? "true" : undefined}
