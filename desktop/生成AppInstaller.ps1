@@ -51,34 +51,35 @@ function 读取身份([Xml.XmlElement]$元素) {
 
 $输出目录 = [IO.Path]::GetDirectoryName($输出)
 # 发布锁文件继承发布目录的权限。
-$发布锁路径 = Join-Path (Split-Path -Parent $输出) ('.' + [IO.Path]::GetFileName($输出) + '.publish.lock')
-$发布锁 = $null
-$计时 = [Diagnostics.Stopwatch]::StartNew()
-while (!$发布锁) {
-    try {
-        $发布锁 = [IO.File]::Open($发布锁路径, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-    } catch [IO.IOException] {
-        $错误码 = $_.Exception.GetBaseException().HResult -band 0xFFFF
-        if ($错误码 -ne 32 -and $错误码 -ne 33) { throw }
-        if ($计时.Elapsed.TotalSeconds -ge 30) { throw '另一个进程正在生成此更新入口，请稍后重试。' }
-        Start-Sleep -Milliseconds 100
-    }
-}
+$发布锁路径 = Join-Path $输出目录 ('.' + [IO.Path]::GetFileName($输出) + '.publish.lock')
+Add-Type -AssemblyName System.IO.Compression
+# 包一直以只读共享方式打开，验签期间禁止写入或替换，并在同一句柄读取包清单。
+$包流 = [IO.File]::OpenRead($安装包)
 try {
-    Add-Type -AssemblyName System.IO.Compression
-    # 包一直以只读共享方式打开，验签期间禁止写入或替换，并在同一句柄读取包清单。
-    $包流 = [IO.File]::OpenRead($安装包)
+    $签名 = Get-AuthenticodeSignature -LiteralPath $安装包
+    if ($签名.Status -ne 'Valid') { throw '仅可为通过信任验证的 MSIX 生成更新入口。' }
+    $归档 = [IO.Compression.ZipArchive]::new($包流, [IO.Compression.ZipArchiveMode]::Read, $true)
     try {
-        $签名 = Get-AuthenticodeSignature -LiteralPath $安装包
-        if ($签名.Status -ne 'Valid') { throw '仅可为通过信任验证的 MSIX 生成更新入口。' }
-        $归档 = [IO.Compression.ZipArchive]::new($包流, [IO.Compression.ZipArchiveMode]::Read, $true)
-        try {
-            $清单项 = $归档.GetEntry('AppxManifest.xml')
-            if (!$清单项) { throw 'MSIX 缺少 AppxManifest.xml。' }
-            $清单流 = $清单项.Open()
-            try { $清单 = 读取Xml $清单流 } finally { $清单流.Dispose() }
-        } finally { $归档.Dispose() }
+        $清单项 = $归档.GetEntry('AppxManifest.xml')
+        if (!$清单项) { throw 'MSIX 缺少 AppxManifest.xml。' }
+        $清单流 = $清单项.Open()
+        try { $清单 = 读取Xml $清单流 } finally { $清单流.Dispose() }
+    } finally { $归档.Dispose() }
+    $包身份 = 读取身份 ($清单.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Identity']"))
 
+    $发布锁 = $null
+    $计时 = [Diagnostics.Stopwatch]::StartNew()
+    while (!$发布锁) {
+        try {
+            $发布锁 = [IO.File]::Open($发布锁路径, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+        } catch [IO.IOException] {
+            $错误码 = $_.Exception.GetBaseException().HResult -band 0xFFFF
+            if ($错误码 -ne 32 -and $错误码 -ne 33) { throw }
+            if ($计时.Elapsed.TotalSeconds -ge 30) { throw '另一个进程正在生成此更新入口，请稍后重试。' }
+            Start-Sleep -Milliseconds 100
+        }
+    }
+    try {
         $已有 = $null
         if ([IO.File]::Exists($输出)) {
             if ([IO.FileInfo]::new($输出).Length -gt 1048576) { throw '现有更新入口文件过大。' }
@@ -86,15 +87,20 @@ try {
             $文本流 = [IO.StringReader]::new($原文)
             try { $根 = (读取Xml $文本流).DocumentElement } finally { $文本流.Dispose() }
             if ($根.LocalName -cne 'AppInstaller') { throw '现有更新入口格式无效。' }
+            $摘要算法 = [Security.Cryptography.SHA256]::Create()
+            try {
+                $规范化 = [Text.Encoding]::UTF8.GetBytes($原文.Replace("`r`n", "`n"))
+                $摘要 = [BitConverter]::ToString($摘要算法.ComputeHash($规范化)).Replace('-', '').ToLowerInvariant()
+            } finally { $摘要算法.Dispose() }
             $已有 = @{
-                xml = $原文
+                sha256 = $摘要
                 uri = $根.GetAttribute('Uri')
                 version = $根.GetAttribute('Version')
                 package = 读取身份 ($根.SelectSingleNode("*[local-name()='MainPackage']"))
             }
         }
         $数据 = @{
-            package = 读取身份 ($清单.SelectSingleNode("/*[local-name()='Package']/*[local-name()='Identity']"))
+            package = $包身份
             signerPublisher = $签名.SignerCertificate.Subject
             installerUri = $更新入口.AbsoluteUri
             packageUri = $安装包地址.AbsoluteUri
@@ -121,8 +127,8 @@ try {
         }
         Get-FileHash -LiteralPath $输出 -Algorithm SHA256
     } finally {
-        $包流.Dispose()
+        $发布锁.Dispose()
     }
 } finally {
-    $发布锁.Dispose()
+    $包流.Dispose()
 }

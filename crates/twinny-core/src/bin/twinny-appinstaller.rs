@@ -6,6 +6,7 @@ use std::{
 };
 
 use serde::Deserialize;
+use sha2::{Digest, Sha256};
 use url::Url;
 
 const 包名称: &str = "Twinny.Desktop.Candidate";
@@ -22,7 +23,7 @@ struct 安装包身份 {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct 现有描述 {
-    xml: String,
+    sha256: String,
     uri: String,
     version: String,
     package: 安装包身份,
@@ -105,7 +106,7 @@ impl 发布请求 {
 </AppInstaller>"#
         );
         if let Some(现有) = &self.previous {
-            if 现有.xml.replace("\r\n", "\n") == 描述 {
+            if 现有.sha256 == format!("{:x}", Sha256::digest(描述.as_bytes())) {
                 return Ok(None);
             }
             if 现有.uri != self.installer_uri
@@ -176,7 +177,7 @@ mod tests {
         let mut 请求 = 请求();
         let 描述 = 请求.生成().unwrap().unwrap();
         请求.previous = Some(现有描述 {
-            xml: 描述.replace("2.0.0.0", "1.0.0.0"),
+            sha256: format!("{:x}", Sha256::digest(描述.replace("2.0.0.0", "1.0.0.0"))),
             uri: 请求.installer_uri.clone(),
             version: "1.0.0.0".into(),
             package: 安装包身份 {
@@ -190,7 +191,7 @@ mod tests {
         let 现有 = 请求.previous.as_mut().unwrap();
         现有.version = "2.0.0.0".into();
         现有.package.version = "2.0.0.0".into();
-        现有.xml = 描述.replace('\n', "\r\n");
+        现有.sha256 = format!("{:x}", Sha256::digest(描述.as_bytes()));
         assert!(请求.生成().unwrap().is_none());
         请求.package_uri = "https://example.test/different.msix".into();
         assert!(请求.生成().is_err());
