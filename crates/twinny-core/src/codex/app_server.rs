@@ -437,6 +437,14 @@ impl AppServerProcess {
             std::path::absolute(working_directory.as_ref()).map_err(AppServerError::Spawn)?;
         // 相对可执行路径交给底层进程 API，保持既有平台解析语义。
         let mut 配置 = ProcessSpec::new(binary.as_ref(), &工作目录).args(app_server_args());
+        #[cfg(windows)]
+        {
+            let 环境 =
+                crate::shell_runtime::子进程环境(binary.as_ref()).map_err(AppServerError::Spawn)?;
+            配置 = 配置
+                .env("PATH", 环境.路径)
+                .env("CODEX_POWERSHELL_PATH", 环境.程序);
+        }
         if let Some(命令) = hook_command {
             配置 = 配置.args(["-c", "features.hooks=true"])
                 .arg("-c")
