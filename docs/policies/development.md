@@ -46,6 +46,12 @@ Twinny 缺陷阻断依赖它的 WowType 工作时，保留工作树和会话，�
 
 双项目总控分别执行[开放 PR 硬限制与强制收口](#长期规范pr-范围锁定与超期强制收口)。WowType 仅统计 [OrekiDawson/WowType](https://github.com/OrekiDawson/WowType) 的全部开放 PR，硬上限为 5。上游 PR 全部排除，含本账号发往上游的贡献。个人派生仓库的额度只约束该仓库的 PR 准入及收口，上游同步、贡献及正常开发照常。
 
+## 设备调度与平台验收
+
+Windows 台式机与 Debian 笔记本分别承担原生开发、运行和验收。Debian 笔记本不可用时才用 WSL2 接管 Linux 开发和自动化回归，Linux 桌面结果以适用原生环境为准。
+
+macOS 的日常编译、测试和打包走现有 GitHub Actions。macOS 的 GUI、系统集成和 Apple Silicon 正式验收在真实 Mac 上留证，未实跑项记为 NOT RUN，Windows 与 Linux 独立交付继续。仅在用户明确授权后购买或租用 Mac，届时按 Agent Link 的身份、权限与配对规则纳入跨设备调度。VMware + OC4VM 节点退役后不参与执行、巡检或验收。
+
 ## 阶段任务：工程规则与合并
 
 Twinny 全项目的源码、注释、文档、测试、配置、脚本、CI/CD、GUI 和用户文案均须体现当前有效设计与行为，禁止堆积历史补丁、废弃实现、重复逻辑、过期配置、临时兼容分支及无效说明。

@@ -126,6 +126,8 @@
     "src/workspace/slug.ts": "cdb15d6fcacf4eab2412d73fc5d777789d79d726264becf41a80c3f36c1eb0de"
   },
   "allowedFiles": {
+    ".governance/.gitattributes": "锁定账户治理镜像文本的行尾格式",
+    ".governance/verify.py": "本地核验公开治理快照版本与字节摘要",
     "scripts/check-openhub-provider.py": "离线核对供应商目录的开发工具",
     "src/app/wiring.test.ts": "Rust 桥接与运行时装配边界测试",
     "src/app/wiring.ts": "Rust 原生桥接与运行时装配",
