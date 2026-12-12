@@ -433,12 +433,13 @@ function App() {
   const [lastPlanProgress, setPlanProgress] = useState<PlanProgress | null>(null);
   const planProgress = visibleTurn ? visibleTurn.planProgress : lastPlanProgress;
   const [planProblem, setPlanProblem] = useState<"unavailable" | "changed" | null>(null);
-  const [goalSaving, setGoalSaving] = useState(false);
   const [goalProblem, setGoalProblem] = useState<"changed" | "unconfirmed" | "attachments" | "readTimedOut" | "writerUnavailable" | null>(null);
-  const goalSavingRef = useRef(false);
+  const 目标保存中 = useRef(new Set<string>());
+  const [, 刷新目标保存状态] = useState(0);
+  const goalSaving = !!history && 目标保存中.current.has(history.id);
   const goalRequest = useRef(0);
-  const 导航锁定 = 会话操作中 || picking || attaching || goalSaving || !!visibleTurn && !visibleTurn.started;
-  const busy = opening || 导航锁定;
+  const 导航锁定 = 会话操作中 || picking || attaching || !!visibleTurn && !visibleTurn.started;
+  const busy = opening || 导航锁定 || goalSaving;
   const composerBusy = busy || !!visibleTurn || visiblePermissionApplying;
   const sessionRows = [...(sessions ?? [])];
   if (scope && !archived && !query) {
@@ -500,43 +501,49 @@ function App() {
     return () => { void subscription.then(unlisten => unlisten(), () => undefined); };
   }, []);
   async function refreshGoal(id: string) {
+    if (selectedChat.current !== id) return;
     const request = ++goalRequest.current;
+    const 仍在读取 = () => selectedChat.current === id && request === goalRequest.current;
     setGoalState("loading");
     try {
       const value = await invoke<SessionGoal | null>("read_goal", { id });
-      if (request === goalRequest.current) {
+      if (仍在读取()) {
         setGoal(value);
         setGoalState("loaded");
       }
-    } catch { if (request === goalRequest.current) setGoalState("error"); }
+    } catch { if (仍在读取()) setGoalState("error"); }
   }
   const goalChat = history?.id;
   useEffect(() => {
-    if (goalChat && !goalSavingRef.current) void refreshGoal(goalChat);
+    if (goalChat && !目标保存中.current.has(goalChat)) void refreshGoal(goalChat);
     return () => { goalRequest.current++; };
   }, [goalChat]);
   async function changeGoal(id: string, change: GoalChange) {
-    if (goalSavingRef.current) return false;
-    goalSavingRef.current = true;
-    setGoalSaving(true);
+    if (selectedChat.current !== id || 目标保存中.current.has(id)) return false;
+    目标保存中.current.add(id);
+    刷新目标保存状态(版本 => 版本 + 1);
     setGoalProblem(null);
     ++goalRequest.current;
     try {
       const result = await invoke<SessionGoal | null>("manage_goal", { id, change });
-      setGoal(result);
-      setGoalState("loaded");
+      if (selectedChat.current === id) {
+        setGoal(result);
+        setGoalState("loaded");
+      }
       return true;
     } catch (error) {
-      setGoalProblem(error === "goal_changed" ? "changed" : error === "goal_read_timed_out" ? "readTimedOut"
-        : error === "goal_writer_unavailable" ? "writerUnavailable" : "unconfirmed");
+      if (selectedChat.current === id) {
+        setGoalProblem(error === "goal_changed" ? "changed" : error === "goal_read_timed_out" ? "readTimedOut"
+          : error === "goal_writer_unavailable" ? "writerUnavailable" : "unconfirmed");
+      }
       if (error === "goal_connection_lost" || error === "goal_read_timed_out" || error === "goal_writer_unavailable") {
         setHistory(current => current?.id === id ? { ...current, can_send: false } : current);
       }
       await refreshGoal(id);
       return false;
     } finally {
-      goalSavingRef.current = false;
-      setGoalSaving(false);
+      目标保存中.current.delete(id);
+      刷新目标保存状态(版本 => 版本 + 1);
     }
   }
   async function saveDraftGoal(id: string, objective: string) {
@@ -544,7 +551,9 @@ function App() {
       setGoalProblem("attachments");
       return;
     }
-    if (await changeGoal(id, { kind: "create", objective })) {
+    const 代次 = 打开会话代次.current;
+    if (await changeGoal(id, { kind: "create", objective })
+      && selectedChat.current === id && 打开会话代次.current === 代次) {
       setPrompt(current => current === objective ? "" : current);
       setGoalMode(false);
       promptInput.current?.focus();
@@ -678,7 +687,7 @@ function App() {
 
   async function sendTurn(chat: History, text: string, 新聊天范围?: ChatScope, executePlan: PlanTarget | null = null) {
     if (!chat.can_send || !text.trim() || runningTurns.current.has(chat.id) || pendingAttachment.current
-      || 正在核验会话.current.has(chat.id)
+      || 正在核验会话.current.has(chat.id) || 目标保存中.current.has(chat.id)
       || applyingPermissions.current.has(chat.id) || pendingPermissions.current.has(chat.id)
       || permissionProblems[chat.id] === "unconfirmed") return;
     const draft: TurnDraft = { text, attachmentIds: executePlan ? [] : draftAttachments.map(file => file.id), model: 新聊天范围 ? null : modelSelection,
@@ -1256,12 +1265,15 @@ function App() {
         permission: target.mode === "project" ? draftPermission : null,
       });
       setDraftPermission(null);
-      openScope(target, true, false);
+      openScope(target, true, goalMode);
       selectedChat.current = chat.id;
       setHistory(chat);
       if (goalMode) {
-        await saveDraftGoal(chat.id, prompt);
-        void refreshSessions(target, null, "", false);
+        const 新会话范围 = target;
+        const 代次 = 打开会话代次.current;
+        void saveDraftGoal(chat.id, prompt).finally(() => {
+          if (打开会话代次.current === 代次) void refreshSessions(新会话范围, null, "", false);
+        });
       } else void sendTurn(chat, prompt, target);
     } catch (error) {
       if (error === "modelListUnavailable" || error === "modelSelectionChanged") {
