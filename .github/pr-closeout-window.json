@@ -3,5 +3,13 @@
   "active": true,
   "maxOpen": 10,
   "expiresAt": "2026-12-13T11:00:00Z",
-  "sourcePullRequests": [197, 154]
+  "sourcePullRequests": [197, 154],
+  "candidates": [
+    {
+      "sourcePullRequest": 197,
+      "sourceCommit": "882ecbcda4161c5e14c912b6b980383f352fef9c",
+      "baseSha": "08630218fe843c240cae6cea8ffa577659692fbc",
+      "headSha": "bdc536a8affd4fe2086b1d656abd08cd59d5afd9"
+    }
+  ]
 }
