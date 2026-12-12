@@ -222,6 +222,14 @@ fn 汇总意见(
 ) -> Vec<Value> {
     let mut 问题集 = BTreeMap::<(_, _, _, _, Option<u64>), Value>::new();
     let mut 唯一候选 = BTreeMap::<&str, Option<_>>::new();
+    let 线程首评: BTreeMap<_, _> = 行内
+        .iter()
+        .filter_map(|评论| {
+            let 编号 = 评论["id"].as_u64()?;
+            let 标识 = 评论["node_id"].as_str()?;
+            Some((编号, 线程.get(标识)?))
+        })
+        .collect();
     for (类别, 列表) in [("inline", 行内), ("review", 审查), ("comment", 普通)] {
         for 条目 in 列表.iter().filter(|项| 官方审查机器人(项)) {
             let Some((标题, 严重度)) = 条目["body"].as_str().and_then(问题) else {
@@ -238,7 +246,10 @@ fn 汇总意见(
                 .as_u64()
                 .or_else(|| 条目["line"].as_u64());
             let 线程状态 = if 类别 == "inline" {
-                条目["node_id"].as_str().and_then(|标识| 线程.get(标识))
+                match 条目["in_reply_to_id"].as_u64() {
+                    Some(首评) => 线程首评.get(&首评).copied(),
+                    None => 条目["node_id"].as_str().and_then(|标识| 线程.get(标识)),
+                }
             } else {
                 None
             };
@@ -668,5 +679,45 @@ mod tests {
         assert_eq!(独立意见["rootComments"][1]["url"], "fourth");
         assert_eq!(独立意见["sourceSeverity"], "unknown");
         assert_eq!(独立意见["severity"], "high");
+    }
+
+    #[test]
+    fn 行内回复按所属线程核验解决和过期状态() {
+        let 行内评论 = |编号, 节点: &str, 首评: Option<u64>| {
+            json!({
+                "id": 编号, "node_id": 节点, "in_reply_to_id": 首评, "html_url": 节点,
+                "body": format!("<!-- kody-codereview -->\n**{节点}**"),
+                "path": "src/check.rs", "commit_id": "current",
+                "user": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}
+            })
+        };
+        let 证据 = 汇总意见(
+            &[
+                行内评论(1_u64, "resolved-root", None),
+                行内评论(2_u64, "resolved-reply", Some(1)),
+                行内评论(3_u64, "uncorrelated-reply", Some(9)),
+            ],
+            &[],
+            &[],
+            &BTreeMap::from([(
+                "resolved-root".into(),
+                线程状态 {
+                    已解决: true,
+                    已过期: false,
+                },
+            )]),
+        );
+        let 已解决回复 = 证据
+            .iter()
+            .find(|意见| 意见["url"] == "resolved-reply")
+            .unwrap();
+        assert_eq!(已解决回复["resolution"], "resolved");
+        assert_eq!(已解决回复["threadOutdated"], false);
+        let 未能关联 = 证据
+            .iter()
+            .find(|意见| 意见["url"] == "uncorrelated-reply")
+            .unwrap();
+        assert_eq!(未能关联["resolution"], "unresolved");
+        assert_eq!(未能关联["threadOutdated"], Value::Null);
     }
 }
