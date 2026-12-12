@@ -584,8 +584,15 @@ fn model_settings(value: &Value) -> Option<ModelChoice> {
 }
 
 #[tauri::command]
-async fn resume_session(id: String, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>, domain: tauri::State<'_, 运行域>) -> Result<SessionHistory, &'static str> {
-    let mut 历史 = resume_session_checked(id, &registry, Some((&domain.引擎程序()?, &domain.引擎配置目录))).await?;
+async fn resume_session(id: String, read_only: Option<bool>, window: tauri::WebviewWindow, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>, domain: tauri::State<'_, 运行域>) -> Result<SessionHistory, &'static str> {
+    attachments::check_window(&window)?;
+    let 引擎 = domain.引擎程序()?;
+    let 运行域 = Some((引擎.as_path(), domain.引擎配置目录.as_path()));
+    if read_only == Some(true) {
+        // 查询不会接管执行租约。即使其他进程仍持有租约，也可以查看已持久化的消息。
+        return resume_session_inner(id, 运行域).await;
+    }
+    let mut 历史 = resume_session_checked(id, &registry, 运行域).await?;
     if let Some(thread) = 运行时.0.lock().await.get(&历史.id) {
         历史.can_send = true;
         历史.permission = thread.已核实权限;

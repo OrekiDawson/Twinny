@@ -426,8 +426,10 @@ mod 测试 {
     fn 旧配置域必须是数据根内的真实目录且沿用历史() {
         let mut 随机 = [0; 8];
         getrandom::fill(&mut 随机).unwrap();
-        let 根 =
-            std::env::temp_dir().join(format!("twinny-旧配置域-{:016x}", u64::from_le_bytes(随机)));
+        let 根 = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("twinny-旧配置域-{:016x}", u64::from_le_bytes(随机)));
         let 旧目录 = 根.join("profile");
         fs::create_dir_all(旧目录.join("sessions")).unwrap();
         fs::write(旧目录.join("sessions/original.jsonl"), b"original").unwrap();

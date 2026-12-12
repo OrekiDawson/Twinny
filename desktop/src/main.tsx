@@ -717,6 +717,12 @@ function App() {
         setHistory({ id, status: null, recovered_turn_status: null, recovered_draft_matches: false, can_send: false,
           preserve_draft: false, model_settings: null, model_selection_applied: null, planning: false, executable_plan: null, entries: [] });
         setTurnError(快照.state === "unknown" ? "turnUnknown" : "turnBusy");
+        // 轮次锁只限制写入。会话历史仍可读，读取期间也可开始观察其他进程的活动。
+        setOpening(false);
+        const 持久历史 = await invoke<History>("resume_session", { id, readOnly: true }).catch(() => null);
+        if (持久历史 && selectedChat.current === id) {
+          setHistory(之前 => 之前?.id === id && !之前.entries.length && !之前.can_send ? 持久历史 : 之前);
+        }
       }
     }
     catch { if (selectedChat.current === id) setHistoryError(true); }
