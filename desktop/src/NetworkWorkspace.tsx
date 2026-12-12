@@ -5,13 +5,13 @@ import { containsComposingInput } from "./composition";
 import { 消息输入框 } from "./消息输入框";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
-import { 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝,
-  type 远端活动页, type 远端活动记录, type 远端任务, type 远端任务页, type 远端任务操作 } from "./live";
+import { 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝, 远端工作区权限,
+  type 远端活动页, type 远端活动记录, type 远端任务, type 远端任务页, type 远端任务操作, type 远端任务权限公告 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
 type ElevationLabels = typeof messages["en-US"]["sessionPermission"]["elevation"];
 type Peer = { deviceId: string; name: string };
-type Project = {
+type Project = 远端任务权限公告 & {
   device: Peer;
   project: string;
   canCreate: boolean;
@@ -19,7 +19,6 @@ type Project = {
   activityAvailable?: boolean;
   queueAvailable?: boolean;
   executionOs?: string;
-  executionPermission?: string | null;
   runtimeSelection: { provider: string; model: string; reasoningEffort: string } | null;
 };
 type Session = { id: string; title?: string; observation: string };
@@ -436,6 +435,12 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
 
   const 活动轮次 = task?.turnId ?? null;
   const 操作可用 = 当前可运行 && !任务读取状态;
+  const 权限状态 = 远端工作区权限(当前项目, 操作可用 && !connections.pending ? task : undefined);
+  const [权限标题, 权限说明] = {
+    confirmed: [t.confirmedWorkspacePermission, t.confirmedWorkspacePermissionDetail],
+    planned: [t.workspacePermission, t.workspacePermissionDetail],
+    unknown: [t.executionPermission, t.unknownPermissionDetail],
+  }[权限状态];
   const canSteer = !!活动轮次 && 操作可用;
   const 等待回执 = selection && session ? 待确认请求[项目范围键(selection, session.id)] : undefined;
   const 支持排队 = 当前可运行 && 当前项目?.queueAvailable === true;
@@ -511,11 +516,11 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
             {当前可运行 && !任务不可读 && <button type="button" className="quiet-button"
               aria-expanded={提权说明 === session}
               onClick={() => 显示提权说明(提权说明 === session ? null : session)}>
-              {当前项目?.executionPermission === "workspaceWrite" ? t.workspacePermission : t.executionPermission}
+              {权限标题}
             </button>}
           </div>
           {提权说明 === session && 当前可运行 && !任务不可读 && <div role="status">
-            <p>{当前项目?.executionPermission === "workspaceWrite" ? t.workspacePermissionDetail : t.unknownPermissionDetail}</p>
+            <p>{权限说明}</p>
             <p>{提权界面.setup === "unknown" ? elevation.unknownHost + " " : ""}{elevation.remoteSetup}</p>
           </div>}
           {任务不可读 && <p role="status">{t.taskAccessDenied}</p>}

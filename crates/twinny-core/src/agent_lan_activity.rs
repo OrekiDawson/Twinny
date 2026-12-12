@@ -153,9 +153,12 @@ impl 活动文件 {
         {
             return Err(io::ErrorKind::InvalidData.into());
         }
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机)
+            .map_err(|错误| io::Error::other(format!("无法生成活动暂存文件名：{错误}")))?;
         let 临时 = self
             .数据
-            .with_extension(format!("{}.tmp", std::process::id()));
+            .with_extension(format!("{}.tmp", uuid::Uuid::from_bytes(随机)));
         #[cfg(windows)]
         return twinny_win_process::发布目录内文件(
             &self.私有目录,
@@ -608,8 +611,15 @@ mod tests {
         let 快照 = 活动.本机快照(会话, 轮次, &mut 已发送).unwrap();
         assert!(活动.本机快照(会话, 轮次, &mut 已发送).is_none());
         let 文件 = 活动文件::打开(&根, 会话, 轮次).unwrap();
+        let 前次暂存 = 根.join(本机活动目录).join(
+            文件
+                .数据
+                .with_extension(format!("{}.tmp", std::process::id())),
+        );
+        fs::write(&前次暂存, b"incomplete").unwrap();
         文件.发布(&快照).unwrap();
         文件.发布(&快照).unwrap();
+        assert_eq!(fs::read(前次暂存).unwrap(), b"incomplete");
         let 本机活动读取::有更新(读回) = 读取本机活动(&根, 会话, None, 0).unwrap()
         else {
             panic!("活动发布后应能读取");

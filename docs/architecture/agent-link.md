@@ -81,7 +81,7 @@ Windows 首次绑定可在已有父目录下创建仅当前用户可访问的新
 
 `lan tasks <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> [--cursor <cursor>]` 按提交顺序读取该设备在目标会话的任务回执。需要该会话的运行权限。摘要包含请求 UUID、当前所见状态、已知轮次和结果可用性，调用方沿 `nextCursor` 继续到 `null`。宿主重启后未确认的任务报告 `outcomeUnknown`，正文继续通过单独的 `result` 入口授权读取。
 
-任务状态包含简短摘要。若 `outputAvailable` 为真，使用 `result` 加任务请求 UUID，从 `0` 开始按 `nextOffset` 读取 UTF-8 正文，直到该字段为 `null`。所有偏移使用字节计数，结果权限与任务归属继续校验。
+任务状态包含简短摘要。项目目录中的 `plannedExecutionPermission` 表示预设权限。宿主核验沙箱并收到轮次启动回执后才将任务记为 `running`。新版 GUI 只在当前任务同时具有这两项证据时标记权限已确认。旧版目录的 `executionPermission` 按预设权限显示。若 `outputAvailable` 为真，使用 `result` 加任务请求 UUID，从 `0` 开始按 `nextOffset` 读取 UTF-8 正文，直到该字段为 `null`。所有偏移使用字节计数，结果权限与任务归属继续校验。
 
 `lan queue <bind> <device-dir> <peer-key> <peer-address|discover> <project-id> <session-id> <request-uuid> <text>` 持久化待执行任务。接收端按入队顺序在活动任务退出后派发，最多保留 16 条待派发项。用同一 UUID 查询、等待或重放，回执与历史只返回状态。任务仍为 `queued` 时，可用 `lan cancel-queued` 和同一 UUID 撤回；进入活动轮次后用绑定 Turn ID 的 `cancel`。
 

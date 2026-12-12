@@ -30,6 +30,19 @@ export function 合并子Agent状态(
 export type 远端任务 = { requestId: string; state: string; turnId: string | null; turnStatus: string | null; outputAvailable: boolean };
 export type 远端任务页 = { sessionId: string; tasks: 远端任务[]; nextCursor: string | null };
 export type 远端任务操作 = "run" | "steer" | "queue";
+export type 远端任务权限公告 = {
+  plannedExecutionPermission?: string | null;
+  executionPermission?: string | null;
+};
+
+export function 远端工作区权限(公告: 远端任务权限公告 | undefined, 活动: 远端任务 | undefined) {
+  const 预设 = 公告?.plannedExecutionPermission;
+  // 新版宿主在校验沙箱并收到启动回执后，才登记活动轮次。
+  if (预设 === "workspaceWrite" && 活动?.state === "running" && 活动.turnId) return "confirmed";
+  const 配置 = 预设 === undefined ? 公告?.executionPermission : 预设;
+  return 配置 === "workspaceWrite" ? "planned" : "unknown";
+}
+
 type 远端活动类型 = "messageDelta" | "messageFinal" | "commandStarted" | "commandFinished"
   | "fileChangeStarted" | "fileChangeFinished" | "toolStarted" | "toolFinished" | "diff";
 export type 远端活动页 = {

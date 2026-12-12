@@ -499,7 +499,7 @@ impl RemoteProject {
                 "project": self.project, "canCreate": can_create, "canRun": can_run, "activityAvailable": can_run,
                 "queueAvailable": can_run && self.支持持久排队(),
                 "runtimeSelection": self.运行组合,
-                "executionPermission": can_run.then_some("workspaceWrite"),
+                "plannedExecutionPermission": can_run.then_some("workspaceWrite"),
                 "executionOs": std::env::consts::OS,
             }));
         };
@@ -806,11 +806,13 @@ impl RemoteProject {
 }
 
 fn 核对公布的任务权限(项目: &Value) -> bool {
-    match 项目.get("executionPermission") {
-        None | Some(Value::Null) => true,
-        Some(Value::String(权限)) => 权限 != "workspaceWrite" || 项目["canRun"] == true,
-        _ => false,
-    }
+    ["plannedExecutionPermission", "executionPermission"]
+        .into_iter()
+        .all(|字段| match 项目.get(字段) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(权限)) => 权限 != "workspaceWrite" || 项目["canRun"] == true,
+            _ => false,
+        })
 }
 
 pub async fn query(
@@ -1062,6 +1064,9 @@ mod tests {
             &serde_json::json!({"canRun": true, "executionPermission": "workspaceWrite"})
         ));
         assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "plannedExecutionPermission": "workspaceWrite"})
+        ));
+        assert!(核对公布的任务权限(
             &serde_json::json!({"canRun": false})
         ));
         assert!(!核对公布的任务权限(
@@ -1069,6 +1074,9 @@ mod tests {
         ));
         assert!(!核对公布的任务权限(
             &serde_json::json!({"canRun": true, "executionPermission": true})
+        ));
+        assert!(!核对公布的任务权限(
+            &serde_json::json!({"canRun": false, "plannedExecutionPermission": "workspaceWrite"})
         ));
     }
 
@@ -1209,7 +1217,7 @@ mod tests {
         assert!(!新组合项目.支持持久排队());
         let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
         assert!(
-            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == true && 值["executionPermission"] == "workspaceWrite")
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == true && 值["plannedExecutionPermission"] == "workspaceWrite" && 值.get("executionPermission").is_none())
         );
         let 撤回 = || RemoteQuery::CancelQueued {
             project: "demo".into(),
@@ -1219,7 +1227,7 @@ mod tests {
         权限(false);
         let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
         assert!(
-            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == false && 值["executionPermission"].is_null())
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == false && 值["plannedExecutionPermission"].is_null())
         );
         assert_eq!(
             新组合项目.dispatch(&获准设备, 撤回()).await,

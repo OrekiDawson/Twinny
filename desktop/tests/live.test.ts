@@ -1,7 +1,20 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
-import { 合并子Agent状态, updateLive, 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝,
+import { 合并子Agent状态, updateLive, 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝, 远端工作区权限,
   type LiveEvent, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
+
+test("远端权限只在新版执行端确认当前轮次启动后标为已确认", () => {
+  const 预设 = { plannedExecutionPermission: "workspaceWrite" };
+  const 旧端 = { executionPermission: "workspaceWrite" };
+  const 活动 = { requestId: "task", turnId: "active-turn", state: "running", turnStatus: null, outputAvailable: false };
+  assert.equal(远端工作区权限(预设, undefined), "planned");
+  assert.equal(远端工作区权限(预设, { ...活动, state: "accepted" }), "planned");
+  assert.equal(远端工作区权限(预设, { ...活动, turnId: null }), "planned");
+  assert.equal(远端工作区权限(预设, 活动), "confirmed");
+  assert.equal(远端工作区权限(预设, { ...活动, state: "completed" }), "planned");
+  assert.equal(远端工作区权限(旧端, 活动), "planned");
+  assert.equal(远端工作区权限({ ...旧端, plannedExecutionPermission: null }, 活动), "unknown");
+});
 
 test("renders incremental output and preserves failed and approval states", () => {
   const labels = { running: "running", approval: "approval not handled", completed: "completed", failed: "failed", interrupted: "interrupted" };
