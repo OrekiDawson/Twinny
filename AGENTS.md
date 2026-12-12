@@ -6,7 +6,7 @@
 - Rust/Tokio 生产核心，Tauri/MD3 共享前端，官方 Codex CLI/App Server 协议为准。优先交付图形界面，命令行、终端界面、无图形界面服务及 Web 共享业务、权限和事件。原子迁移并退役旧实现，自有工程工具逐步 Rust 化。见[架构](docs/architecture/twinny.md)、[运行时](docs/policies/runtime-interactions.md)。
 - 所有授权独立会话实时进入统一目录；Subagent 仅在父会话右栏显示状态，不作为独立聊天。后台独立于 GUI，重连补齐去重。Agent Link 支持跨项目、跨设备对等联络、派生、原生 Steer、持久回执及授权隔离。个人助理与各通信渠道身份、会话分离。见[Agent Link](docs/architecture/agent-link.md)。
 - Web 与移动端完整业务等价，宿主专属能力提供等效操作或明确限制。默认本机监听；可信本机直接访问，远程密码登录、可撤销会话、加密、限速、来源校验与权限隔离；不强制注册、配对、手动 Token 或终端授权。
-- 所有交互接通真实业务；MD3、平台语义、国际化、触屏及无障碍统一。生产 WebView 使用业务右键菜单，托盘原生。耗时操作不得阻塞事件循环；外部请求超时、取消、恢复，局部故障隔离，正常 Turn 无任意整体硬超时。见[平台规范](docs/acceptance/platform-matrix.md)。
+- 所有交互接通真实业务；MD3、平台语义、国际化、触屏及无障碍统一。生产 WebView 使用业务上下文菜单；项目的右键、更多按钮和触屏长按共用同一组操作与权限判断，托盘使用原生菜单。耗时操作不得阻塞事件循环；外部请求超时、取消、恢复，局部故障隔离，正常 Turn 无任意整体硬超时。见[平台规范](docs/acceptance/platform-matrix.md)。
 - 默认数据根 ~/Twinny，一级 sessions/config/projects/skills/logs/runtime/cache；独立受管 CODEX_HOME，不继承外部配置，显式授权迁移、保留源数据，凭据安全存储。四级权限：只读、工作区访问、完全访问（当前用户）、系统提权；会话独立，GUI 不提权，真实系统授权及撤销。见[认证安全](docs/policies/供应商认证与安全规则.md)。
 - 内嵌官方 Codex 与获准再分发 Kodus，独立版本、校验、升级回滚；Kodus 如需 Node 使用私有运行时，不依赖系统 Node 或自有 Sidecar。Git/gh 独立检测安装。MIT 不覆盖第三方许可，未获再分发权不得打包。
 
