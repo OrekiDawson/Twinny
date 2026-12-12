@@ -173,6 +173,7 @@
     "desktop/generate-brand-icons.mjs": "桌面前端构建与资源校验",
     "desktop/构建Linux安装包.sh": "校验固定运行时并调用 Tauri 原生 Linux 打包",
     "desktop/build-msix.ps1": "调用 Windows SDK 打包与签名工具",
+    "desktop/生成AppInstaller.ps1": "为已签名的 Windows x64 MSIX 生成更新入口",
     "scripts/check-openhub-provider.py": "离线核对供应商目录的开发工具",
     "src/app/wiring.test.ts": "Rust 桥接与运行时装配边界测试",
     "src/app/wiring.ts": "Rust 原生桥接与运行时装配",

@@ -113,7 +113,22 @@ $Stage = [IO.Directory]::CreateDirectory((Join-Path $临时根 'payload')).FullN
 $候选包 = Join-Path $临时根 'candidate.msix'
 try {
     foreach ($文件 in $allowedFiles) {
-        Copy-Item -LiteralPath (Join-Path $暂存输入 $文件) -Destination $Stage
+        $暂存文件 = Join-Path $Stage $文件
+        Copy-Item -LiteralPath (Join-Path $暂存输入 $文件) -Destination $暂存文件
+        $读取器 = [IO.BinaryReader]::new([IO.File]::OpenRead($暂存文件))
+        try {
+            $内容 = $读取器.BaseStream
+            if ($内容.Length -lt 64 -or $读取器.ReadUInt16() -ne 0x5A4D) { throw "$文件 不是 PE 可执行文件。" }
+            $内容.Position = 0x3C
+            $PE头 = $读取器.ReadUInt32()
+            if ($PE头 -lt 64 -or $PE头 -gt ($内容.Length - 6)) { throw "$文件 的 PE 头无效。" }
+            $内容.Position = $PE头
+            if ($读取器.ReadUInt32() -ne 0x00004550 -or $读取器.ReadUInt16() -ne 0x8664) {
+                throw "$文件 不是 Windows x64 可执行文件。"
+            }
+        } finally {
+            $读取器.Dispose()
+        }
     }
 
     if ($LanReceiverSha256 -and
@@ -136,6 +151,7 @@ try {
         Copy-Item -LiteralPath (Join-Path $graphics $name) -Destination (Join-Path $Stage $name)
     }
     $safePublisher = [Security.SecurityElement]::Escape($Publisher)
+    $显示名称 = if ($UnsignedCandidate) { 'Twinny Desktop Candidate' } else { 'Twinny' }
     $manifest = @"
 <?xml version="1.0" encoding="utf-8"?>
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -144,7 +160,7 @@ try {
          IgnorableNamespaces="uap rescap">
   <Identity Name="Twinny.Desktop.Candidate" Publisher="$safePublisher" Version="$Version" ProcessorArchitecture="x64" />
   <Properties>
-    <DisplayName>Twinny Desktop Candidate</DisplayName>
+    <DisplayName>$显示名称</DisplayName>
     <PublisherDisplayName>Twinny</PublisherDisplayName>
     <Logo>32x32.png</Logo>
   </Properties>
@@ -154,7 +170,7 @@ try {
   <Resources><Resource Language="en-us" /><Resource Language="zh-cn" /></Resources>
   <Applications>
     <Application Id="TwinnyDesktop" Executable="twinny-desktop.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="Twinny Desktop Candidate"
+      <uap:VisualElements DisplayName="$显示名称"
                          Description="Twinny development workspace"
                          BackgroundColor="transparent" Square150x150Logo="128x128.png" Square44x44Logo="32x32.png" />
     </Application>

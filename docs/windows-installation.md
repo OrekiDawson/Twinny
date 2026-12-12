@@ -2,7 +2,7 @@
 
 ## 安装与运行模型
 
-Windows AMD64 为主验收环境。保留 Rust 与 Tauri，采用 MSIX Full Trust Win32。Windows 管理只读安装位置，配置、授权、会话、数据库、日志和可独立更新的官方 Codex 及工具链放在适当的用户可写目录，默认采用用户主目录下可见的 `%USERPROFILE%\Twinny`，七类目录按[数据与配置规范](policies/供应商认证与安全规则.md#长期规范codex-环境配置与认证)解析。MSIX 须验证该路径的实际可写性。沿用用户显式选定的独立数据根和配置域，内部 CODEX_HOME 不默认指向外部 Codex。支持 Unicode、空格路径及普通用户运行。便携 ZIP、7z 支持用户自选位置、独立可写目录和主实例互斥，不混用安装版数据。以前的用户级安装位置和安装向导作为迁移入口使用。
+Windows 正式支持 x64。主安装方式为可双击安装的受信任签名 MSIX，采用 Full Trust Win32。Windows 管理只读安装位置，配置、授权、会话、数据库、日志和可独立更新的官方 Codex 及工具链放在适当的用户可写目录，默认采用用户主目录下可见的 `%USERPROFILE%\Twinny`，七类目录按[数据与配置规范](policies/供应商认证与安全规则.md#长期规范codex-环境配置与认证)解析。MSIX 须验证该路径的实际可写性。沿用用户显式选定的独立数据根和配置域，内部 CODEX_HOME 不默认指向外部 Codex。支持 Unicode、空格路径及普通用户运行。便携 ZIP、7z 支持用户自选位置、独立可写目录和主实例互斥，不混用安装版数据。以前的用户级安装位置和安装向导作为迁移入口使用。
 
 使用稳定 Package Identity、Publisher、应用 ID、图标和 App Execution Alias。开机自启的用户选择和各渠道验收见[平台规范](acceptance/platform-matrix.md#长期规范跨平台运行打包与验收)。升级保留选择，卸载清理自身注册。支持 twinny CLI/TUI、必要 Daemon、自启、托盘、关窗后继续、无黑框和显式退出。同一用户的新旧应用不重复启动服务。验收 GUI、CLI、TUI、Daemon、Codex App Server、ACP、Kody、远程 Agent Network、官方运行时独立更新及数据持久性。是否修改单实例、自启或别名按真实安装行为核验。
 
@@ -10,9 +10,9 @@ Windows AMD64 为主验收环境。保留 Rust 与 Tauri，采用 MSIX Full Trus
 
 ## 构建与签名
 
-使用 Windows SDK MakeAppx、SignTool 或经验证的兼容工具。构建 MSIX、MSIXBundle、AppInstaller 及两种便携包，检查架构、包内容、身份、签名和 SHA-256。统一项目 SemVer，构建时映射为合法的四段版本。比较实际发行通道版本及升级顺序，拒绝映射碰撞、回退和溢出。同一身份使用稳定 Publisher 与可信签名，保护密钥。签名缺席的测试包隔离身份，只用于构建和包内容校验。可执行 Full Trust 候选的实际安装使用受信任签名。签名 MSIX 必须在同一暂存目录包含当前构建的 twinny-agent-link.exe，并通过 -LanReceiverSha256 校验其 SHA-256 和 Twinny 版本资源。未签名结构测试包可以省略该文件。使用 desktop/build-msix.ps1 创建候选时，传入官方 Codex 0.174.0 Windows x64 原生归档和同标签的 LICENSE、NOTICE。构建器校验固定 SHA-256，保留官方运行时目录和随包声明，供 Twinny 从包内加载。
+使用 Windows SDK MakeAppx、SignTool 或经验证的兼容工具。构建独立 x64 MSIX 与 ZIP、7z 便携包，检查架构、包内容、身份、签名和 SHA-256。统一项目 SemVer，构建时映射为合法的四段版本。比较实际发行通道版本及升级顺序，拒绝映射碰撞、回退和溢出。同一身份使用稳定 Publisher 与可信签名，保护密钥。签名缺席的测试包隔离身份，只用于构建和包内容校验。可执行 Full Trust 候选的实际安装使用受信任签名。签名 MSIX 必须在同一暂存目录包含当前构建的 twinny-agent-link.exe，并通过 -LanReceiverSha256 校验其 SHA-256 和 Twinny 版本资源。未签名结构测试包可以省略该文件。使用 desktop/build-msix.ps1 创建候选时，传入官方 Codex 0.174.0 Windows x64 原生归档和同标签的 LICENSE、NOTICE。构建器校验固定 SHA-256，保留官方运行时目录和随包声明，供 Twinny 从包内加载。
 
-GitHub Actions、README、下载页、安装文档及发行脚本共用真实资产与版本。GitHub Releases 发布安装包和校验文件，稳定 HTTPS AppInstaller 地址服务自动更新。保留一条命令安装，按系统与已验证资产选择合适方式。保持系统签名验证、权限和网络边界。
+GitHub Actions、README、下载页、安装文档及发行脚本共用真实资产与版本。GitHub Releases 发布安装包和校验文件，稳定 HTTPS AppInstaller 地址服务自动更新。从已签名 MSIX 使用 [生成AppInstaller.ps1](../desktop/生成AppInstaller.ps1) 生成描述文件，传入 `-安装包`、`-更新入口`（稳定的 .appinstaller URL）、`-安装包地址`（该版本 .msix URL）和 `-输出`。描述文件使用单一 MainPackage，身份、版本和 Publisher 取自签名包。先验证该版本 MSIX 地址可下载，再更新稳定入口。保留一条命令安装，按系统与已验证资产选择合适方式。保持系统签名验证、权限和网络边界。
 
 ## 更新、迁移和恢复
 

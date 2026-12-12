@@ -264,9 +264,14 @@ class 发行服务:
         渠道 = 发行渠道(版本)
         标签 = {"stable": "稳定版", "alpha": "Alpha", "rc": "RC"}[渠道]
         说明 = "稳定版发行。" if 渠道 == "stable" else f"自动构建的 {标签} 预发行版本。"
+        下载 = (
+            "正式平台：Windows x64、Linux x64、macOS Apple Silicon（ARM64）。"
+            "下载本页实际提供的对应资产及 SHA-256 校验文件。"
+            "Windows 桌面安装使用签名 MSIX；提供 AppInstaller 时，可用它订阅更新。"
+        )
         状态, _, 发行 = self.接口.请求("/releases", "POST", {
             "tag_name": 版本, "name": f"{标签} {版本}",
-            "body": f"{说明}\n\n<!-- twinny-release-run:{self.运行标识} -->",
+            "body": f"{说明}\n\n{下载}\n\n<!-- twinny-release-run:{self.运行标识} -->",
             "draft": True, "prerelease": 渠道 != "stable",
             "make_latest": "true" if 渠道 == "stable" else "false",
         })

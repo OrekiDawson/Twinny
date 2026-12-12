@@ -73,6 +73,8 @@ Twinny 自有代码采用 MIT。发行包锁定并内嵌官方 Codex CLI 和 App
 
 ## 阶段任务：CI/CD 与真实验收
 
+正式 CI/CD 仅构建、测试和发布 Windows x64、Linux x64 与 macOS Apple Silicon（ARM64）。Windows/Linux 同为 P0，macOS 为 P1。Windows 主安装资产为签名的独立 MSIX，使用 AppInstaller 主包更新入口并保留 ZIP／7z。Linux OCI 发布 linux/amd64。保留既有发布及用户从源码编译其他架构的能力。
+
 
 现在启用 CD，不等待 Rust 或 GUI 完成；main 合并立即触发 CD（push 或等效机制），纯文档/任务书可快速判定无需发行。
 

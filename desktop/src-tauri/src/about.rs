@@ -101,22 +101,22 @@ fn 发布结果(
 ) -> 更新检查 {
     let 目标资产 = |文件名: &str| {
         let 名称 = 文件名.to_ascii_lowercase();
-        let 架构匹配 = match 架构 {
-            "x86_64" => ["x64", "amd64", "x86_64"]
+        let 架构匹配 = match (系统, 架构) {
+            ("windows" | "linux", "x86_64") => ["x64", "amd64", "x86_64"]
                 .iter()
                 .any(|项| 名称.contains(项)),
-            "aarch64" => ["arm64", "aarch64"].iter().any(|项| 名称.contains(项)),
+            ("macos", "aarch64") => ["arm64", "aarch64"].iter().any(|项| 名称.contains(项)),
             _ => false,
         };
         let 平台匹配 = match 系统 {
-            "windows" => 名称.ends_with(".msix") || 名称.ends_with(".msixbundle"),
+            "windows" => 名称.ends_with(".msix"),
             "macos" => 名称.ends_with(".dmg"),
             "linux" => [".appimage", ".deb", ".rpm"]
                 .iter()
                 .any(|项| 名称.ends_with(项)),
             _ => false,
         };
-        平台匹配 && (架构匹配 || 名称.contains("universal") && 系统 == "macos")
+        平台匹配 && 架构匹配 && !名称.contains("universal")
     };
     let 候选 = 列表
         .into_iter()
@@ -210,11 +210,36 @@ mod 测试 {
         let 列表 = serde_json::from_str(r#"[
             {"tag_name":"v3.0.0","draft":false,"prerelease":false,"assets":[{"name":"codex-twinny-bridge.tgz"}]},
             {"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"Twinny-x64.dmg"}]},
+            {"tag_name":"v1.3.0","draft":false,"prerelease":false,"assets":[{"name":"Twinny-x64.msixbundle"}]},
+            {"tag_name":"v1.2.0","draft":false,"prerelease":false,"assets":[{"name":"Twinny-arm64.msix"}]},
             {"tag_name":"v1.1.0","draft":false,"prerelease":false,"assets":[{"name":"Twinny-x64.msix"}]}
         ]"#).unwrap();
         assert!(
             matches!(发布结果(列表, &Version::new(1, 0, 0), "windows", "x86_64"),
             更新检查::可用 { version, .. } if version == "1.1.0")
         );
+    }
+
+    #[test]
+    fn 只向受支持的桌面架构提供对应更新() {
+        let 发行记录 = r#"[
+            {"tag_name":"v3.0.0","draft":false,"prerelease":false,"assets":[{"name":"Twinny-arm64-universal.dmg"}]},
+            {"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"name":"Twinny-arm64.dmg"},{"name":"Twinny-amd64.deb"}]},
+            {"tag_name":"v1.1.0","draft":false,"prerelease":false,"assets":[{"name":"Twinny-x64.dmg"},{"name":"Twinny-arm64.deb"}]}
+        ]"#;
+        let 当前版本 = Version::new(1, 0, 0);
+        for (系统, 架构) in [("macos", "aarch64"), ("linux", "x86_64")] {
+            let 列表 = serde_json::from_str(发行记录).unwrap();
+            assert!(
+                matches!(发布结果(列表, &当前版本, 系统, 架构), 更新检查::可用 { version, .. } if version == "2.0.0")
+            );
+        }
+        for (系统, 架构) in [("macos", "x86_64"), ("linux", "aarch64")] {
+            let 列表 = serde_json::from_str(发行记录).unwrap();
+            assert!(matches!(
+                发布结果(列表, &当前版本, 系统, 架构),
+                更新检查::无桌面发行
+            ));
+        }
     }
 }

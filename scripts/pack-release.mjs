@@ -26,7 +26,7 @@ try {
   }
   const nativeDir = process.env.TWINNY_NATIVE_ARTIFACTS;
   if (!nativeDir) throw new Error("TWINNY_NATIVE_ARTIFACTS must contain native builds");
-  for (const target of ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "x86_64-apple-darwin", "aarch64-apple-darwin"]) {
+  for (const target of ["x86_64-unknown-linux-gnu", "x86_64-pc-windows-msvc", "aarch64-apple-darwin"]) {
     const win32 = target.includes("windows");
     const platformDir = path.join(stage, "dist", "native", target);
     mkdirSync(platformDir, { recursive: true });

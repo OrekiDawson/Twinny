@@ -51,7 +51,7 @@ Windows、Linux 将应用菜单整合到工作台顶部，去掉冗余品牌文�
 
 应用自有界面继承全局 MD3 Desktop Compact 字体族、字号、字重和行高。普通文本、输入框、按钮、菜单、设置、对话框、Kody 和 Markdown 正文的中英文、数字与标点使用内置 MiSans，按语言选用简体、繁体和拉丁变体。正文 400，选中及必要标题 500，重点强调 600。代码块、终端及 Diff 以 JetBrains Mono 为首选，使用内置 MiSans 和 Noto Sans CJK 补齐中文及地区字形。通用功能图标使用 Material Symbols Rounded，系统原生控件使用系统字体。
 
-菜单、工具提示、输入区、设置和快捷键列表中的按键提示复用共享「快捷键」组件 及 Platform UX Adapter。Windows 和 Linux 的按键提示继承 MiSans；macOS 整组快捷键使用 `-apple-system, BlinkMacSystemFont, system-ui, sans-serif`，统一渲染 ⌘、⌥、⌃、⇧、↩、⌫、⎋、⇥ 和组合中的字母数字。动作说明继承普通排版。正式 Windows 与 Linux 安装版本离线检查 WebView 实际加载的字形和混排，用同一套排版令牌验收其他宿主。资源获取、许可和验收见 [字体资源规范](../policies/gui-fonts.md)。
+菜单、工具提示、输入区、设置和快捷键列表中的按键提示复用共享「快捷键」组件及 Platform UX Adapter。Windows 和 Linux 的按键提示继承 MiSans；macOS 整组快捷键使用 `-apple-system, BlinkMacSystemFont, system-ui, sans-serif`，统一渲染 ⌘、⌥、⌃、⇧、↩、⌫、⎋、⇥ 和组合中的字母数字。动作说明继承普通排版。正式 Windows 与 Linux 安装版本离线检查 WebView 实际加载的字形和混排，用同一套排版令牌验收其他宿主。资源获取、许可和验收见 [字体资源规范](../policies/gui-fonts.md)。
 
 #### 项目选择与输入区
 
@@ -236,13 +236,13 @@ Release 实机记录点击反馈、框架首帧、可操作本地控件和分类
 
 ## 阶段任务：安装、平台与版本
 
-Windows、Linux、macOS 原生发行与一键安装及源码兜底继续维护。无头交付覆盖 Docker/Compose、Rootless Docker、Podman、Kubernetes/K3s、WSL2、Distrobox、Toolbox、Dev Containers、Nix/NixOS 和可用的 LXC/Incus。最小真实验收分别使用 Docker、Podman、Kubernetes、Nix；按目标实际结果记录其他环境。
+Windows x64、Linux x64 与 macOS Apple Silicon（ARM64）原生发行与一键安装及源码兜底继续维护。正式开发、构建、测试和发布限于这三种组合；历史资产与自行编译保留。无头交付覆盖 Docker/Compose、Rootless Docker、Podman、Kubernetes/K3s、WSL2、Distrobox、Toolbox、Dev Containers、Nix/NixOS 和可用的 LXC/Incus。最小真实验收分别使用 Docker、Podman、Kubernetes、Nix；按目标实际结果记录其他环境。
 
-OCI 经 GHCR 发布 linux/amd64、linux/arm64，按同一 SemVer、摘要和 CI/CD 证据追踪。Compose 支持无 GUI、无 TTY、无 systemd，核验 PID 1、信号、回收、资源、健康、日志和优雅退出。配置、记忆、会话及任务使用持久卷，凭据运行时注入。默认普通用户运行，容器无 privileged 或 Docker Socket。Helm 使用 Deployment 和 Job，支持 PVC、Secrets、ConfigMap、资源配额和探针，验收 Agent Pod 回收和重建后真正恢复。
+OCI 经 GHCR 发布 linux/amd64，按同一 SemVer、摘要和 CI/CD 证据追踪。Compose 支持无 GUI、无 TTY、无 systemd，核验 PID 1、信号、回收、资源、健康、日志和优雅退出。配置、记忆、会话及任务使用持久卷，凭据运行时注入。默认普通用户运行，容器无 privileged 或 Docker Socket。Helm 使用 Deployment 和 Job，支持 PVC、Secrets、ConfigMap、资源配额和探针，验收 Agent Pod 回收和重建后真正恢复。
 
 P0 在 Windows 11 AMD64 与 Debian 13 AMD64 KDE Plasma 分别验收 GUI、CLI、官方备用 TUI、后台服务、模型管理、个人助理、Kody 与局域网协作。Linux 验证 KDE Wayland/X11 及 GNOME 兼容，共享能力双端留证，平台专属功能仅在对应宿主验收。
 
-Windows 使用 [MSIX、ZIP／7z 安装及便携路线](../windows-installation.md)，普通用户运行并核验无黑框和自启。Linux 提供 AppImage、DEB、RPM、Arch 包及一键安装，macOS 使用 DMG 或 App Bundle。安装版首次运行按实际平台引导局域网授权，设置中心提供诊断和重试。Linux 按发行环境的防火墙与授权机制处理活动网卡、可信区域与服务，无法核实策略时明确显示。Windows 按[首次使用规范](../windows-installation.md#首次使用与局域网授权)实测。两个 P0 平台统一版本与发行节奏。
+Windows x64 使用 [可双击安装的签名 MSIX、AppInstaller 更新及 ZIP／7z 便携路线](../windows-installation.md)，普通用户运行并核验无黑框和自启。Linux x64 提供 AppImage、DEB、RPM、Arch 包及一键安装，P1 macOS ARM64 使用 DMG 或 App Bundle。安装版首次运行按实际平台引导局域网授权，设置中心提供诊断和重试。Linux 按发行环境的防火墙与授权机制处理活动网卡、可信区域与服务，无法核实策略时明确显示。Windows 按[首次使用规范](../windows-installation.md#首次使用与局域网授权)实测。两个 P0 平台统一版本与发行节奏。
 
 升级保留选择，卸载或关闭自启清理注册；直接删除型发行提供删除前清理入口及说明。
 
