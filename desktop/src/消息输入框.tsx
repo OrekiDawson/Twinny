@@ -1,7 +1,7 @@
-import { useContext, useId, type ComponentPropsWithRef } from "react";
-import { PlatformUX } from "./DialogActions";
+import { useId, type ComponentPropsWithRef } from "react";
 import { isCompositionKey } from "./composition";
-import { formatShortcut, 会话输入按键 } from "./keyboard";
+import { 会话输入按键 } from "./keyboard";
+import { Shortcut } from "./Shortcut";
 
 type 输入属性 = Omit<ComponentPropsWithRef<"textarea">, "onKeyDown" | "value"> & {
   value: string;
@@ -11,11 +11,8 @@ type 输入属性 = Omit<ComponentPropsWithRef<"textarea">, "onKeyDown" | "value
 };
 
 export function 消息输入框({ value, 可以提交, 提交名称, 换行名称, "aria-describedby": 描述, ...属性 }: 输入属性) {
-  const 平台 = useContext(PlatformUX);
   const 提示标识 = useId();
   const 描述标识 = 描述 ? `${提示标识} ${描述}` : 提示标识;
-  const 提交键 = formatShortcut(["Enter"], 平台);
-  const 换行键 = formatShortcut(["Shift", "Enter"], 平台);
 
   return <>
     <textarea {...属性} value={value} aria-describedby={描述标识} onKeyDown={事件 => {
@@ -26,10 +23,8 @@ export function 消息输入框({ value, 可以提交, 提交名称, 换行名�
       if (操作 === "提交") 事件.currentTarget.form?.requestSubmit();
     }} />
     <div id={提示标识} className="composer-shortcuts">
-      {提交名称 && <span><kbd aria-hidden="true">{提交键.visible}</kbd><span className="sr-only">{提交键.accessible} </span>
-        {" "}{提交名称}</span>}
-      <span><kbd aria-hidden="true">{换行键.visible}</kbd><span className="sr-only">{换行键.accessible} </span>
-        {" "}{换行名称}</span>
+      {提交名称 && <span><Shortcut keys={["Enter"]} />{" "}{提交名称}</span>}
+      <span><Shortcut keys={["Shift", "Enter"]} />{" "}{换行名称}</span>
     </div>
   </>;
 }

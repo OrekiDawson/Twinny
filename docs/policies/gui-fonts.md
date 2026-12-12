@@ -6,7 +6,7 @@
 
 - MiSans Variable SC、TC、Latin 和 L3 来自小米 [MiSans Global 官方下载页](https://hyperos.mi.com/font/download)。已核对各变体在同一官方项目的下载清单及 [MiSans 字体知识产权许可协议](https://hyperos.mi.com/font-download/MiSans%E5%AD%97%E4%BD%93%E7%9F%A5%E8%AF%86%E4%BA%A7%E6%9D%83%E8%AE%B8%E5%8F%AF%E5%8D%8F%E8%AE%AE.pdf)。L3 官方字体仅提供常规字重。
 - 应用内嵌小米官方原始字节，发布时在「关于 Twinny」注明来源，并随应用保留字体内部版权信息及完整许可协议。禁止修改、裁剪、转码、单独分发或将 MiSans 原始文件提交至公共源码仓库。Twinny 的开源许可证不适用于 MiSans。
-- 适用地区字形按语言标记选择。日文、韩文由 Noto Sans CJK 的对应变体提供。代码及终端使用 JetBrains Mono，功能图标使用 Material Symbols Rounded。分别保留 SIL OFL 1.1 和 Apache 2.0 授权。系统原生控件保留系统字体。
+- 适用地区字形按语言标记选择。MiSans L3 提供生僻汉字，日文、韩文和缺字由 Noto Sans CJK 的适用变体补齐。代码块、终端及 Diff 以 JetBrains Mono 为首选，并显式使用 MiSans 和 Noto Sans CJK 提供中文无衬线回退。功能图标使用 Material Symbols Rounded。分别保留 SIL OFL 1.1 和 Apache 2.0 授权。系统原生控件及 macOS 整组快捷键使用系统字体。
 
 ## 构建
 
@@ -16,4 +16,4 @@
 
 ## 证据
 
-发布前核对跟踪文件中无 MiSans 原始字体、随包字体和许可哈希一致、关于页署名可见。用没有系统 CJK 字体的环境检查简体中文、繁体中文、生僻汉字、日文、韩文、英文及混排，验证 400/500/600 的实际字形、换行、截断、深浅主题、窗口与 DPI 缩放。环境仅通过编译或源码分析时保留待验收状态。
+发布前核对跟踪文件中无 MiSans 原始字体、随包字体和许可哈希一致、关于页署名可见。在 Windows 和 Linux 正式安装版本的 WebView 中验证离线字体资源请求和实际渲染字形，检查简体、繁体、生僻字、日文、韩文、英文、数字及中西标点混排。实际打开输入区、按钮和菜单、设置、对话框、Kody 和 Markdown，核对 400/500/600 字重、行高、换行、截断以及深浅主题和 DPI 缩放。代码与 Diff 核对等宽 ASCII 及中文无衬线回退。macOS 实机核对整组快捷键的原生字形、间距与基线。保留安装版本和取证记录。仅编译、解包或静态检查时保留安装验收待完成状态。

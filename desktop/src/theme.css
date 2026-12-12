@@ -64,8 +64,8 @@
 
 :root {
   --font-ui-primary: "MiSans Latin";
-  --font-ui: var(--font-ui-primary), "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", sans-serif;
-  --font-code: var(--font-code-override, "JetBrains Mono", monospace);
+  --font-ui-fallback: "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
+  --font-shortcut-macos: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -95,21 +95,26 @@
 
 [lang]:lang(zh) {
   --font-ui-primary: "MiSans";
-  --font-ui: var(--font-ui-primary), "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", sans-serif;
+  --font-ui-fallback: "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
 }
 [lang]:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)) {
   --font-ui-primary: "MiSans TC";
-  --font-ui: var(--font-ui-primary), "MiSans L3", "Noto Sans TC", "MiSans", "Noto Sans JP", "Noto Sans KR", sans-serif;
+  --font-ui-fallback: "MiSans L3", "Noto Sans TC", "MiSans", "Noto Sans JP", "Noto Sans KR";
 }
 [lang]:lang(ja) {
   --font-ui-primary: "MiSans Latin";
-  --font-ui: var(--font-ui-primary), "Noto Sans JP", "MiSans L3", "Noto Sans SC", sans-serif;
+  --font-ui-fallback: "Noto Sans JP", "MiSans", "MiSans L3", "Noto Sans SC";
 }
 [lang]:lang(ko) {
   --font-ui-primary: "MiSans Latin";
-  --font-ui: var(--font-ui-primary), "Noto Sans KR", "MiSans L3", "Noto Sans SC", sans-serif;
+  --font-ui-fallback: "Noto Sans KR", "MiSans", "MiSans L3", "Noto Sans SC";
 }
 [lang]:lang(en) {
   --font-ui-primary: "MiSans Latin";
-  --font-ui: var(--font-ui-primary), "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR", sans-serif;
+  --font-ui-fallback: "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
+}
+
+:root, :where([lang]) {
+  --font-ui: var(--font-ui-primary), var(--font-ui-fallback), sans-serif;
+  --font-code: "JetBrains Mono", var(--font-ui-primary), var(--font-ui-fallback), sans-serif;
 }

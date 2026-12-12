@@ -49,7 +49,9 @@ Windows、Linux 将应用菜单整合到工作台顶部，去掉冗余品牌文�
 
 #### 语言与字体
 
-自有界面的默认字体是小米 MiSans Variable，按内容及界面语言选用简体、繁体和拉丁变体。MiSans L3 提供生僻汉字的常规字重，Noto Sans CJK 提供缺字及日文、韩文的地区字形兜底。正文 400，选中及必要标题 500，少数重要标题 600。代码及终端保留 JetBrains Mono，通用功能图标使用 Material Symbols Rounded，系统原生控件按平台习惯使用原生字体。资源获取、私有分发、署名、许可和无预装 CJK 环境验收见 [字体资源规范](../policies/gui-fonts.md)。
+应用自有界面继承全局 MD3 Desktop Compact 字体族、字号、字重和行高。普通文本、输入框、按钮、菜单、设置、对话框、Kody 和 Markdown 正文的中英文、数字与标点使用内置 MiSans，按语言选用简体、繁体和拉丁变体。正文 400，选中及必要标题 500，重点强调 600。代码块、终端及 Diff 以 JetBrains Mono 为首选，使用内置 MiSans 和 Noto Sans CJK 补齐中文及地区字形。通用功能图标使用 Material Symbols Rounded，系统原生控件使用系统字体。
+
+菜单、工具提示、输入区、设置和快捷键列表中的按键提示复用 Shortcut 及 Platform UX Adapter。Windows 和 Linux 的按键提示继承 MiSans；macOS 整组快捷键使用 `-apple-system, BlinkMacSystemFont, system-ui, sans-serif`，统一渲染 ⌘、⌥、⌃、⇧、↩、⌫、⎋、⇥ 和组合中的字母数字。动作说明继承普通排版。正式 Windows 与 Linux 安装版本离线检查 WebView 实际加载的字形和混排，用同一套排版令牌验收其他宿主。资源获取、许可和验收见 [字体资源规范](../policies/gui-fonts.md)。
 
 #### 项目选择与输入区
 
