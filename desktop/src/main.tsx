@@ -26,6 +26,7 @@ import { SourceControl } from "./SourceControl";
 import { SubagentPanel } from "./SubagentPanel";
 import { 使用侧栏偏好, 侧栏分隔条 } from "./工作台侧栏";
 import { 按活动分组, 会话活动组 } from "./会话执行活动";
+import { 会话工作区 } from "./会话工作区";
 import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
@@ -101,7 +102,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
     pick: () => void; remove: (id: number) => void;
     surface: React.RefObject<HTMLDivElement | null>;
   };
-  reconnect?: { run: () => void; message: string; action: string; cancel?: () => void };
+  reconnect?: { run: () => void; message?: string; action: string; cancel?: () => void };
 }) {
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim() && (!goalMode || [...草稿.trim()].length <= 4000);
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : goalMode ? t.goalControl.saveGoal : t.send;
@@ -148,7 +149,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
       </div>
     </div>
     {!支持发送 && <div className="composer-status" id="composer-availability">
-      <span role="status">{reconnect?.message ?? t.sendUnavailable}</span>
+      {(reconnect?.message || !reconnect) && <span role="status">{reconnect?.message ?? t.sendUnavailable}</span>}
       {reconnect && <div className="composer-resume-actions">
         {reconnect.cancel ? <DialogActions dangerous focusDismiss
           confirm={{ label: reconnect.action, disabled: 操作中, run: reconnect.run }}
@@ -378,11 +379,7 @@ function App() {
   const 待审批 = visibleTurn?.approval ?? null;
   const 提交审批中 = visibleTurn?.approvalSubmitting ?? false;
   const 审批失败 = visibleTurn?.approvalFailed ?? false;
-  const 审批区 = useRef<HTMLElement>(null);
 
-  useEffect(() => {
-    if (待审批) 审批区.current?.scrollIntoView({ block: "nearest" });
-  }, [待审批]);
   const [lastLive, setLive] = useState<LiveState>({ status: "", items: {} });
   const live = visibleTurn?.live ?? lastLive;
   const 历史条目 = history?.entries;
@@ -838,6 +835,7 @@ function App() {
   type 本机运行组合 = { provider: string; model: string; reasoningEffort: string };
   type 本机活动 = { 会话: string; 轮次: string; 记录: 远端活动记录; 模型: ModelChoice | null };
   const [本机接收活动, 保存本机接收活动] = useState<本机活动 | null>(null);
+  const 会话更新 = useMemo(() => [历史条目, live.items, 待审批, 本机接收活动], [历史条目, live.items, 待审批, 本机接收活动]);
   const 本机活动游标 = useRef<本机活动 | null>(null);
   const 观察会话编号 = history?.id;
   const 待刷新会话历史 = turnError === "turnBusy" || turnError === "turnUnknown";
@@ -1385,6 +1383,58 @@ function App() {
     {modelControl}
   </Composer>;
 
+  const 会话输入 = history && <>
+          {goal && <SessionGoalBar key={history.id} goal={goal} labels={t} locale={locale}
+            disabled={composerBusy || !!turnError} readOnly={!history.can_send} stale={goalState === "error"}
+            refresh={() => void refreshGoal(history.id)}
+            change={change => void changeGoal(history.id, change)} />}
+          {!goal && goalMode && (goalState === "error" || goalState === "loading") && <div className="goal-load-error">
+            <span role="status">{goalState === "error" ? t.goalFailed : t.goalLoading}</span>
+            {goalState === "error" && <button type="button" className="quiet-button"
+              onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
+          </div>}
+          {goal && goalMode && <p className="goal-load-error" role="status">{t.goalControl.existingDraft}</p>}
+          <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
+            reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
+              run: () => void reconnectChat(),
+              action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
+              cancel: resumeTarget ? () => { setResumeTarget(null); promptInput.current?.focus(); } : undefined,
+              message: resumeTarget ? (resumeTarget.fork ? t.resumeForkContext : t.resumeContext).replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
+                : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : undefined,
+            } : undefined}
+            goalMode={goalMode} selectGoal={history.can_send && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
+            planMode={planMode} selectPlan={!turnError && goal?.status !== "active" ? choosePlanMode : undefined} cancelPlan={() => setPlanMode(false)}
+            发送受限={!!turnError || !!visiblePendingPermission || visiblePermissionProblem === "unconfirmed" || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
+            发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
+            停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
+            {scope?.mode === "project" && history.can_send && !archived && !turnError &&
+              <div className="composer-permission">
+                <SettingsSelect id="active-session-permission" label={t.sessionPermission.title}
+                  value={visiblePendingPermission ?? history.permission ?? ""}
+                  disabled={visiblePermissionApplying}
+                  options={权限选项}
+                  onChange={value => {
+                    if (value === "administrator") { 显示授权引导(true); return; }
+                    if (value !== "workspaceWrite" && value !== "readOnly" && value !== "fullAccess") return;
+                    if (runningTurns.current.has(history.id)) {
+                      if (value === history.permission) pendingPermissions.current.delete(history.id);
+                      else pendingPermissions.current.set(history.id, value);
+                      setRunningVersion(version => version + 1);
+                    } else void applySessionPermission(history.id, value);
+                  }} />
+                {(visiblePermissionApplying || visiblePendingPermission && !visiblePermissionProblem) &&
+                  <small role="status">{visiblePermissionApplying ? t.sessionPermission.applying : t.sessionPermission.afterTurn}</small>}
+                {visiblePermissionProblem && <small role="alert">{t.sessionPermission[visiblePermissionProblem]}</small>}
+                {visiblePermissionProblem && visiblePendingPermission && !visiblePermissionApplying && !活动轮次 &&
+                  <button type="button" className="quiet-button"
+                    onClick={() => void applySessionPermission(history.id, visiblePendingPermission)}>{t.retry.retry}</button>}
+              </div>}
+            {scope?.mode === "personalAssistant" && history.permission &&
+              <span className="composer-permission" aria-label={t.sessionPermission.title}>{t.sessionPermission[history.permission]}</span>}
+            {modelControl}
+          </Composer>
+  </>;
+
   return <PlatformUX.Provider value={platform}><div className="app" onKeyDown={event => {
     if (settingsPage || event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.key !== "Escape") return;
     if (窄窗口 && navigationVisible) {
@@ -1527,7 +1577,7 @@ function App() {
       </aside>
       <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
         visible={networkOpen && settingsPage === null} sidebar={networkSidebar} 换行名称={t.composerNewLine}
-        未命名会话={t.sessionUntitled} 档位文案={t.composerModel.efforts} />
+        未命名会话={t.sessionUntitled} 档位文案={t.composerModel.efforts} 最新消息={t.latestMessages} />
       {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl}
         项目执行中={[...runningTurns.current.values()].some(turn => turn.scope?.mode === "project" && turn.scope.directory === project)}
         分支变更回调={() => 刷新仓库(版本 => 版本 + 1)}
@@ -1536,24 +1586,24 @@ function App() {
           openScope({ mode: "project", directory: 工作树目录 });
         }} />}
       <section className="conversation" hidden={networkOpen || sourceOpen} aria-label={t.sessions} inert={networkOpen || sourceOpen || 窄窗口 && navigationVisible}>
-        {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
-        {assistantHome ? <AssistantWorkspace labels={t} composer={firstComposer}
-          sessions={query || archived ? null : sessions || sessionRows.length ? sessionRows : null} loading={loadingSessions} busy={busy}
-          onOpen={id => void openSession(id)}
-          onHistory={() => { setNavigationVisible(true); setSearchVisible(true); }} />
-          : !history && !historyError && <div className="workspace-empty">
-            <h1>{t.welcome}</h1>
-            {firstComposer}
+        {assistantHome ? <会话工作区 标题={t.personalAssistant} 输入={firstComposer} 最新消息={t.latestMessages}>
+          <AssistantWorkspace labels={t}
+            sessions={query || archived ? null : sessions || sessionRows.length ? sessionRows : null} loading={loadingSessions} busy={busy}
+            onOpen={id => void openSession(id)}
+            onHistory={() => { setNavigationVisible(true); setSearchVisible(true); }} />
+          </会话工作区>
+          : !history && !historyError && <会话工作区 标题={t.welcome} 输入={firstComposer} 最新消息={t.latestMessages}>
             {!scope && <LanFirstUse labels={t.lanFirewall} setup={() => openSettings("devices")} />}
             {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
-          </div>}
-        {historyError && <div className="workspace-empty">
+            {trayStatus && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
+          </会话工作区>}
+        {historyError && <会话工作区 标题={t.sessions} 最新消息={t.latestMessages}>
           <p role="alert">{t.historyFailed}</p>
           <button className="quiet-button" onClick={showNewChat}>{t.newChat}</button>
-        </div>}
-        {history && <div className="conversation-content">
-          <div className="conversation-stream" ref={conversationStream} tabIndex={-1}>
-            <h1 className="conversation-title" title={chatTitle}>{chatTitle}</h1>
+        </会话工作区>}
+        {history && <会话工作区 标题={chatTitle} 会话={history.id} 更新={会话更新}
+          最新消息={t.latestMessages} 消息流={conversationStream} 输入={会话输入}>
+            {trayStatus && !活动轮次 && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
             {forkedChat === history.id && <p className="conversation-live" role="status">{t.resumedBranchStatus}</p>}
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
             {history.entries.length > 0 ? <ol className="messages">{历史分组.map(分组 => {
@@ -1590,7 +1640,7 @@ function App() {
             ) : !goal && <p>{t.historyEmpty}</p>}
             {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
             {live.status && <p className="conversation-live" role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnExecutionFailed" | "turnInterrupted" | "providerRetryWaiting"]}</p>}
-            {待审批 && <section className="approval-card" aria-labelledby="approval-title" ref={审批区}>
+            {待审批 && <section className="approval-card" aria-labelledby="approval-title">
               <h2 id="approval-title">{待审批.kind === "command" ? t.approvalCommand : t.approvalFiles}</h2>
               {待审批.cwd && <p dir="auto" className="approval-path">{待审批.cwd}</p>}
               {待审批.details ? <pre dir="auto">{待审批.details}</pre> : <p>{t.approvalDetailsUnavailable}</p>}
@@ -1612,57 +1662,7 @@ function App() {
             {turnError && <p role="alert">{t[turnError]}</p>}
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
-          </div>
-          {goal && <SessionGoalBar key={history.id} goal={goal} labels={t} locale={locale}
-            disabled={composerBusy || !!turnError} readOnly={!history.can_send} stale={goalState === "error"}
-            refresh={() => void refreshGoal(history.id)}
-            change={change => void changeGoal(history.id, change)} />}
-          {!goal && goalMode && (goalState === "error" || goalState === "loading") && <div className="goal-load-error">
-            <span role="status">{goalState === "error" ? t.goalFailed : t.goalLoading}</span>
-            {goalState === "error" && <button type="button" className="quiet-button"
-              onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
-          </div>}
-          {goal && goalMode && <p className="goal-load-error" role="status">{t.goalControl.existingDraft}</p>}
-          <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
-            reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
-              run: () => void reconnectChat(),
-              action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
-              cancel: resumeTarget ? () => { setResumeTarget(null); promptInput.current?.focus(); } : undefined,
-              message: resumeTarget ? (resumeTarget.fork ? t.resumeForkContext : t.resumeContext).replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
-                : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : t.historyReadOnly,
-            } : undefined}
-            goalMode={goalMode} selectGoal={history.can_send && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
-            planMode={planMode} selectPlan={!turnError && goal?.status !== "active" ? choosePlanMode : undefined} cancelPlan={() => setPlanMode(false)}
-            发送受限={!!turnError || !!visiblePendingPermission || visiblePermissionProblem === "unconfirmed" || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
-            发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
-            停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
-            {scope?.mode === "project" && history.can_send && !archived && !turnError &&
-              <div className="composer-permission">
-                <SettingsSelect id="active-session-permission" label={t.sessionPermission.title}
-                  value={visiblePendingPermission ?? history.permission ?? ""}
-                  disabled={visiblePermissionApplying}
-                  options={权限选项}
-                  onChange={value => {
-                    if (value === "administrator") { 显示授权引导(true); return; }
-                    if (value !== "workspaceWrite" && value !== "readOnly" && value !== "fullAccess") return;
-                    if (runningTurns.current.has(history.id)) {
-                      if (value === history.permission) pendingPermissions.current.delete(history.id);
-                      else pendingPermissions.current.set(history.id, value);
-                      setRunningVersion(version => version + 1);
-                    } else void applySessionPermission(history.id, value);
-                  }} />
-                {(visiblePermissionApplying || visiblePendingPermission && !visiblePermissionProblem) &&
-                  <small role="status">{visiblePermissionApplying ? t.sessionPermission.applying : t.sessionPermission.afterTurn}</small>}
-                {visiblePermissionProblem && <small role="alert">{t.sessionPermission[visiblePermissionProblem]}</small>}
-                {visiblePermissionProblem && visiblePendingPermission && !visiblePermissionApplying && !活动轮次 &&
-                  <button type="button" className="quiet-button"
-                    onClick={() => void applySessionPermission(history.id, visiblePendingPermission)}>{t.retry.retry}</button>}
-              </div>}
-            {scope?.mode === "personalAssistant" && history.permission &&
-              <span className="composer-permission" aria-label={t.sessionPermission.title}>{t.sessionPermission[history.permission]}</span>}
-            {modelControl}
-          </Composer>
-        </div>}
+        </会话工作区>}
       </section>
       {可用详情 && <aside className="kody-panel" id="kody-panel" ref={reviewPanel} hidden={!显示详情}
         aria-label={t.subagentPanel.sidebar} tabIndex={-1} style={!紧凑详情 ? { width: 详情宽度 } : undefined}>

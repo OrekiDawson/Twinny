@@ -1,12 +1,11 @@
-import type { ReactNode } from "react";
 import { Icon } from "./Icon";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"];
 type Session = { id: string; preview: string; status: string | null };
 
-export function AssistantWorkspace({ labels, composer, sessions, busy, loading, onOpen, onHistory }: {
-  labels: Labels; composer: ReactNode; sessions: Session[] | null; busy: boolean; loading: boolean;
+export function AssistantWorkspace({ labels, sessions, busy, loading, onOpen, onHistory }: {
+  labels: Labels; sessions: Session[] | null; busy: boolean; loading: boolean;
   onOpen: (id: string) => void; onHistory: () => void;
 }) {
   const active = sessions?.filter(session => session.status === "active") ?? [];
@@ -20,8 +19,6 @@ export function AssistantWorkspace({ labels, composer, sessions, busy, loading, 
     </ul>;
   }
   return <div className="assistant-workspace">
-    <h1>{labels.personalAssistant}</h1>
-    {composer}
     {!!active.length && <section aria-label={labels.assistantRunningTasks}>
       <h2>{labels.assistantRunningTasks}</h2>
       {historyRows(active)}

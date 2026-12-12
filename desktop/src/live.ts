@@ -3,10 +3,13 @@ import type { PlanProgress } from "./SessionPlan";
 export type LiveApproval = { request_id: string | number; kind: "command" | "files"; details: string | null; cwd: string | null; can_accept: boolean; can_decline: boolean; can_cancel: boolean };
 export type SubagentEvent = { id: string; spawn: boolean; name: string | null; task: string | null; status: string | null; progress: string | null };
 export type 执行活动 = {
-  kind: "command" | "files" | "tool" | "diff";
+  kind: "command" | "files" | "tool" | "diff" | "search" | "webPage";
   status: "running" | "completed" | "failed" | "declined" | "unknown";
   label: string | null; output: string | null; exitCode: number | null;
-  files: { path: string; diff: string | null }[]; truncated: boolean;
+  summary?: string;
+  files: { path: string; diff: string | null }[];
+  sources?: { url: string; title: string }[];
+  truncated: boolean;
 };
 export type LiveEvent = { thread_id: string; turn_id: string; kind: string; item_id: string | null; text: string | null; approval?: LiveApproval; plan?: PlanProgress; subagents?: SubagentEvent[]; activity?: 执行活动 };
 export type LiveState = { status: string; items: Record<string, string | 执行活动> };

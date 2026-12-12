@@ -11,6 +11,11 @@ export type ModelCatalog = { provider: string | null; configuredModel: string | 
     supportedReasoningEfforts: { reasoningEffort: string }[] }[] };
 type CatalogState = { status: "loading" } | { status: "error" } | { status: "ready"; catalog: ModelCatalog };
 
+export function 模型显示名称(编号: string) {
+  return 编号.replace(/^gpt-(\d+(?:\.\d+)?)(?:-(sol|luna|terra))?$/i, (_, 版本: string, 变体?: string) =>
+    `GPT-${版本}${变体 ? " " + 变体[0].toUpperCase() + 变体.slice(1) : ""}`);
+}
+
 export function ComposerModel({ labels, disabled, active, selection, effective, load, select, openSettings, triggerRef }: {
   labels: Labels; disabled: boolean; active: boolean; selection: ModelChoice | null; effective: ModelChoice | null;
   load: () => Promise<ModelCatalog>; select: (selection: ModelChoice | null) => void;
@@ -64,7 +69,8 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
   }
 
   const 实际模型 = active ? effective?.model : modelId;
-  const name = catalog?.models.find(item => item.model === 实际模型)?.displayName ?? 实际模型 ?? labels.choose;
+  const 显示名称 = catalog?.models.find(item => item.model === 实际模型)?.displayName;
+  const name = 显示名称 || (实际模型 ? 模型显示名称(实际模型) : labels.choose);
   const selectedEffort = active ? effective?.effort
     : selection ? selection.effort ?? chosen?.defaultReasoningEffort : catalog?.configuredEffort;
   const effort = selectedEffort ? effortText(selectedEffort) : "";

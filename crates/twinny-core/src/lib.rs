@@ -29,6 +29,9 @@ pub mod command_router;
 #[path = "数据目录.rs"]
 pub mod data_directory;
 pub mod process;
+#[cfg(windows)]
+#[path = "Shell运行时.rs"]
+mod shell_runtime;
 pub mod source_control;
 pub mod workspace_file;
 

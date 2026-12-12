@@ -1,5 +1,6 @@
 import type { 执行活动 } from "./live";
 import type messages from "./messages.json";
+import { 外部网页链接 } from "./外部网页链接";
 
 type 文案类型 = typeof messages["en-US"]["executionActivity"];
 
@@ -36,10 +37,11 @@ export function 会话执行活动({ 活动, 文案 }: {
 }) {
   const 标题 = <span className="执行活动标题">
     <span>{文案.kinds[活动.kind]}</span>
-    {活动.kind !== "diff" && <small>{文案.statuses[活动.status]}</small>}
+    {活动.summary && <bdi className="执行活动摘要">{活动.summary}</bdi>}
+    {活动.kind !== "diff" && 活动.status !== "completed" && <small>{文案.statuses[活动.status]}</small>}
     {活动.exitCode !== null && 活动.exitCode !== 0 && <small>{文案.exitCode.replace("{code}", String(活动.exitCode))}</small>}
   </span>;
-  if (!活动.label && !活动.output && !活动.files.length && !活动.truncated) {
+  if (!活动.label && !活动.output && !活动.files.length && !活动.sources?.length && !活动.truncated) {
     return <div className="执行活动">{标题}</div>;
   }
   return <details className="执行活动">
@@ -50,6 +52,11 @@ export function 会话执行活动({ 活动, 文案 }: {
       <p dir="auto">{改动.path}</p>
       {改动.diff && <pre dir="ltr">{改动.diff}</pre>}
     </div>)}
+    {活动.sources && <ul className="执行活动来源" aria-label={文案.sources}>
+      {活动.sources.map(来源 => <li key={来源.url}>
+        <外部网页链接 href={来源.url} failed={文案.sourceFailed}>{来源.title}</外部网页链接>
+      </li>)}
+    </ul>}
     {活动.truncated && <small>{文案.truncated}</small>}
   </details>;
 }

@@ -41,6 +41,7 @@ export function 消息输入框({ value, 可以提交, 提交名称, 换行名�
   const 描述标识 = 描述 ? `${提示标识} ${描述}` : 提示标识;
 
   return <>
+    <div className="消息编辑区" data-measure={value + " "}>
     <textarea {...属性} value={value} aria-describedby={描述标识} onKeyDown={事件 => {
       if (事件.defaultPrevented) return;
       const 操作 = 会话输入按键(事件.nativeEvent, isCompositionKey(事件.nativeEvent), 可以提交 && !!value.trim());
@@ -48,6 +49,7 @@ export function 消息输入框({ value, 可以提交, 提交名称, 换行名�
       事件.preventDefault();
       if (操作 === "提交") 事件.currentTarget.form?.requestSubmit();
     }} />
+    </div>
     <div id={提示标识} className="sr-only"><输入快捷键 提交名称={提交名称} 换行名称={换行名称} /></div>
   </>;
 }

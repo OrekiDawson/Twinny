@@ -57,21 +57,31 @@ button.project-row, button.session, button.navigation-item { display: block; wid
 button[aria-pressed="true"], button[aria-current] { background: var(--surface-selected); color: var(--on-surface-selected); }
 button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight: var(--weight-medium); }
 .conversation { flex: 1; position: relative; min-height: 0; background: var(--surface); container-type: inline-size; }
-.conversation:has(> .conversation-content) { overflow: clip; }
-.workspace-empty { width: min(100% - 2 * var(--space-4), 760px); margin: clamp(48px, 18vh, 180px) auto var(--space-8); }
-.workspace-empty h1 { text-align: center; font-size: var(--text-display); font-weight: var(--weight-medium); margin-block-end: var(--space-6); overflow-wrap: anywhere; }
+.conversation:has(> .conversation-content, > .会话工作区) { overflow: clip; }
 .conversation-progress { text-align: center; }
-.assistant-workspace { display: grid; gap: var(--space-5); width: min(100% - 2 * var(--space-4), 820px); margin: clamp(24px, 9vh, 96px) auto var(--space-8); }
+.assistant-workspace { display: grid; gap: var(--space-4); }
 .assistant-history-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); }
-.assistant-workspace h1 { margin: 0; font-size: var(--text-display); font-weight: var(--weight-medium); }
 .assistant-workspace h2 { margin: 0; font-size: var(--text-title); font-weight: var(--weight-medium); }
 .assistant-workspace section > p { margin: var(--space-2) 0; color: var(--on-surface-variant); }
-.assistant-workspace .composer { margin: 0; }
 .assistant-task-list { list-style: none; padding: 0; margin: var(--space-1) 0 0; }
 .assistant-task-list button { display: block; width: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: start; }
 .conversation-content { --lane-width: min(calc(100cqi - clamp(32px, 7cqi, 88px)), 960px); display: flex; flex-direction: column; height: 100%; }
 .conversation-stream { flex: 1; min-height: 0; overflow: auto; padding-block: var(--space-6); scrollbar-gutter: stable both-edges; }
-.conversation-stream > *, .conversation-content > .composer, .chat-goal, .goal-load-error { width: var(--lane-width); max-width: 100%; margin-inline: auto; }
+.conversation-content .conversation-stream > * { width: var(--lane-width); max-width: 100%; margin-inline: auto; }
+.会话工作区 { --lane-width: min(calc(100cqi - clamp(24px, 7cqi, 88px)), 960px);
+  block-size: 100%; min-block-size: 0; min-inline-size: 0; display: grid; grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr) auto; }
+.会话标题栏, .会话输入区, .会话消息内容 { inline-size: var(--lane-width); min-inline-size: 0; margin-inline: auto; }
+.会话标题栏 { min-block-size: 52px; padding-block: var(--space-2); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+.会话标题栏 h1 { flex: 1 1 9rem; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  margin: 0; font-size: var(--text-heading); }
+.会话工作区 > .conversation-stream { overflow-x: hidden; min-inline-size: 0; padding-block: var(--space-2); }
+.会话工作区 > .conversation-stream, .workspace-navigation-scroll, .kody-panel-content { scrollbar-width: thin; }
+.会话消息内容 { overflow-wrap: anywhere; }
+.会话消息内容 pre { max-inline-size: 100%; overflow: auto; }
+.会话输入区:not(:empty) { padding-block: var(--space-2) var(--space-4); }
+.回到最新消息 { display: flex; justify-content: center; margin-block-end: var(--space-1); }
+.回到最新消息 button { background: var(--surface-raised); }
 .conversation-stream h1 { margin-block: 0 var(--space-6); font-size: var(--text-heading); font-weight: var(--weight-medium); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .chat-goal { margin-block: var(--space-1) 0; border-radius: var(--shape-menu); background: var(--surface-raised); }
 .chat-goal summary { display: flex; min-height: 32px; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-3); cursor: pointer; font-size: var(--text-label); }
@@ -119,14 +129,15 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .执行活动 { margin-block: var(--space-1); padding: var(--space-1) var(--space-2); color: var(--on-surface-variant); font-size: var(--text-label); }
 .执行活动 > summary { cursor: pointer; }
 .执行活动标题 { display: inline-flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
+.执行活动摘要 { overflow-wrap: anywhere; color: var(--on-surface); }
 .执行活动 p { margin-block: var(--space-1); overflow-wrap: anywhere; }
 .执行活动 pre { max-block-size: 16rem; padding: var(--space-2); overflow: auto; background: var(--surface-raised);
   border-radius: var(--shape-field); unicode-bidi: plaintext; }
+.执行活动来源 a { color: var(--primary); overflow-wrap: anywhere; }
 .messages li[data-kind="userMessage"] { justify-self: end; max-width: min(87%, 64ch); padding: var(--space-3) var(--space-4); border-radius: var(--shape-composer); background: var(--surface-message); }
 .messages .message { margin-block: var(--space-1) 0; color: var(--on-surface); }
 .message-author, .review-author { font-weight: var(--weight-medium); }
 .composer { display: block; text-align: start; }
-.conversation-content > .composer { margin-block: var(--space-2) var(--space-4); }
 .approval-card { padding: var(--space-4); border-radius: var(--shape-field); background: var(--surface-raised); }
 .approval-card h2 { margin: 0; }
 .approval-card pre { max-block-size: 15rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; unicode-bidi: plaintext; }
@@ -134,9 +145,15 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .approval-card .settings-actions { justify-content: flex-end; }
 .composer-surface { position: relative; background: var(--surface-raised); border: 1px solid var(--outline-variant); border-radius: var(--shape-composer); padding: var(--space-3); }
 .composer-surface:focus-within { border-color: var(--primary); }
-.composer textarea { display: block; resize: none; min-height: 0; max-height: min(28vh, 240px); field-sizing: content; width: 100%; overflow: auto; padding: var(--space-2) 0; border: 0; background: transparent; }
-.composer textarea { min-block-size: 68px; }
-.workspace-empty .composer textarea { min-block-size: 96px; }
+.消息编辑区 { --编辑高度上限: min(27dvh, 14rem); min-inline-size: 0; }
+.消息编辑区 textarea { display: block; resize: none; min-block-size: 3rem; max-block-size: var(--编辑高度上限);
+  field-sizing: content; width: 100%; overflow: auto; padding: var(--space-2) 0; border: 0; background: transparent; }
+@supports not (field-sizing: content) {
+  .消息编辑区 { display: grid; grid-template-columns: minmax(0, 1fr); max-block-size: var(--编辑高度上限); }
+  .消息编辑区::after, .消息编辑区 textarea { grid-area: 1 / 1; min-block-size: 3rem; padding: var(--space-2) 0; }
+  .消息编辑区::after { content: attr(data-measure); visibility: hidden; pointer-events: none; white-space: pre-wrap; overflow-wrap: anywhere; overflow: hidden; }
+  .消息编辑区 textarea { block-size: 100%; }
+}
 .composer textarea::placeholder { color: var(--on-surface-variant); opacity: 1; }
 .composer textarea:focus-visible { outline: 0; }
 .消息提交提示 { display: inline-flex; position: relative; }
@@ -277,7 +294,6 @@ form button { justify-self: start; }
 }
 @media (max-width: 720px) {
   .workspace-navigation { position: absolute; inset: 0 auto 0 0; z-index: 3; width: min(75vw, 290px); max-width: none; min-width: 0; border-inline-end: 1px solid var(--outline-variant); }
-  .workspace-empty { margin-block-start: clamp(40px, 15vh, 100px); }
 }
 select { display: block; max-width: 100%; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
 button:hover:not(:disabled), select:hover:not(:disabled) { background: var(--surface-selected); }
@@ -334,7 +350,7 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   button { transition: none; }
 }
 
-.network-workspace .conversation-stream {
+.network-workspace .会话消息内容 {
   display: grid;
   align-content: start;
   gap: 0.75rem;

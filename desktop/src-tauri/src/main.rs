@@ -536,7 +536,7 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
         if let Some(items) = turn.get("items").and_then(Value::as_array) {
             for item in items {
                 subagent_events.extend(subagents::events(item, id));
-                if let Some(activity) = 会话活动::活动展示::从条目(item, &mut 活动预算) {
+                if let Some(activity) = 会话活动::活动展示::从条目(item, &mut 活动预算, None) {
                     entries.push(HistoryEntry { kind: "activity".into(), text: String::new(), problem: None,
                         attachments: Vec::new(), plan_target: None, activity: Some(activity) });
                     continue;
@@ -778,7 +778,7 @@ fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<Li
                 kind: "subagents", item_id: None, text: None, approval: None, plan: None, subagents, activity: None });
         }
         let mut 余量 = 48 * 1024;
-        if let Some(activity) = 会话活动::活动展示::从条目(条目, &mut 余量) {
+        if let Some(activity) = 会话活动::活动展示::从条目(条目, &mut 余量, Some(method == "item/completed")) {
             let 编号 = 条目["id"].as_str().filter(|编号| !编号.is_empty() && 编号.len() <= 1024)?;
             return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(),
                 kind: "activity", item_id: Some(编号.into()), text: None, approval: None, plan: None,
