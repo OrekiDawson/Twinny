@@ -60,10 +60,19 @@ $输出目录 = [IO.Path]::GetDirectoryName($输出)
 # 发布锁文件继承发布目录的权限。
 $发布锁路径 = Join-Path $输出目录 ('.' + [IO.Path]::GetFileName($输出) + '.publish.lock')
 Add-Type -AssemblyName System.IO.Compression
-# 包一直以只读共享方式打开，验签期间禁止写入或替换，并在同一句柄读取包清单。
-$包流 = [IO.File]::OpenRead($安装包)
+$包快照目录 = Join-Path ([IO.Path]::GetTempPath()) ('twinny-appinstaller-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $包快照目录 | Out-Null
+$包快照 = Join-Path $包快照目录 '输入.msix'
+$包流 = $null
 try {
-    $签名 = Get-AuthenticodeSignature -LiteralPath $安装包
+    # 将输入复制到本次进程独占的目录。验签和清单读取都只访问该快照。
+    $输入流 = [IO.File]::OpenRead($安装包)
+    try {
+        $快照流 = [IO.File]::Open($包快照, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try { $输入流.CopyTo($快照流) } finally { $快照流.Dispose() }
+    } finally { $输入流.Dispose() }
+    $包流 = [IO.File]::OpenRead($包快照)
+    $签名 = Get-AuthenticodeSignature -LiteralPath $包快照
     if ($签名.Status -ne 'Valid') { throw '仅可为通过信任验证的 MSIX 生成更新入口。' }
     $归档 = [IO.Compression.ZipArchive]::new($包流, [IO.Compression.ZipArchiveMode]::Read, $true)
     try {
@@ -137,5 +146,7 @@ try {
         $发布锁.Dispose()
     }
 } finally {
-    $包流.Dispose()
+    if ($包流) { $包流.Dispose() }
+    [IO.File]::Delete($包快照)
+    [IO.Directory]::Delete($包快照目录)
 }
