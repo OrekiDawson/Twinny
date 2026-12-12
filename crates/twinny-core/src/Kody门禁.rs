@@ -12,6 +12,7 @@ use crate::process::ProcessSpec;
 const APP_ID: u64 = 413034;
 const BOT_ID: u64 = 148880201;
 const BOT_LOGIN: &str = "kody-ai[bot]";
+const 审查检查名称: &str = "Kody Code Review";
 const 证据字节上限: u64 = 32 * 1024 * 1024;
 const 查询期限: Duration = Duration::from_secs(25);
 
@@ -112,6 +113,54 @@ fn 官方审查机器人(条目: &Value) -> bool {
         && (条目["performed_via_github_app"].is_null()
             || 条目["performed_via_github_app"]["id"] == APP_ID
                 && 条目["performed_via_github_app"]["slug"] == "kody-ai")
+}
+
+/// Check Runs and Commit Statuses have already been fetched from the exact HEAD endpoint.
+fn 最新审查门禁<'a>(
+    检查: &'a [Value],
+    状态: &'a [Value],
+    头: &str,
+) -> Result<Option<&'a str>, &'static str> {
+    let mut 最新检查: Option<(u64, &Value)> = None;
+    for 项 in 检查
+        .iter()
+        .filter(|项| 项["app"]["id"] == APP_ID && 项["name"] == 审查检查名称)
+    {
+        if 项["head_sha"] != 头 {
+            return Err("changed_review_check_head");
+        }
+        let id = 项["id"].as_u64().ok_or("invalid_review_check")?;
+        if 最新检查.is_none_or(|(旧, _)| id > 旧) {
+            最新检查 = Some((id, 项));
+        }
+    }
+    if let Some((_, 项)) = 最新检查 {
+        return match 项["status"].as_str() {
+            Some("completed") => 项["conclusion"]
+                .as_str()
+                .map(Some)
+                .ok_or("invalid_review_check"),
+            Some("queued" | "in_progress" | "waiting" | "requested" | "pending") => {
+                Ok(Some("pending"))
+            }
+            _ => Err("invalid_review_check"),
+        };
+    }
+
+    // GitHub returns commit statuses newest first. Status objects need not contain "sha".
+    let 最新状态 = 状态.iter().find(|项| {
+        项["creator"]["id"] == BOT_ID
+            && 项["creator"]["login"] == BOT_LOGIN
+            && 项["creator"]["type"] == "Bot"
+            && 项["context"] == 审查检查名称
+    });
+    match 最新状态 {
+        Some(项) => match 项["state"].as_str() {
+            Some(状态 @ ("pending" | "success" | "error" | "failure")) => Ok(Some(状态)),
+            _ => Err("invalid_review_status"),
+        },
+        None => Ok(None),
+    }
 }
 
 fn 问题(正文: &str) -> Option<(&str, &'static str)> {
@@ -302,7 +351,7 @@ async fn 核对完整(
         }
     }
     let 意见: Vec<_> = 问题集.into_values().collect();
-    let 审查检查: Vec<_> = 检查.iter().filter(|项| 项["app"]["id"] == APP_ID).collect();
+    let 门禁状态 = 最新审查门禁(&检查, &状态, 头)?;
     let (轮次, 轮次缺失原因) = match 轮次 {
         Ok(值) if 值["truncated"] == false && 值["runs"].is_array() => (Some(值), None),
         Ok(值) if 值["truncated"] == true => (None, Some("kodus_history_truncated")),
@@ -319,33 +368,17 @@ async fn 核对完整(
     let 未解决 = 当前轮次
         .and_then(|值| 值.pointer("/suggestionsCount/unresolved"))
         .and_then(Value::as_u64);
-    let 官方状态 = 状态.iter().find(|项| {
-        项["creator"]["id"] == BOT_ID
-            && 项["creator"]["type"] == "Bot"
-            && 项["context"] == "Kody Code Review"
-            && 项["sha"] == 头
-    });
-    let 运行中 = 官方状态.is_some_and(|项| 项["state"] == "pending")
-        || 审查检查
-            .iter()
-            .any(|项| matches!(项["status"].as_str(), Some("queued" | "in_progress")));
-    let 有问题 = 官方状态
-        .is_some_and(|项| matches!(项["state"].as_str(), Some("error" | "failure")))
+    let 运行中 = 门禁状态 == Some("pending");
+    let 有问题 = matches!(门禁状态, Some("error" | "failure" | "action_required"))
         || 未解决.is_some_and(|值| 值 > 0)
         || 意见
             .iter()
-            .any(|项| 项["resolution"] != "resolved" && 项["headSha"] == 头)
-        || 审查检查.iter().any(|项| {
-            matches!(
-                项["conclusion"].as_str(),
-                Some("failure" | "action_required")
-            )
-        });
+            .any(|项| 项["resolution"] != "resolved" && 项["headSha"] == 头);
     let 有待归属 = 意见.iter().any(|项| {
         项["rootCommentUnverified"] == true
             || (项["source"] == "comment" && 项["headSha"].is_null())
     });
-    let 已审 = !审查检查.is_empty()
+    let 已审 = 门禁状态.is_some()
         || 轮次
             .as_ref()
             .and_then(|值| 值["runs"].as_array())
@@ -366,9 +399,7 @@ async fn 核对完整(
         && !有待归属
         && !运行中
         && 当前轮次.is_some_and(|项| 项["compareUrl"] == 已审差异)
-        && 审查检查
-            .iter()
-            .any(|项| 项["head_sha"] == 头 && 项["conclusion"] == "success");
+        && 门禁状态 == Some("success");
     let 审查状态 = if 轮次.is_none() {
         "unknown"
     } else if 有问题 {
@@ -401,6 +432,43 @@ async fn 核对完整(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 同一提交只采用最新的官方检查结论() {
+        let 检查 = |id, status, conclusion| {
+            json!({"id":id,"head_sha":"current","app":{"id":APP_ID},
+                "name":审查检查名称,"status":status,"conclusion":conclusion})
+        };
+        let 失败 = 检查(1, "completed", Some("failure"));
+        let 通过 = 检查(2, "completed", Some("success"));
+        let 排队 = 检查(3, "queued", None);
+        assert_eq!(
+            最新审查门禁(&[通过.clone(), 失败.clone()], &[], "current"),
+            Ok(Some("success"))
+        );
+        assert_eq!(
+            最新审查门禁(&[通过, 排队, 失败], &[], "current"),
+            Ok(Some("pending"))
+        );
+        assert_eq!(
+            最新审查门禁(&[检查(4, "completed", Some("success"))], &[], "old"),
+            Err("changed_review_check_head")
+        );
+    }
+
+    #[test]
+    fn 以固定提交接口为准识别无独立提交字段的官方状态() {
+        let 状态 = |id, state| {
+            json!({"id":id,"context":审查检查名称,"state":state,
+            "creator":{"id":BOT_ID,"login":BOT_LOGIN,"type":"Bot"}})
+        };
+        let 最新 = 状态(2, "pending");
+        let 旧 = 状态(1, "success");
+        assert_eq!(
+            最新审查门禁(&[], &[最新, 旧], "current"),
+            Ok(Some("pending"))
+        );
+    }
 
     #[test]
     fn 普通评论必须来自官方审查身份() {
