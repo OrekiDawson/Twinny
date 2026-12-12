@@ -1,17 +1,23 @@
 import type { Parent } from "hast";
-import Markdown from "react-markdown";
+import type { Options } from "react-markdown";
+import { Markdown内容, type Markdown文案 } from "./Markdown内容";
+import messages from "./messages.json";
 import rehypeRaw from "rehype-raw";
 import rehypeSanitize from "rehype-sanitize";
-import { 可打开网页, 外部网页链接 } from "./外部网页链接";
+import { 外部网页链接 } from "./外部网页链接";
 export { 外部网页链接 as ReviewLink };
 
 const allowedReviewHtml = {
   tagNames: [
     "a", "blockquote", "br", "code", "del", "details", "div", "em", "h1", "h2",
-    "h3", "h4", "h5", "h6", "hr", "kbd", "li", "ol", "p", "pre", "s", "span",
+    "h3", "h4", "h5", "h6", "hr", "input", "kbd", "li", "ol", "p", "pre", "s", "span",
     "strong", "summary", "table", "tbody", "td", "th", "thead", "tr", "ul",
   ],
-  attributes: { a: ["href", "title"], code: [["className", /^language-[a-z0-9_+-]+$/i]], ol: ["start"] },
+  attributes: {
+    a: ["href", "title"],
+    code: [["className", /^language-[a-z0-9_+#.-]+$/i, "math-inline", "math-display"]],
+    ol: ["start"], input: [["type", "checkbox"], "checked", ["disabled", true]],
+  },
   protocols: { href: ["https", "http"] },
   strip: ["script", "style", "iframe", "object", "embed", "svg", "math", "form"],
   allowComments: false,
@@ -38,12 +44,12 @@ function removeReviewMetadata() {
   return filter;
 }
 
-export function ReviewMarkdown({ body, source, failed }: { body: string; source?: string | null; failed: string }) {
-  return <div className="review-markdown" dir="auto">
-    <Markdown rehypePlugins={[rehypeRaw, removeReviewMetadata, [rehypeSanitize, allowedReviewHtml]]}
-      urlTransform={value => 可打开网页(value, source)}
-      components={{ a: ({ href, children }) => href ? <外部网页链接 href={href} failed={failed}>{children}</外部网页链接> : <>{children}</> }}>
-      {body}
-    </Markdown>
+const 审查扩展: Options["rehypePlugins"] = [rehypeRaw, removeReviewMetadata, [rehypeSanitize, allowedReviewHtml]];
+
+export function ReviewMarkdown({ body, source, failed, 文案 = messages["en-US"].markdown }: {
+  body: string; source?: string | null; failed: string; 文案?: Markdown文案;
+}) {
+  return <div className="review-markdown">
+    <Markdown内容 正文={body} 文案={文案} 来源={source} 链接失败={failed} 审查扩展={审查扩展} />
   </div>;
 }

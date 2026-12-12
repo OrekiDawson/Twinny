@@ -1,5 +1,6 @@
 use serde::Serialize;
 use serde_json::Value;
+use twinny_core::codex::执行摘要::{命令分类, 命令摘要};
 
 pub(crate) const 单项输出上限: usize = 16 * 1024;
 
@@ -10,6 +11,8 @@ pub(crate) struct 活动展示 {
     status: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<&'static str>,
     label: Option<String>,
     output: Option<String>,
     exit_code: Option<i32>,
@@ -40,61 +43,6 @@ fn 文本(
     *截断 |= 显示.len() < 原文.len();
     *余量 -= 显示.len();
     (!显示.is_empty()).then(|| 显示.to_owned())
-}
-
-fn 命令摘要(条目: &Value) -> Option<String> {
-    let 动作 = 条目["commandActions"]
-        .as_array()
-        .and_then(|动作| 动作.first());
-    if let Some(名称) = 动作.and_then(|动作| 动作["name"].as_str()).filter(|名称| 名称.len() <= 512) {
-        let 名称 = 名称.rsplit(['/', '\\']).next()?.trim();
-        if !名称.is_empty() {
-            return Some(名称.to_owned());
-        }
-    }
-    let 命令 = 动作
-        .and_then(|动作| 动作["command"].as_str())
-        .or_else(|| 条目["command"].as_str())?;
-    let 命令 = &命令[..命令.floor_char_boundary(命令.len().min(512))];
-    let 小写 = 命令.to_ascii_lowercase();
-    let 主体 = if let Some((位置, 参数)) = [" -command ", " -c ", " /c "]
-        .into_iter()
-        .filter_map(|参数| 小写.find(参数).map(|位置| (位置, 参数)))
-        .min_by_key(|(位置, _)| *位置)
-    {
-        &命令[位置 + 参数.len()..]
-    } else {
-        命令
-    };
-    let mut 字段 = 主体
-        .trim_start_matches([' ', '\t', '"', '\'', '&'])
-        .split_whitespace();
-    let 首段 = 字段
-        .next()?
-        .rsplit(['/', '\\'])
-        .next()?
-        .trim_matches(['"', '\'', ';']);
-    if 首段.is_empty()
-        || 首段.len() > 64
-        || !首段
-            .chars()
-            .all(|字| 字.is_alphanumeric() || matches!(字, '.' | '-' | '_'))
-    {
-        return None;
-    }
-    let 子命令 = 字段
-        .next()
-        .map(|值| 值.trim_matches(['"', '\'', ';']))
-        .filter(|值| {
-            matches!(
-                (首段, *值),
-                (
-                    "git",
-                    "status" | "diff" | "log" | "show" | "branch" | "rev-parse"
-                ) | ("cargo" | "pnpm" | "npm", "build" | "check" | "test" | "run")
-            )
-        });
-    Some(子命令.map_or_else(|| 首段.to_owned(), |参数| format!("{首段} {参数}")))
 }
 
 impl 活动展示 {
@@ -130,6 +78,7 @@ impl 活动展示 {
             kind,
             status,
             summary: None,
+            operation: None,
             label: None,
             output: None,
             exit_code: None,
@@ -139,7 +88,9 @@ impl 活动展示 {
         };
         match kind {
             "command" => {
-                展示.summary = 文本(命令摘要(条目).as_deref(), 128, 余量, &mut 展示.truncated);
+                let 摘要 = 命令摘要(条目);
+                展示.operation = 命令分类(条目, 摘要.as_deref());
+                展示.summary = 文本(摘要.as_deref(), 128, 余量, &mut 展示.truncated);
                 展示.label = 文本(条目["command"].as_str(), 4096, 余量, &mut 展示.truncated);
                 展示.output = 文本(
                     条目["aggregatedOutput"].as_str(),
@@ -254,6 +205,7 @@ impl 活动展示 {
             kind: "diff",
             status: "unknown",
             summary: None,
+            operation: None,
             label: None,
             output,
             exit_code: None,

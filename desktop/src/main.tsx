@@ -26,6 +26,7 @@ import { SourceControl } from "./SourceControl";
 import { SubagentPanel } from "./SubagentPanel";
 import { 使用侧栏偏好, 侧栏分隔条 } from "./工作台侧栏";
 import { 按活动分组, 会话活动组 } from "./会话执行活动";
+import { Markdown内容 } from "./Markdown内容";
 import { 会话工作区 } from "./会话工作区";
 import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
@@ -1347,7 +1348,9 @@ function App() {
   const 其他进程正在运行 = turnError === "turnBusy" && !visibleTurn;
   const 当前活动模型 = 本机接收活动 && 本机接收活动.会话 === history?.id
     ? 本机接收活动.模型 : null;
-  const 显示模型 = 其他进程正在运行 ? 当前活动模型 : history?.model_settings ?? null;
+  const 最近模型 = history?.model_settings ?? null;
+  const 显示模型 = 其他进程正在运行 ? 当前活动模型
+    ?? (最近模型 && { ...最近模型, effort: null }) : 最近模型;
   const modelControl = <ComposerModel key={modelContext}
     labels={t.composerModel} disabled={composerBusy || !(history?.can_send ?? canSend)} active={!!history}
     selection={modelSelection} triggerRef={modelTrigger} openSettings={() => openSettings("models")}
@@ -1578,7 +1581,7 @@ function App() {
         </div>
         {!窄窗口 && navigationVisible && <侧栏分隔条 侧栏={左侧栏} 方向="left" 标签={t.resizeNavigation} 保存={保存导航宽度} />}
       </aside>
-      <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
+      <NetworkWorkspace labels={t.networkWorkspace} 执行文案={t.executionActivity} Markdown文案={t.markdown} elevation={t.sessionPermission.elevation}
         visible={networkOpen && settingsPage === null} sidebar={networkSidebar} 换行名称={t.composerNewLine}
         未命名会话={t.sessionUntitled} 档位文案={t.composerModel.efforts} 最新消息={t.latestMessages} />
       {sourceOpen && <SourceControl key={project} directory={project} labels={t.sourceControl}
@@ -1615,7 +1618,7 @@ function App() {
               const entry = 分组.原项;
               return <li key={index} data-kind={entry.kind}>
               {!entry.problem && entry.kind !== "plan" && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
-              {entry.kind !== "plan" && entry.text && <p className="message">{entry.text}</p>}
+              {entry.kind !== "plan" && entry.text && <Markdown内容 正文={entry.text} 文案={t.markdown} />}
               {entry.kind === "plan" && <SessionPlan labels={t.planControl} text={entry.text}
                 revise={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !composerBusy && !turnError ? choosePlanMode : undefined}
                 execute={entry.plan_target && entry.plan_target.turnId === history.executable_plan?.turnId && entry.plan_target.itemId === history.executable_plan.itemId && history.can_send && !composerBusy && !turnError && !goalMode && goal?.status !== "active"
@@ -1657,12 +1660,12 @@ function App() {
             </section>}
             {按活动分组(Object.entries(live.items), ([, 值]) => typeof 值 === "string" ? undefined : 值).map(分组 =>
               "活动" in 分组 ? <会话活动组 key={"activity:" + 分组.开始} 活动={分组.活动} 文案={t.executionActivity} />
-                : <p className="message" key={分组.原项[0]}>{分组.原项[1] as string}</p>)}
+                : <Markdown内容 key={分组.原项[0]} 正文={分组.原项[1] as string} 文案={t.markdown} 流式 />)}
             {turnError === "turnBusy" && !visibleTurn && 本机接收活动?.会话 === history.id
-              && <会话活动列表 活动={本机接收活动.记录} 文案={t.networkWorkspace} />}
+              && <会话活动列表 活动={本机接收活动.记录} 文案={t.networkWorkspace} 执行文案={t.executionActivity} Markdown文案={t.markdown} />}
             {planProgress && <SessionPlan labels={t.planControl} progress={planProgress} running={!!活动轮次} />}
             {planProblem && <p role="alert">{t.planControl[planProblem]}</p>}
-            {turnError && <p role="alert">{t[turnError]}</p>}
+            {turnError && <p role={turnError === "turnBusy" ? "status" : "alert"} className={turnError === "turnBusy" ? "conversation-live" : undefined}>{t[turnError]}</p>}
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
         </会话工作区>}

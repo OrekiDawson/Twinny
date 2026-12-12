@@ -4,10 +4,12 @@ import { createPortal } from "react-dom";
 import { containsComposingInput } from "./composition";
 import { 消息提交提示, 消息输入框 } from "./消息输入框";
 import { 会话工作区 } from "./会话工作区";
+import { 按活动分组, 会话活动组 } from "./会话执行活动";
+import { Markdown内容 } from "./Markdown内容";
 import { 模型显示名称 } from "./ComposerModel";
 import type messages from "./messages.json";
 import { elevationPresentation } from "./platformUx";
-import { 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝, 远端工作区权限,
+import { 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务进行中, 远端任务重试键, 远端访问被拒绝, 远端工作区权限, 远端执行活动,
   type 远端活动页, type 远端活动记录, type 远端任务, type 远端任务页, type 远端任务操作, type 远端任务权限公告 } from "./live";
 
 type Labels = typeof messages["en-US"]["networkWorkspace"];
@@ -44,26 +46,22 @@ function 项目范围键(项目: Project, 会话ID?: string) {
   return JSON.stringify(作用域);
 }
 
-export function 会话活动列表({ 活动, 文案 }: { 活动: 远端活动记录; 文案: Labels }) {
+export function 会话活动列表({ 活动, 文案, 执行文案, Markdown文案 }: {
+  活动: 远端活动记录; 文案: Labels; 执行文案: typeof messages["en-US"]["executionActivity"]; Markdown文案: typeof messages["en-US"]["markdown"];
+}) {
   if (!活动.条目.size) return null;
+  const 分组 = 按活动分组([...活动.条目.entries()], ([, 事件]) => 远端执行活动(事件));
   return <section aria-label={文案.activityTitle}>
-    <h3>{文案.activityTitle}</h3>
-    {活动.缺失 && <p role="status">{文案.activityGap}</p>}
-    <ol className="network-tasks">{[...活动.条目.values()].map(事件 => <li key={事件.kind === "diff" ? "diff" : 事件.itemId ?? 事件.cursor}>
-      {事件.kind === "messageDelta" || 事件.kind === "messageFinal" ? <p className="message" dir="auto">{事件.text}</p>
-        : 事件.kind === "diff" ? <details>
-          <summary>{文案.activity.diff}</summary><pre className="network-output" dir="auto">{事件.text}</pre>
-        </details> : <span>{文案.activity[事件.kind]}{事件.text && <> · {事件.text}</>}
-          {事件.kind === "commandFinished" && 事件.exitCode !== undefined
-            && <> · {文案.activity.exitCode.replace("{code}", String(事件.exitCode))}</>}
-        </span>}
-      {事件.truncated && <p>{文案.activityTruncated}</p>}
-    </li>)}</ol>
+    {活动.缺失 && <p className="conversation-live" role="status">{文案.activityGap}</p>}
+    <ol className="network-tasks network-timeline">{分组.map(组 => "活动" in 组
+      ? <li key={组.开始}><会话活动组 活动={组.活动} 文案={执行文案} /></li>
+      : <li key={组.原项[0]}><Markdown内容 正文={组.原项[1].text} 文案={Markdown文案} 流式={组.原项[1].kind === "messageDelta"} />
+        {组.原项[1].truncated && <small>{文案.activityTruncated}</small>}</li>)}</ol>
   </section>;
 }
 
-export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换行名称, 未命名会话, 档位文案, 最新消息 }: {
-  labels: Labels; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null; 换行名称: string;
+export function NetworkWorkspace({ labels: t, 执行文案, Markdown文案, elevation, visible, sidebar, 换行名称, 未命名会话, 档位文案, 最新消息 }: {
+  labels: Labels; Markdown文案: typeof messages["en-US"]["markdown"]; 执行文案: typeof messages["en-US"]["executionActivity"]; elevation: ElevationLabels; visible: boolean; sidebar: HTMLElement | null; 换行名称: string;
   未命名会话: string; 档位文案: Readonly<Record<string, string>>; 最新消息: string;
 }) {
   const [projects, setProjects] = useState<Project[]>([]);
@@ -471,6 +469,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   const 主要操作名称 = 主要操作 === "steer" ? t.steer : 主要操作 === "queue" ? t.queue : t.send;
   const 可提交 = 操作可用 && !busy && !!prompt.trim() && !!tasks && !等待回执;
   const runtime = 目录不可读 || connections.failed ? null : 当前项目?.runtimeSelection;
+  const 远端模型 = runtime && [模型显示名称(runtime.model), 档位文案[runtime.reasoningEffort]].filter(Boolean).join(" · ");
   const 会话更新 = useMemo(() => [timeline, output], [timeline, output]);
   const 远程输入 = selection && session && 当前可运行 && !任务不可读 && <form className="composer" onSubmit={event => {
         event.preventDefault();
@@ -489,6 +488,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
                 void act(() => send(selection, session, prompt.trim(), "steer", 活动轮次));
               }
             }}>{t.steer}</button>}
+          {远端模型 && <span className="network-composer-model" dir="auto">{远端模型}</span>}
           <消息提交提示 提交名称={主要操作 ? 主要操作名称 : undefined} 换行名称={换行名称}>
             <button className="primary-button" disabled={!可提交 || !主要操作}>{主要操作名称}</button>
           </消息提交提示>
@@ -522,7 +522,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
           </button>
         </li>)}</ul>}
       {!目录不可读 && sessions && <ul className="chat-list">{sessions.sessions.map(item =>
-        <li key={item.id}><button type="button" className="session" disabled={busy} title={item.id}
+        <li key={item.id}><button type="button" className="session" disabled={busy} title={item.title || 未命名会话}
           aria-current={item.id === session?.id ? "true" : undefined}
           onClick={() => selectSession(item)}>{item.title || 未命名会话}</button></li>)}</ul>}
       {当前项目 && !目录不可读 && sessions?.nextCursor && <button type="button" className="quiet-button"
@@ -553,7 +553,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         {selection && !目录不可读 && <>
           <h2>{projectName(selection)} · {selection.device.name}</h2>
           {!当前项目 && <p role="status">{t.statusUnavailable}</p>}
-          {runtime && <details className="settings-disclosure">
+          {runtime && !远程输入 && <details className="settings-disclosure">
             <summary dir="auto">{模型显示名称(runtime.model)}{Object.hasOwn(档位文案, runtime.reasoningEffort)
               ? " · " + 档位文案[runtime.reasoningEffort] : ""}</summary>
             <p>{t.runtimeProvider} <code>{runtime.provider}</code></p>
@@ -589,9 +589,9 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
           })}</ul>}
           {activityUnavailable && 当前可读取活动 && !任务不可读 && <p role="status">{isExecuting ? t.activityUnavailable : t.activityReplayUnavailable}</p>}
           {当前可读取活动 && !任务不可读 && timeline && timeline.范围 === 活动范围
-            && <会话活动列表 活动={timeline} 文案={t} />}
+            && <会话活动列表 活动={timeline} 文案={t} 执行文案={执行文案} Markdown文案={Markdown文案} />}
           {!任务不可读 && output && <>
-            <pre className="network-output" dir="auto">{output.text}</pre>
+            <Markdown内容 正文={output.text} 文案={Markdown文案} />
             {output.nextOffset !== null && <button type="button" className="quiet-button" disabled={busy || !当前可运行}
               onClick={() => void act(() => loadOutput(selection, session, output.requestId, output.nextOffset ?? 0))}>{t.more}</button>}
           </>}

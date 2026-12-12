@@ -129,6 +129,7 @@ button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight:
 .执行活动 { margin-block: var(--space-1); padding: var(--space-1) var(--space-2); color: var(--on-surface-variant); font-size: var(--text-label); }
 .执行活动 > summary { cursor: pointer; }
 .执行活动标题 { display: inline-flex; flex-wrap: wrap; gap: var(--space-1) var(--space-2); align-items: baseline; }
+.执行活动异常 { color: var(--error); }
 .执行活动摘要 { overflow-wrap: anywhere; color: var(--on-surface); }
 .执行活动 p { margin-block: var(--space-1); overflow-wrap: anywhere; }
 .执行活动 pre { max-block-size: 16rem; padding: var(--space-2); overflow: auto; background: var(--surface-raised);
@@ -247,11 +248,39 @@ button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding
 .review-chip:is([data-severity="critical"], [data-severity="high"]) { background: var(--error-container); color: var(--on-error-container); }
 .review-location { color: var(--on-surface-variant); }
 .review-markdown a, .review-target a, .review-findings a { color: var(--primary); }
-.review-markdown pre { overflow: auto; background: var(--surface); border-radius: var(--shape-menu); padding: var(--space-2); }
-.review-markdown pre code { white-space: pre; }
-.review-markdown table { display: block; overflow-x: auto; max-width: 100%; }
-.review-markdown th, .review-markdown td { border: 1px solid var(--outline-variant); padding: var(--space-1); }
-.review-markdown :where(h1,h2,h3,h4,h5,h6) { font-size: var(--text-title); }
+.markdown-content { min-inline-size: 0; max-inline-size: 100%; overflow-wrap: anywhere; line-height: 1.55; }
+.markdown-content > :first-child { margin-block-start: 0; }
+.markdown-content > :last-child { margin-block-end: 0; }
+.markdown-content :where(h1, h2, h3, h4, h5, h6) { margin-block: 1.1em 0.4em; line-height: 1.25; font-weight: 650; }
+.markdown-content h1 { font-size: 1.45em; }
+.markdown-content h2 { font-size: 1.25em; }
+.markdown-content h3 { font-size: 1.12em; }
+.markdown-content :where(h4, h5, h6) { font-size: 1em; }
+.markdown-content :where(p, blockquote, ul, ol, .markdown-table, .markdown-code-block) { margin-block: 0.65em; }
+.markdown-content :where(ol, ul) { padding-inline-start: 1.55em; }
+.markdown-content li { padding: 0; max-inline-size: none; }
+.markdown-content .task-list-item { list-style: none; }
+.markdown-content .task-list-item input { accent-color: var(--primary); margin-inline: -1.25em 0.4em; }
+.markdown-content blockquote { border-inline-start: 2px solid var(--outline-variant); padding-inline-start: var(--space-3); margin-inline: 0; color: var(--on-surface-variant); }
+.markdown-content hr { border: 0; border-block-start: 1px solid var(--outline-variant); margin-block: 1em; }
+.markdown-content a { color: var(--primary); }
+.markdown-content img { max-inline-size: 100%; block-size: auto; }
+.markdown-content :not(pre) > code { background: var(--surface-raised); border-radius: 0.25rem; padding: 0.07em 0.3em; font-size: 0.94em; }
+.markdown-table, .markdown-content .katex-display { max-inline-size: 100%; overflow-x: auto; }
+.markdown-table table { border-collapse: collapse; }
+.markdown-table :where(th, td) { padding: var(--space-2) var(--space-3); border-block-end: 1px solid var(--outline-variant); }
+.markdown-table th { text-align: start; }
+.markdown-code-block { margin-inline: 0; background: var(--surface-raised); border-radius: var(--shape-menu); min-inline-size: 0; overflow: hidden; }
+.markdown-code-block figcaption { padding: var(--space-1) var(--space-3); display: flex; justify-content: space-between; align-items: center; gap: var(--space-2); color: var(--on-surface-variant); font-size: var(--text-label); }
+.markdown-code-block details > summary, .markdown-code-block > small { padding: var(--space-2) var(--space-3); }
+.markdown-content pre { overflow-x: auto; margin: 0; padding: var(--space-3); white-space: pre; overflow-wrap: normal; tab-size: 4; }
+.markdown-content pre code { font-size: 0.9em; }
+.markdown-content :where(.hljs-keyword, .hljs-selector-tag, .hljs-literal) { color: var(--primary); }
+.markdown-content :where(.hljs-string, .hljs-regexp, .hljs-addition) { color: var(--tertiary); }
+.markdown-content :where(.hljs-title, .hljs-type, .hljs-number, .hljs-attr, .hljs-built_in) { color: var(--secondary); }
+.markdown-content :where(.hljs-comment, .hljs-quote) { color: var(--on-surface-variant); }
+.markdown-content .hljs-deletion { color: var(--error); }
+.messages > li[data-kind="userMessage"] .markdown-content > p { white-space: pre-wrap; }
 .kody-panel form { gap: var(--space-2); }
 .kody-panel form :is(input, select) { min-height: 36px; padding: var(--space-2); width: 100%; }
 .kody-panel label select { margin-block-start: var(--space-1); }
@@ -370,6 +399,10 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   padding: 0;
   list-style: none;
 }
+
+.network-tasks.network-timeline { gap: var(--space-1); }
+.network-tasks.network-timeline > li { display: block; }
+.network-composer-model { margin-inline-start: auto; color: var(--on-surface-variant); font-size: var(--text-label); }
 
 .network-output {
   white-space: pre-wrap;

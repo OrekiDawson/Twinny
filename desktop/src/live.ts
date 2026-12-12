@@ -7,6 +7,7 @@ export type 执行活动 = {
   status: "running" | "completed" | "failed" | "declined" | "unknown";
   label: string | null; output: string | null; exitCode: number | null;
   summary?: string;
+  operation?: "read" | "searchCode" | "listFiles" | "test";
   files: { path: string; diff: string | null }[];
   sources?: { url: string; title: string }[];
   truncated: boolean;
@@ -55,13 +56,28 @@ export function 远端工作区权限(公告: 远端任务权限公告 | undefin
 type 远端活动类型 = "messageDelta" | "messageFinal" | "commandStarted" | "commandFinished"
   | "fileChangeStarted" | "fileChangeFinished" | "toolStarted" | "toolFinished" | "diff";
 export type 远端活动页 = {
-  events: { cursor: number; text: string; kind: 远端活动类型; itemId: string | null; truncated: boolean; exitCode?: number }[];
+  events: { cursor: number; text: string; kind: 远端活动类型; itemId: string | null; truncated: boolean; exitCode?: number;
+    operation?: 执行活动["operation"]; status?: "completed" | "failed" | "declined" }[];
   nextCursor: number; hasMore: boolean; lost: boolean;
 };
 export type 远端活动记录 = {
   范围: string; 游标: number; 缺失: boolean; 条目: Map<string, 远端活动页["events"][number]>;
   待衔接: Set<string>;
 };
+
+export function 远端执行活动(事件: 远端活动页["events"][number]): 执行活动 | undefined {
+  if (事件.kind === "messageDelta" || 事件.kind === "messageFinal") return undefined;
+  const kind = 事件.kind === "diff" ? "diff" : 事件.kind.startsWith("command") ? "command"
+    : 事件.kind.startsWith("fileChange") ? "files" : "tool";
+  const exitCode = 事件.exitCode ?? null;
+  const status = 事件.kind.endsWith("Started") ? "running"
+    : 事件.status === "declined" ? "declined"
+    : 事件.status === "failed" || (exitCode !== null && exitCode !== 0) ? "failed"
+    : 事件.status === "completed" || exitCode === 0 ? "completed" : "unknown";
+  return { kind, status, summary: kind === "diff" ? undefined : 事件.text || undefined,
+    operation: 事件.operation, label: null, output: kind === "diff" ? 事件.text : null,
+    files: [], exitCode, truncated: 事件.truncated };
+}
 
 export function 合并远端活动(上次: 远端活动记录, 页: 远端活动页): 远端活动记录 {
   const 条目 = new Map(上次.条目);

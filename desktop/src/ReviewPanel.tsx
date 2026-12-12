@@ -24,7 +24,7 @@ const 审查证据 = memo(function 审查证据({ item, labels }: { item: Findin
     <summary>{labels.reviewEvidence}</summary>
     {已展开 && <>
       {item.bodyOmitted ? <p>{labels.reviewBodyOmitted}</p> : item.body &&
-        <审查正文 body={item.body} source={item.url} failed={labels.reviewLinkFailed} />}
+        <审查正文 body={item.body} source={item.url} failed={labels.reviewLinkFailed} 文案={labels.markdown} />}
       <p>{labels.reviewFindingId} · {item.id}</p>
       {item.threadId && <p>{labels.reviewThreadId} · {item.threadId}</p>}
       <p>{labels.reviewFindingCommit} · {item.commitSha || labels.reviewUnknown}</p>
@@ -213,7 +213,7 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
               {item.type && <span className="review-chip">{reviewField(item.type, locale)}</span>}
               <small>{reviewField(item.status, locale)} · {item.author || t.reviewUnknown}</small>
             </div>
-            {item.summary && <审查正文 body={item.summary} source={item.url} failed={t.reviewLinkFailed} />}
+            {item.summary && <审查正文 body={item.summary} source={item.url} failed={t.reviewLinkFailed} 文案={t.markdown} />}
             <审查证据 item={item} labels={t} />
           </li>;
         })}</ul>

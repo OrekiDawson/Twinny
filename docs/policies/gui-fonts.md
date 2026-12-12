@@ -6,7 +6,7 @@
 
 - MiSans Variable SC、TC、Latin 和 L3 来自小米 [MiSans Global 官方下载页](https://hyperos.mi.com/font/download)。已核对各变体在同一官方项目的下载清单及 [MiSans 字体知识产权许可协议](https://hyperos.mi.com/font-download/MiSans%E5%AD%97%E4%BD%93%E7%9F%A5%E8%AF%86%E4%BA%A7%E6%9D%83%E8%AE%B8%E5%8F%AF%E5%8D%8F%E8%AE%AE.pdf)。L3 官方字体仅提供常规字重。
 - 应用内嵌小米官方原始字节，在「关于 Twinny」署名，随应用保留字体内部版权信息及完整许可。协议第二节第 2 项限制改编，第 3 项限制单独对外分发并允许发行使用字体创作的应用，第 4 项要求所有副本保留版权和协议。由同一许可使用者控制的私有构建资源用于内部存储与构建，访问范围不向第三方扩大。原字体、归档及许可材料不作为独立公开下载、公开缓存或 CI 工件。Twinny 的开源许可证不适用于 MiSans。
-- 适用地区字形按语言标记选择。MiSans L3 提供生僻汉字，日文、韩文和缺字由 Noto Sans CJK 的适用变体补齐。代码块、终端及 Diff 以 JetBrains Mono 为首选，并显式使用 MiSans 和 Noto Sans CJK 提供中文无衬线回退。功能图标使用 Material Symbols Rounded。分别保留 SIL OFL 1.1 和 Apache 2.0 授权。系统原生控件及 macOS 整组快捷键使用系统字体；macOS 快捷键使用统一系统回退（-apple-system、BlinkMacSystemFont、system-ui、sans-serif），不得逐符号混入 MiSans。普通 GUI、表单、Markdown 及中文代码回退不得落入宋体等意外衬线字体；保留用户明确指定的内容样式。实际用 WebView 检查字形与资源加载，不仅检查 CSS 声明。
+- 适用地区字形按语言标记选择。MiSans L3 提供生僻汉字，日文、韩文和缺字由 Noto Sans CJK 的适用变体补齐。代码块、终端及 Diff 以 JetBrains Mono 为首选，并显式使用 MiSans 和 Noto Sans CJK 提供中文无衬线回退。公式使用随 KaTeX 发行的数学字体，并随包保留 KaTeX 许可。功能图标使用 Material Symbols Rounded。分别保留 SIL OFL 1.1 和 Apache 2.0 授权。系统原生控件及 macOS 整组快捷键使用系统字体；macOS 快捷键使用统一系统回退（-apple-system、BlinkMacSystemFont、system-ui、sans-serif），不得逐符号混入 MiSans。普通 GUI、表单、Markdown 及中文代码回退不得落入宋体等意外衬线字体；保留用户明确指定的内容样式。实际用 WebView 检查字形与资源加载，不仅检查 CSS 声明。
 
 ## 构建
 

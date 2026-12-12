@@ -12,7 +12,11 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
-use crate::{agent_lan_turn::合法轮次, agent_link::规范会话标识};
+use crate::{
+    agent_lan_turn::合法轮次,
+    agent_link::规范会话标识,
+    codex::执行摘要::{命令分类, 命令摘要},
+};
 
 #[cfg(any(unix, test))]
 use std::io::Write;
@@ -342,6 +346,10 @@ struct Event {
     truncated: bool,
     #[serde(rename = "exitCode", skip_serializing_if = "Option::is_none")]
     退出码: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    operation: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -424,7 +432,15 @@ impl Activity {
                     ),
                     _ => return,
                 };
-                let (text, truncated) = preview(label);
+                let (摘要, 分类) = if kind.starts_with("command") {
+                    let 摘要 = 命令摘要(item);
+                    let 分类 = 命令分类(item, 摘要.as_deref());
+                    (摘要, 分类)
+                } else {
+                    (None, None)
+                };
+                // Agent Link shares a bounded action summary.
+                let (text, truncated) = preview(摘要.as_deref().unwrap_or(label));
                 let 退出码 = if kind == "commandFinished" {
                     item["exitCode"]
                         .as_i64()
@@ -432,7 +448,14 @@ impl Activity {
                 } else {
                     None
                 };
-                self.add(kind, Some(id), text, truncated, 退出码);
+                let 事件 = self.add(kind, Some(id), text, truncated, 退出码);
+                事件.operation = 分类;
+                事件.status = match item["status"].as_str() {
+                    Some("completed") => Some("completed"),
+                    Some("failed") => Some("failed"),
+                    Some("declined") => Some("declined"),
+                    _ => None,
+                };
             }
             Some("turn/diff/updated") => {
                 if let Some(diff) = params["diff"].as_str() {
@@ -451,7 +474,7 @@ impl Activity {
         text: String,
         truncated: bool,
         退出码: Option<i32>,
-    ) {
+    ) -> &mut Event {
         self.cursor += 1;
         if self.events.len() == MAX_EVENTS {
             self.events.pop_front();
@@ -463,7 +486,10 @@ impl Activity {
             text,
             truncated,
             退出码,
+            operation: None,
+            status: None,
         });
+        self.events.back_mut().expect("just appended activity")
     }
 
     pub(crate) fn 本机快照(
@@ -552,6 +578,18 @@ fn 校验事件页(活动页: &Value, 此前游标: u64, 上限: usize) -> bool 
                 .as_str()
                 .is_some_and(|text| text.chars().count() <= MAX_TEXT_CHARS)
             || !event["truncated"].is_boolean()
+            || event.get("operation").is_some_and(|值| {
+                !matches!(
+                    值.as_str(),
+                    Some("read" | "searchCode" | "listFiles" | "test")
+                ) || !matches!(
+                    event["kind"].as_str(),
+                    Some("commandStarted" | "commandFinished")
+                )
+            })
+            || event
+                .get("status")
+                .is_some_and(|值| !matches!(值.as_str(), Some("completed" | "failed" | "declined")))
             || !(event["itemId"].is_null() || item_id(&event["itemId"]).is_some())
             || event.get("exitCode").is_some_and(|值| {
                 event["kind"] != "commandFinished"

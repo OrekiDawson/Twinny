@@ -371,7 +371,10 @@
     "send": "Send",
     "composerNewLine": "New line",
     "latestMessages": "Jump to latest messages",
+    "markdown": { "code": "Code", "copy": "Copy", "copied": "Copied", "copyFailed": "Couldn’t copy the code.",
+      "expand": "Show {count} lines", "image": "Open image", "linkFailed": "Couldn’t open the link." },
     "executionActivity": {
+      "operations": { "read": "Read file", "searchCode": "Search code", "listFiles": "List files", "test": "Run tests" },
       "kinds": { "command": "Command", "files": "File changes", "tool": "Tool", "diff": "View diff", "search": "Web search", "webPage": "Read web page" },
       "groupCount": "{count} activities",
       "issueCount": "{count} failed or declined",
@@ -1124,7 +1127,10 @@
     "send": "发送",
     "composerNewLine": "换行",
     "latestMessages": "查看最新消息",
+    "markdown": { "code": "代码", "copy": "复制", "copied": "已复制", "copyFailed": "无法复制代码。",
+      "expand": "展开 {count} 行", "image": "打开图片", "linkFailed": "无法打开链接。" },
     "executionActivity": {
+      "operations": { "read": "读取文件", "searchCode": "搜索代码", "listFiles": "列出文件", "test": "运行测试" },
       "kinds": { "command": "命令", "files": "文件改动", "tool": "工具调用", "diff": "查看差异", "search": "联网搜索", "webPage": "读取网页" },
       "groupCount": "{count} 项执行活动",
       "issueCount": "{count} 项失败或已拒绝",
