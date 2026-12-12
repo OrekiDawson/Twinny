@@ -12,7 +12,7 @@ import type messages from "./messages.json";
 import { AboutSettings } from "./AboutSettings";
 import { NativeSudoDiagnostics } from "./NativeSudoDiagnostics";
 import { NetworkSettings } from "./NetworkSettings";
-import { SettingsSelect } from "./SettingsSelect";
+import { SettingsSelect, type SettingsOption } from "./SettingsSelect";
 import { Windows会话沙箱 } from "./Windows会话沙箱";
 
 type Labels = typeof messages["en-US"];
@@ -116,7 +116,7 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
   </>;
 }
 
-type 助理权限 = "fullAccess" | "workspaceWrite" | "readOnly";
+type 助理权限 = "fullAccess" | "workspaceWrite" | "autoReview" | "readOnly";
 type 权限快照 = { current: 助理权限; default: 助理权限 };
 
 type 配置域条目 = { id: string; createdAt: number | null; sessions: number | null };
@@ -252,9 +252,9 @@ function 会话导入设置({ labels }: { labels: Labels["sessionImport"] }) {
   </div>;
 }
 
-export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels, platform, onSandboxReady }: {
+export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels, platform, onSandboxReady, 权限选项, 打开提权配置 }: {
   page: SettingsPage; selectPage: (page: SettingsPage) => void; close: () => void;
-  appearance: ThemeState | null; unavailable: boolean; labels: Labels; platform: DesktopPlatform;
+  appearance: ThemeState | null; unavailable: boolean; labels: Labels; platform: DesktopPlatform; 权限选项: SettingsOption[]; 打开提权配置: () => void;
   onSandboxReady: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
@@ -406,15 +406,14 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
             <small id="new-chat-permission-description" className="settings-path">{labels.sessionPermission.defaultNotice}</small>
           </div>
           <div className="setting-controls">
-            <SettingsSelect id="new-chat-permission" label={labels.sessionPermission.defaultTitle}
+            <SettingsSelect id="new-chat-permission" label={labels.sessionPermission.defaultTitle} menuTitle={labels.sessionPermission.approvalTitle}
               description="new-chat-permission-description" disabled={!appearance || saving}
-              value={appearance?.newChatPermission ?? ""}
-              options={[
-                { value: "workspaceWrite", label: labels.sessionPermission.workspaceWrite },
-                { value: "readOnly", label: labels.sessionPermission.readOnly },
-                { value: "fullAccess", label: labels.sessionPermission.fullAccess },
-              ]}
-              onChange={value => void updateSettings("set_new_chat_permission", { permission: value })} />
+              value={appearance?.newChatPermission ?? ""} currentLabel={labels.sessionPermission.readOnly}
+              options={权限选项}
+              onChange={value => {
+                if (value === "administrator") 打开提权配置();
+                else void updateSettings("set_new_chat_permission", { permission: value });
+              }} />
             <ResetSettingButton label={labels.appearance.reset} setting={labels.sessionPermission.defaultTitle}
               atDefault={appearance?.newChatPermission === appearance?.defaultNewChatPermission} disabled={!appearance || saving}
               onReset={() => appearance && void updateSettings("set_new_chat_permission", { permission: appearance.defaultNewChatPermission })} />

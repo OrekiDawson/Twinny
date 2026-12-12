@@ -4,7 +4,7 @@ export function desktopPlatform(value: string): DesktopPlatform {
   return value === "windows" || value === "linux" || value === "macos" ? value : "other";
 }
 
-export const sessionPermissionModes = ["readOnly", "workspaceWrite", "fullAccess", "administrator"] as const;
+export const sessionPermissionModes = ["workspaceWrite", "autoReview", "fullAccess", "administrator"] as const;
 export type SessionPermissionMode = typeof sessionPermissionModes[number];
 
 export function elevationPresentation(

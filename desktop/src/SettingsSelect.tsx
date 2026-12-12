@@ -1,12 +1,13 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Icon } from "./Icon";
+import { Icon, type SymbolName } from "./Icon";
 import { isCompositionKey } from "./composition";
 
-type Option = { value: string; label: string; disabled?: boolean };
+export type SettingsOption = { value: string; label: string; disabled?: boolean; summary?: string;
+  icon?: SymbolName; tone?: "caution" | "danger" };
 
-export function SettingsSelect({ id, label, value, options, disabled, description, onChange }: {
-  id: string; label: string; value: string; options: Option[]; disabled?: boolean;
-  description?: string; onChange: (value: string) => void;
+export function SettingsSelect({ id, label, value, options, disabled, description, currentLabel, menuTitle, onChange }: {
+  id: string; label: string; value: string; options: SettingsOption[]; disabled?: boolean;
+  description?: string; currentLabel?: string; menuTitle?: string; onChange: (value: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -14,6 +15,7 @@ export function SettingsSelect({ id, label, value, options, disabled, descriptio
   const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
   const selected = options.find(option => option.value === value);
+  const text = selected?.label ?? (value ? currentLabel : undefined);
 
   useEffect(() => {
     if (!open) return;
@@ -63,15 +65,19 @@ export function SettingsSelect({ id, label, value, options, disabled, descriptio
     }}>
     <button ref={trigger} id={id} className="settings-select-trigger" type="button" disabled={disabled}
       aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined}
-      aria-label={[label, selected?.label].filter(Boolean).join(" · ")} aria-describedby={description}
+      aria-label={[label, text].filter(Boolean).join(" · ")} aria-describedby={description}
       onClick={() => setOpen(!open)}>
-      <span className="button-label">{selected?.label}</span><Icon name="expand" />
+      <span className="button-label">{text}</span><Icon name="expand" />
     </button>
-    {open && !disabled && <div ref={menu} id={menuId} role="listbox" aria-label={label} className="settings-select-list">
+    {open && !disabled && <div ref={menu} id={menuId} role="listbox" aria-label={menuTitle ?? label} className="settings-select-list">
+      {menuTitle && <div className="settings-select-heading" aria-hidden="true">{menuTitle}</div>}
       {options.map(option => <button key={option.value} type="button" role="option" tabIndex={-1}
         aria-selected={option.value === value} disabled={option.disabled} className="quiet-button"
+        data-tone={option.tone}
         onClick={() => { close(); if (option.value !== value) onChange(option.value); }}>
-        <span className="button-label">{option.label}</span>
+        {option.icon && <Icon name={option.icon} />}
+        <span className="settings-option-label">{option.label}{option.summary && <small>{option.summary}</small>}</span>
+        {option.icon && option.value === value && <Icon name="checkCircle" />}
       </button>)}
     </div>}
   </div>;

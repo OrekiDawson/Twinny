@@ -32,7 +32,7 @@
 - 操作系统特权按[会话权限](docs/policies/runtime-interactions.md#会话权限)显式授权、隔离并可撤销。
 - 保护凭据与作用域。跨设备、跨 Provider 或备份的数据外发按明确授权；维护人员权限、高风险操作和费用沿用现有边界。详见 [Provider 和安全](docs/policies/供应商认证与安全规则.md)。
 
-- 只提供只读、工作区访问、完全访问（当前用户）和提升系统权限四种会话权限，默认由 Twinny 自身决定，禁止跟随外部 Codex 设置；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows 原生 Sudo 内联优先及 Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
+- 会话菜单按请求批准、帮我批准、完全访问权限和系统级提权组织，保留任务的只读约束，默认由 Twinny 自身决定，禁止跟随外部 Codex 设置；系统提权与 Agent 沙箱分离，普通 GUI 不提权，默认不自动授予管理员权限。授权凭据、Linux/macOS 首次自绘引导、Windows 原生 Sudo 内联优先及 Rust 特权桥、隔离与撤销遵循[会话权限](docs/policies/runtime-interactions.md#会话权限)。
 
 ## 测试与真实验收
 

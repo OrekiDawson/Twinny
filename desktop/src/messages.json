@@ -41,9 +41,17 @@
       "unconfirmed": "Permissions are unconfirmed. Select a mode again before sending.",
       "defaultTitle": "New session permissions",
       "defaultNotice": "Applies when creating a project session. Existing sessions keep their permissions.",
-      "workspaceWrite": "Workspace access",
+      "workspaceWrite": "Ask for approval",
+      "autoReview": "Approve for me",
+      "approvalTitle": "How should Twinny approve actions?",
+      "modeDetails": {
+        "workspaceWrite": "Ask before editing files outside the workspace or using the internet.",
+        "autoReview": "Codex reviews restricted actions. Supported risk decisions use the built-in reviewer.",
+        "fullAccess": "Use the internet and files accessible to your current system user.",
+        "administrator": "Run with elevated privileges after system authorization."
+      },
       "readOnly": "Read only",
-      "fullAccess": "Full access (current user)",
+      "fullAccess": "Full access",
       "elevation": {
         "windows": "Run as administrator",
         "linux": "Run as root",
@@ -806,9 +814,17 @@
       "unconfirmed": "权限尚未确认。请重新选择后再发送。",
       "defaultTitle": "新会话权限",
       "defaultNotice": "创建项目会话时使用的权限模式。已有会话的权限保持不变。",
-      "workspaceWrite": "工作区访问",
+      "workspaceWrite": "请求批准",
+      "autoReview": "帮我批准",
+      "approvalTitle": "应如何批准 Twinny 的操作？",
+      "modeDetails": {
+        "workspaceWrite": "编辑工作区外的文件或使用互联网前询问。",
+        "autoReview": "由 Codex 内置审查处理受限操作。",
+        "fullAccess": "可使用互联网及当前系统用户有权访问的文件。",
+        "administrator": "通过系统授权后，以提升的权限运行。"
+      },
       "readOnly": "只读",
-      "fullAccess": "完全访问（当前用户）",
+      "fullAccess": "完全访问权限",
       "elevation": {
         "windows": "以管理员身份运行",
         "linux": "以 root 身份运行",

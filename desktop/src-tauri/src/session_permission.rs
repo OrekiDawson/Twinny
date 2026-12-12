@@ -129,6 +129,10 @@ fn matches_settings(event: &Value, id: &str, requested: &Value) -> Option<bool> 
     Some(
         policy["type"] == expected["type"]
             && actual["approvalPolicy"] == requested["approvalPolicy"]
+            && twinny_core::personal_workspace::核验审批方式(
+                &actual["approvalsReviewer"],
+                requested["approvalsReviewer"].as_str().unwrap_or("user"),
+            )
             && (!workspace
                 || (policy["networkAccess"] == json!(false)
                     && workspace_root_matches(
@@ -170,6 +174,13 @@ mod tests {
             "threadId":"target","threadSettings":expected.clone()
         }});
         event["params"]["threadSettings"]["cwd"] = json!("/project");
+        let mut 自动审批 = expected.clone();
+        自动审批["approvalsReviewer"] = json!("auto_review");
+        assert_eq!(matches_settings(&event, "target", &自动审批), Some(false));
+        event["params"]["threadSettings"]["approvalsReviewer"] = json!("guardian_subagent");
+        assert_eq!(matches_settings(&event, "target", &自动审批), Some(true));
+        assert_eq!(matches_settings(&event, "target", &expected), Some(false));
+        event["params"]["threadSettings"]["approvalsReviewer"] = json!("user");
         assert_eq!(matches_settings(&event, "other", &expected), None);
         assert_eq!(matches_settings(&event, "target", &expected), Some(true));
         event["params"]["threadSettings"]["sandboxPolicy"]["networkAccess"] = json!(true);

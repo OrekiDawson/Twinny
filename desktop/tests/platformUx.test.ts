@@ -22,7 +22,7 @@ test("integrated menu shortcuts preserve composition-related modifier combinatio
 test("权限选项使用执行设备的术语及授权路径", () => {
   const 文案 = { windows: "以管理员身份运行", linux: "以 root 身份运行",
     macos: "以管理员权限运行", other: "以提升的权限运行" };
-  assert.deepEqual(sessionPermissionModes, ["readOnly", "workspaceWrite", "fullAccess", "administrator"]);
+  assert.deepEqual(sessionPermissionModes, ["workspaceWrite", "autoReview", "fullAccess", "administrator"]);
   assert.deepEqual(elevationPresentation("windows", 文案), { label: 文案.windows, setup: "windowsSudo" });
   assert.deepEqual(elevationPresentation("linux", 文案), { label: 文案.linux, setup: "unix" });
   assert.deepEqual(elevationPresentation("macos", 文案), { label: 文案.macos, setup: "unix" });

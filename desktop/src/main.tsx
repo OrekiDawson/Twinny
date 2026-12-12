@@ -1401,14 +1401,19 @@ function App() {
   const 权限选项 = sessionPermissionModes.map(权限 => ({
     value: 权限,
     label: 权限 === "administrator" ? 提权界面.label : t.sessionPermission[权限],
+    summary: t.sessionPermission.modeDetails[权限],
+    icon: 权限 === "autoReview" ? "assistant" as const : 权限 === "workspaceWrite" ? "plan" as const
+      : 权限 === "administrator" ? "settings" as const : "openProject" as const,
+    tone: 权限 === "administrator" ? "danger" as const : 权限 === "fullAccess" ? "caution" as const : undefined,
   }));
   const draftPermissionControl = scope?.mode !== "personalAssistant" && <SettingsSelect
-    id="draft-session-permission" label={t.sessionPermission.title} value={draftPermission ?? appearance?.newChatPermission ?? ""}
+    id="draft-session-permission" label={t.sessionPermission.title} menuTitle={t.sessionPermission.approvalTitle} value={draftPermission ?? appearance?.newChatPermission ?? ""}
+    currentLabel={t.sessionPermission.readOnly}
     disabled={!canSend || busy}
     options={权限选项}
     onChange={value => {
       if (value === "administrator") 显示授权引导(true);
-      else if (value === "workspaceWrite" || value === "readOnly" || value === "fullAccess") setDraftPermission(value);
+      else if (value === "workspaceWrite" || value === "autoReview" || value === "fullAccess") setDraftPermission(value);
     }} />;
 
   function 更新草稿(文字: string) {
@@ -1457,13 +1462,13 @@ function App() {
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
             {scope?.mode === "project" && history.can_send && !archived && !turnError &&
               <div className="composer-permission">
-                <SettingsSelect id="active-session-permission" label={t.sessionPermission.title}
-                  value={visiblePendingPermission ?? history.permission ?? ""}
+                <SettingsSelect id="active-session-permission" label={t.sessionPermission.title} menuTitle={t.sessionPermission.approvalTitle}
+                  value={visiblePendingPermission ?? history.permission ?? ""} currentLabel={history.permission === "readOnly" ? t.sessionPermission.readOnly : undefined}
                   disabled={visiblePermissionApplying}
                   options={权限选项}
                   onChange={value => {
                     if (value === "administrator") { 显示授权引导(true); return; }
-                    if (value !== "workspaceWrite" && value !== "readOnly" && value !== "fullAccess") return;
+                    if (value !== "workspaceWrite" && value !== "autoReview" && value !== "fullAccess") return;
                     if (runningTurns.current.has(history.id)) {
                       if (value === history.permission) pendingPermissions.current.delete(history.id);
                       else pendingPermissions.current.set(history.id, value);
@@ -1735,7 +1740,7 @@ function App() {
       </div>
       {settingsPage && <SettingsPage page={settingsPage} selectPage={routeToSettings} close={returnToWorkbench}
         appearance={appearance} unavailable={unavailable} labels={t} platform={platform}
-        onSandboxReady={清除沙箱提示} />}
+        onSandboxReady={清除沙箱提示} 权限选项={权限选项} 打开提权配置={() => 显示授权引导(true)} />}
     </div>
     {授权引导 && <ElevationSetupDialog presentation={提权界面} labels={t.sessionPermission.elevation}
       sudoLabels={t.nativeSudo} dismiss={() => 显示授权引导(false)} />}

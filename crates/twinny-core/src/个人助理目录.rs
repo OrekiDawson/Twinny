@@ -19,6 +19,8 @@ pub enum 个人助理权限 {
     完整访问,
     #[serde(rename = "workspaceWrite")]
     工作区写入,
+    #[serde(rename = "autoReview")]
+    自动审批,
     #[serde(rename = "readOnly")]
     只读,
 }
@@ -27,8 +29,18 @@ impl 个人助理权限 {
     fn codex策略(self) -> (&'static str, &'static str, &'static str) {
         match self {
             Self::完整访问 => ("danger-full-access", "never", "dangerFullAccess"),
-            Self::工作区写入 => ("workspace-write", "on-request", "workspaceWrite"),
+            Self::工作区写入 | Self::自动审批 => {
+                ("workspace-write", "on-request", "workspaceWrite")
+            }
             Self::只读 => ("read-only", "on-request", "readOnly"),
+        }
+    }
+
+    fn 审查者(self) -> &'static str {
+        if self == Self::自动审批 {
+            "auto_review"
+        } else {
+            "user"
         }
     }
 
@@ -40,7 +52,9 @@ impl 个人助理权限 {
             )
         })?;
         let (沙箱, 审批, _) = self.codex策略();
-        Ok(json!({ "cwd": 工作目录, "sandbox": 沙箱, "approvalPolicy": 审批 }))
+        Ok(
+            json!({ "cwd": 工作目录, "sandbox": 沙箱, "approvalPolicy": 审批, "approvalsReviewer": self.审查者() }),
+        )
     }
 
     #[cfg(windows)]
@@ -67,10 +81,11 @@ impl 个人助理权限 {
         let (_, 审批, 沙箱类型) = self.codex策略();
         if 结果.get("approvalPolicy").and_then(Value::as_str) != Some(审批)
             || 结果.pointer("/sandbox/type").and_then(Value::as_str) != Some(沙箱类型)
+            || !核验审批方式(&结果["approvalsReviewer"], self.审查者())
         {
             return false;
         }
-        self != Self::工作区写入
+        沙箱类型 != "workspaceWrite"
             || (结果
                 .pointer("/sandbox/networkAccess")
                 .and_then(Value::as_bool)
@@ -90,7 +105,7 @@ impl 个人助理权限 {
     }
 
     pub fn 从线程回执读取(结果: &Value, 工作目录: &Path) -> Option<Self> {
-        [Self::工作区写入, Self::只读, Self::完整访问]
+        [Self::工作区写入, Self::自动审批, Self::只读, Self::完整访问]
             .into_iter()
             .find(|权限| 权限.核对线程权限(结果, 工作目录))
     }
@@ -98,11 +113,19 @@ impl 个人助理权限 {
     pub fn 更新线程权限(self, 会话: &str, 工作目录: &Path) -> Value {
         let (_, 审批, 沙箱类型) = self.codex策略();
         let mut 沙箱 = json!({"type":沙箱类型});
-        if self == Self::工作区写入 {
+        if 沙箱类型 == "workspaceWrite" {
             沙箱["writableRoots"] = json!([工作目录]);
             沙箱["networkAccess"] = json!(false);
         }
-        json!({"threadId":会话,"approvalPolicy":审批,"sandboxPolicy":沙箱})
+        json!({"threadId":会话,"approvalPolicy":审批,"approvalsReviewer":self.审查者(),"sandboxPolicy":沙箱})
+    }
+}
+
+pub fn 核验审批方式(实际: &Value, 预期: &str) -> bool {
+    match 预期 {
+        "user" => 实际.is_null() || 实际 == "user",
+        "auto_review" => matches!(实际.as_str(), Some("auto_review" | "guardian_subagent")),
+        _ => false,
     }
 }
 

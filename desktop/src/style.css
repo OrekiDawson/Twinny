@@ -482,3 +482,10 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   padding-inline: var(--space-2);
   color: var(--on-surface-variant);
 }
+
+.settings-select-heading { padding: var(--space-2) var(--space-3); font-weight: 600; color: var(--on-surface); }
+.settings-option-label { display: grid; text-align: start; min-inline-size: 0; white-space: normal; }
+.settings-option-label small { color: var(--on-surface-variant); font-weight: 400; }
+.settings-select-list [data-tone="caution"] > .material-symbol { color: light-dark(#984800, #ffba7b); }
+.settings-select-list [data-tone="danger"] { border-block-start: 1px solid var(--outline-variant); }
+.settings-select-list [data-tone="danger"] > .material-symbol { color: var(--error); }
