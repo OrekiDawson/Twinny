@@ -855,7 +855,8 @@ function App() {
 
   async function openSession(id: string) {
     if (导航锁定 || (selectedChat.current === id && (
-      正在打开的历史.current.has(id) || 正在核验会话.current.has(id) || 正在恢复会话.current.has(id)
+      正在打开的历史.current.has(id) || 正在核验会话.current.has(id)
+      || 正在恢复会话.current.has(id) || 目标保存中.current.has(id)
     ))) return;
     待恢复发送.current = null;
     const 代次 = ++打开会话代次.current;
@@ -923,13 +924,13 @@ function App() {
   const 观察会话编号 = history?.id;
   const 待刷新会话历史 = turnError === "turnBusy" || turnError === "turnUnknown";
   useEffect(() => {
-    if (!观察会话编号 || opening || networkOpen || sourceOpen || settingsPage !== null) return;
+    if (!观察会话编号 || opening || goalSaving || networkOpen || sourceOpen || settingsPage !== null) return;
     const id = 观察会话编号;
     let 仍在观察 = true;
     let 已见运行 = 待刷新会话历史;
     let 定时器: number | undefined;
     const 当前会话 = () => 仍在观察 && selectedChat.current === id
-      && !runningTurns.current.has(id) && !applyingPermissions.current.has(id);
+      && !runningTurns.current.has(id) && !applyingPermissions.current.has(id) && !目标保存中.current.has(id);
     async function 观察() {
       let 观察间隔 = 2500;
       try {
@@ -1010,7 +1011,7 @@ function App() {
     }
     void 观察();
     return () => { 仍在观察 = false; window.clearTimeout(定时器); };
-  }, [观察会话编号, 待刷新会话历史, opening, networkOpen, sourceOpen, settingsPage]);
+  }, [观察会话编号, 待刷新会话历史, opening, goalSaving, networkOpen, sourceOpen, settingsPage]);
 
   const 正在恢复会话 = useRef(new Set<string>());
   const 待恢复发送 = useRef<{ id: string; text: string } | null>(null);
@@ -1475,7 +1476,7 @@ function App() {
     }} />;
   const modelScope = scope ?? (destination.startsWith("project:") ?
     { mode: "project" as const, directory: destination.slice("project:".length) } : null);
-  const 其他进程正在运行 = turnError === "turnBusy" && !visibleTurn;
+  const 其他进程正在运行 = turnError === "turnBusy" && !visibleTurn && !goalSaving;
   const 当前活动模型 = 本机接收活动 && 本机接收活动.会话 === history?.id
     ? 本机接收活动.模型 : null;
   const 最近模型 = history?.model_settings ?? null;
@@ -1814,11 +1815,13 @@ function App() {
             {按活动分组(Object.entries(live.items), ([, 值]) => typeof 值 === "string" ? undefined : 值).map(分组 =>
               "活动" in 分组 ? <会话活动组 key={"activity:" + 分组.开始} 活动={分组.活动} 文案={t.executionActivity} />
                 : <Markdown内容 key={分组.原项[0]} 正文={分组.原项[1] as string} 文案={t.markdown} 流式 />)}
-            {turnError === "turnBusy" && !visibleTurn && 本机接收活动?.会话 === history.id
+            {其他进程正在运行 && 本机接收活动?.会话 === history.id
               && <会话活动列表 活动={本机接收活动.记录} 文案={t.networkWorkspace} 执行文案={t.executionActivity} Markdown文案={t.markdown} />}
             {planProgress && <SessionPlan labels={t.planControl} progress={planProgress} running={!!活动轮次} />}
             {planProblem && <p role="alert">{t.planControl[planProblem]}</p>}
-            {turnError && <p role={turnError === "turnBusy" ? "status" : "alert"} className={turnError === "turnBusy" ? "conversation-live" : undefined}>{t[turnError]}</p>}
+            {goalSaving && <p role="status" className="conversation-live">{t.goalControl.saving}</p>}
+            {turnError && !(turnError === "turnBusy" && goalSaving) &&
+              <p role={turnError === "turnBusy" ? "status" : "alert"} className={turnError === "turnBusy" ? "conversation-live" : undefined}>{t[turnError]}</p>}
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
               <button className="quiet-button" onClick={() => void recoverTurn()} disabled={opening}>{t.checkTurn}</button>}
         </会话工作区>}
