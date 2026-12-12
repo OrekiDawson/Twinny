@@ -68,6 +68,15 @@ class 字体续传测试(unittest.TestCase):
             [None, "bytes=5-", "bytes=8-", "bytes=8-"],
         )
 
+    def test_大归档分段并校验整包(self):
+        with patch("prepare_gui_fonts.归档分段字节数", 5):
+            self.验证下载(
+                [下载响应(b"verif", 206, "bytes 0-4/13"),
+                 下载响应(b"ied-f", 206, "bytes 5-9/13"),
+                 下载响应(b"ont", 206, "bytes 10-12/13")],
+                ["bytes=0-4", "bytes=5-9", "bytes=10-12"],
+            )
+
     def test_首次读取异常自带字节时按已收长度续传(self):
         self.验证下载(
             [首块截断响应(b"verif"), 下载响应(b"ied-font", 206, "bytes 5-12/13")],

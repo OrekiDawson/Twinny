@@ -17,6 +17,7 @@ from zipfile import BadZipFile, ZipFile
 
 MANIFEST = Path(__file__).with_name("gui-fonts.json")
 CHUNK_SIZE = 1024 * 1024
+归档分段字节数 = 8 * CHUNK_SIZE
 
 
 def 文件符合锁定校验(路径, 预期字节数, 预期摘要):
@@ -68,12 +69,18 @@ def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
     with tempfile.TemporaryFile(dir=目标路径.parent) as partial:
         传输失败 = 0
         网关失败 = 0
-        for attempt in range(5):
+        分段 = 锁定字节数 > 2 * 归档分段字节数
+        请求上限 = (锁定字节数 + 归档分段字节数 - 1) // 归档分段字节数 + 12 if 分段 else 5
+        截止 = time.monotonic() + 360
+        for attempt in range(请求上限):
             offset = partial.tell()
             headers = {"Accept-Encoding": "identity"}
             if attempt:
                 headers["Cache-Control"] = "no-cache"
-            if offset:
+            请求末尾 = min(offset + 归档分段字节数, 锁定字节数) - 1
+            if 分段:
+                headers["Range"] = f"bytes={offset}-{请求末尾}"
+            elif offset:
                 headers["Range"] = f"bytes={offset}-"
             try:
                 with urlopen(Request(url, headers=headers), timeout=45) as download:
@@ -85,6 +92,7 @@ def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
                         if not range_header or not (
                             int(range_header[1]) == offset <= int(range_header[2]) < 锁定字节数
                             and int(range_header[3]) == 锁定字节数
+                            and (not 分段 or int(range_header[2]) <= 请求末尾)
                         ):
                             partial.seek(0)
                             partial.truncate()
@@ -106,8 +114,14 @@ def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
                             partial.truncate()
                             raise ValueError(f"{目标路径.name} exceeds its advertised byte range")
                         partial.write(数据块)
+                        if time.monotonic() >= 截止:
+                            raise TimeoutError(f"Download timed out for {目标路径.name}")
                         if 截断 or not 数据块:
                             break
+                    if (分段 and download.status == 206 and offset < partial.tell() == 上限
+                            and 上限 < 锁定字节数 and attempt + 1 < 请求上限):
+                        传输失败 = 网关失败 = 0
+                        continue
                 if partial.tell() != 锁定字节数:
                     raise ValueError(
                         f"Incomplete download for {目标路径.name} "
@@ -131,12 +145,12 @@ def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
                     网关失败 += 1
                 else:
                     传输失败 += 1
-                if 传输失败 >= 3 or 网关失败 >= 3 or attempt == 4:
+                if 传输失败 >= 3 or 网关失败 >= 3 or attempt + 1 >= 请求上限 or time.monotonic() >= 截止:
                     if isinstance(error, IncompleteRead):
                         raise OSError(f"Incomplete download for {目标路径.name}: {error}") from error
                     raise
                 print(f"Retrying {目标路径.name}: {error}", file=sys.stderr)
-                time.sleep(2 ** attempt)
+                time.sleep(2 ** min(传输失败 + 网关失败 - 1, 3))
 
 
 def prepare(cache, output, offline, seed):
