@@ -11,6 +11,7 @@
 ## 构建
 
 - [锁定清单](../../scripts/gui-fonts.json)记录官网地址、压缩包和原始文件的 SHA-256 与字节数。构建脚本仅从校验通过的缓存提取已锁定成员。更新资源前核对上游版本和适用许可。
+- 完整全球包仅作内部离线归档，应用只嵌入锁定字形。简体、繁体和 Latin 使用可变 TTF；英语界面先加载不足 500 KB 的 Latin 字形，混排回退至简体版，避免英语首屏加载约 20 MB 的简体字形。L3 使用单份官方 OTF，补齐生僻字。保留锁定资源已有字符覆盖，确有实际国际化需求再增加语言资源。
 - 过渡期按[工程工具规范](ci-release.md#工程工具的-rust-迁移)使用锁定的 Python 工具链。从仓库根目录执行 `uv run --locked python scripts/prepare_gui_fonts.py --out <资源目录>`。同一用户或受控构建宿主可通过 `FONT_SOURCE_CACHE` 让项目使用同一个缓存位置。显式 `--cache`、项目级 `TWINNY_FONT_CACHE` 优先，未设置时复用已有的 `.cache/twinny/font-sources`。使用 `--seed <已取得的官方资源目录>` 校验并导入官方压缩包和许可证。离线执行 `uv run --offline --locked python scripts/prepare_gui_fonts.py --out <资源目录> --offline`，两个参数分别禁用 uv 和字体脚本的网络访问。
 - 可信 GitHub Actions 仅用只读部署密钥从同账号的私有资源仓读取固定提交。构建脚本在 `TWINNY_MISANS_SOURCE` 指向的目录逐份核对原始字节、大小及 SHA-256。外部 Fork 和非所有者 PR 沿用官方来源与本地校验缓存，不能读取私有资源或凭据。CI 不写入公开可读的字体缓存。
 - 生成的字体资源随应用包交付，从应用私有资源目录或同源应用资源加载。首启不向字体供应商或 CDN 下载。发行资产不得附带单独的 MiSans 字体下载项。各端共用清单和缓存校验逻辑，平台适配层按原生机制加载及映射。Android 和其他发布容器的接入随相应入口验收。
