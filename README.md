@@ -33,7 +33,7 @@ Twinny 的起点很简单。我离开电脑时，想在飞书里补一句「先�
 
 ## 平台与入口
 
-- **桌面 GUI** 是主要入口。Windows x64 和 Linux x64 同为 P0，计划同版本发布。Windows 安装版采用可双击安装的签名 MSIX，提供 AppInstaller 自动更新入口和 ZIP／7z 便携版。Linux 计划提供 AppImage、原生软件包与一键安装。macOS 面向 Apple Silicon（ARM64），优先级为 P1。
+- **桌面 GUI** 是主要入口。Windows x64 和 Linux x64 同步开发，计划同版本发布。Windows 计划提供可双击安装的签名 MSIX、AppInstaller 自动更新入口和 ZIP／7z 便携版，Linux 计划提供 AppImage、原生软件包与一键安装。Apple Silicon（ARM64）版 macOS 安装包仍在规划中。
 - **CLI** 面向脚本、自动化和其他 Agent。外部 Agent 联络接口正在完善，设计上区分排队和运行中插话。实时插话通过官方 Codex App Server 的 Steer 能力执行。
 - **终端界面（TUI）** 在桌面不可用时直接使用[官方 Codex TUI](https://github.com/openai/codex)。飞书／Lark 已有独立的聊天入口，微信面向后续个人助理通信。
 

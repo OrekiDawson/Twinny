@@ -22,20 +22,24 @@ if ($更新入口.AbsolutePath -inotlike '*.appinstaller' -or $安装包地址.A
 
 $签名 = Get-AuthenticodeSignature -LiteralPath $安装包
 if ($签名.Status -ne 'Valid') { throw '仅可为通过信任验证的 MSIX 生成更新入口。' }
+function 读取Xml([IO.Stream]$流) {
+    $读取设置 = [Xml.XmlReaderSettings]::new()
+    $读取设置.DtdProcessing = [Xml.DtdProcessing]::Prohibit
+    $读取器 = [Xml.XmlReader]::Create($流, $读取设置)
+    try {
+        $清单 = [Xml.XmlDocument]::new()
+        $清单.Load($读取器)
+        return $清单
+    } finally {
+        $读取器.Dispose()
+    }
+}
 $归档 = [IO.Compression.ZipFile]::OpenRead($安装包)
 try {
     $清单项 = $归档.GetEntry('AppxManifest.xml')
     if (!$清单项) { throw 'MSIX 缺少 AppxManifest.xml。' }
-    $读取设置 = [Xml.XmlReaderSettings]::new()
-    $读取设置.DtdProcessing = [Xml.DtdProcessing]::Prohibit
-    $读取设置.CloseInput = $true
-    $读取器 = [Xml.XmlReader]::Create($清单项.Open(), $读取设置)
-    try {
-        $清单 = [Xml.XmlDocument]::new()
-        $清单.Load($读取器)
-    } finally {
-        $读取器.Dispose()
-    }
+    $清单流 = $清单项.Open()
+    try { $清单 = 读取Xml $清单流 } finally { $清单流.Dispose() }
 } finally {
     $归档.Dispose()
 }
@@ -61,7 +65,25 @@ $描述 = @"
 $暂存 = Join-Path (Split-Path -Parent $输出) ([IO.Path]::GetRandomFileName())
 try {
     [IO.File]::WriteAllText($暂存, $描述, [Text.UTF8Encoding]::new($false))
-    [IO.File]::Move($暂存, $输出)
+    if ([IO.File]::Exists($输出)) {
+        if ([IO.File]::ReadAllText($输出) -ceq $描述) {
+            Get-FileHash -LiteralPath $输出 -Algorithm SHA256
+            return
+        }
+        $现有流 = [IO.File]::OpenRead($输出)
+        try { $现有清单 = 读取Xml $现有流 } finally { $现有流.Dispose() }
+        $现有包 = $现有清单.DocumentElement.SelectSingleNode("*[local-name()='MainPackage']")
+        if (!$现有包 -or $现有清单.DocumentElement.GetAttribute('Uri') -cne $更新入口.AbsoluteUri -or
+            $现有包.GetAttribute('Name') -cne $身份.GetAttribute('Name') -or
+            $现有包.GetAttribute('Publisher') -cne $身份.GetAttribute('Publisher') -or
+            $现有包.GetAttribute('ProcessorArchitecture') -ne 'x64' -or
+            [version]$版本 -le [version]$现有包.GetAttribute('Version')) {
+            throw '现有更新入口的身份、地址或版本与新包不兼容。'
+        }
+        [IO.File]::Replace($暂存, $输出, [NullString]::Value)
+    } else {
+        [IO.File]::Move($暂存, $输出)
+    }
 } finally {
     if ([IO.File]::Exists($暂存)) { [IO.File]::Delete($暂存) }
 }

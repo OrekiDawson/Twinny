@@ -33,7 +33,7 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 
 ## Platforms and ways to use Twinny
 
-- **Desktop GUI** is the primary interface. Windows x64 and Linux x64 share P0 priority and a release version. On Windows, the plan is a signed, double-clickable MSIX, an App Installer update link, and portable ZIP and 7z builds. Linux is slated for AppImage, native packages, and one-command installation. macOS targets Apple Silicon (ARM64) at P1.
+- **Desktop GUI** is the primary interface. Windows x64 and Linux x64 are being developed together and are planned to ship on the same version. On Windows, the plan is a signed, double-clickable MSIX, an App Installer update link, and portable ZIP and 7z builds. Linux is slated for AppImage, native packages, and one-command installation. A macOS installer for Apple Silicon (ARM64) is planned.
 - **CLI** is for scripts, automation, and other agents. The external-agent interface is in development and distinguishes queuing a message from steering an active turn. Live steering uses the official Codex App Server capability.
 - **Terminal UI** is the fallback when the desktop is unavailable and uses the [official Codex TUI](https://github.com/openai/codex) directly. Feishu/Lark already has its own chat entry point. WeChat is intended for future personal assistant messaging.
 

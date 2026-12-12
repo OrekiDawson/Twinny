@@ -216,7 +216,7 @@ mod 测试 {
         ]"#).unwrap();
         assert!(
             matches!(发布结果(列表, &Version::new(1, 0, 0), "windows", "x86_64"),
-            更新检查::可用 { version, .. } if version == "1.1.0")
+            更新检查::可用 { version: 版本, .. } if 版本 == "1.1.0")
         );
     }
 
@@ -231,7 +231,7 @@ mod 测试 {
         for (系统, 架构) in [("macos", "aarch64"), ("linux", "x86_64")] {
             let 列表 = serde_json::from_str(发行记录).unwrap();
             assert!(
-                matches!(发布结果(列表, &当前版本, 系统, 架构), 更新检查::可用 { version, .. } if version == "2.0.0")
+                matches!(发布结果(列表, &当前版本, 系统, 架构), 更新检查::可用 { version: 版本, .. } if 版本 == "2.0.0")
             );
         }
         for (系统, 架构) in [("macos", "x86_64"), ("linux", "aarch64")] {
