@@ -27,7 +27,7 @@
 
 ## Shell 运行时
 
-Windows 在受管 App Server 的进程边界依次探测 Twinny 的 PowerShell 7、独立安装的 PowerShell 7 和 Windows PowerShell。仅在 App Server 的环境中设置选定程序的绝对路径和搜索顺序，继续用既有进程管理保留标准流、退出码和取消。当前 Codex 使用 `CODEX_POWERSHELL_PATH` 接收所选程序，旧版本继续通过子进程的 PATH 查找。Linux 和 macOS 继续使用宿主原生 Shell。正式安装候选须在未安装 ChatGPT Desktop 和 Codex Desktop 的 Windows 环境验收。[Codex Shell 源码](https://github.com/openai/codex/blob/main/codex-rs/shell-command/src/shell_detect.rs)
+Windows 在受管 App Server 的进程边界依次探测 Twinny 的 PowerShell 7、独立安装的 PowerShell 7 和 Windows PowerShell。选择结果通过 App Server 自己的 PATH 生效，支持 `CODEX_POWERSHELL_PATH` 的 Codex 版本还收到相同程序的绝对路径。既有进程管理保留标准流、退出码和取消。Linux 和 macOS 继续使用宿主原生 Shell。正式安装候选须在未安装 ChatGPT Desktop 和 Codex Desktop 的 Windows 环境验收。[Codex 0.174.0](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/shell-command/src/shell_detect.rs) · [上游实现](https://github.com/openai/codex/blob/main/codex-rs/shell-command/src/shell_detect.rs)
 
 ## 事件及业务证据
 
