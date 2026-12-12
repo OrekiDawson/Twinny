@@ -139,7 +139,7 @@
     "desktop/src/main.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/live.ts": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/keyboard.ts": "桌面界面展示与 Tauri 交互边界",
-    "desktop/src/Shortcut.tsx": "共享平台快捷键显示组件",
+    "desktop/src/快捷键.tsx": "共享平台快捷键显示组件",
     "desktop/src/composition.ts": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/TitleBar.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/SettingsSelect.tsx": "桌面界面展示与 Tauri 交互边界",

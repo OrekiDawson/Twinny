@@ -56,6 +56,12 @@
 }
 
 @font-face {
+  font-family: "代码等宽回退";
+  src: local("Consolas"), local("Menlo"), local("DejaVu Sans Mono"), local("Liberation Mono");
+  unicode-range: U+0020-007E;
+}
+
+@font-face {
   font-family: "Material Symbols Rounded";
   src: url("/fonts/material-symbols-rounded.woff2") format("woff2");
   font-weight: 400;
@@ -64,8 +70,8 @@
 
 :root {
   --font-ui-primary: "MiSans Latin";
-  --font-ui-fallback: "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
-  --font-shortcut-macos: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  --界面备用字体: "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
+  --macOS快捷键字体: -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
   --weight-regular: 400;
   --weight-medium: 500;
   --weight-semibold: 600;
@@ -95,26 +101,26 @@
 
 [lang]:lang(zh) {
   --font-ui-primary: "MiSans";
-  --font-ui-fallback: "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
+  --界面备用字体: "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
 }
 [lang]:is(:lang(zh-Hant), :lang(zh-TW), :lang(zh-HK), :lang(zh-MO)) {
   --font-ui-primary: "MiSans TC";
-  --font-ui-fallback: "MiSans L3", "Noto Sans TC", "MiSans", "Noto Sans JP", "Noto Sans KR";
+  --界面备用字体: "MiSans L3", "Noto Sans TC", "MiSans", "Noto Sans JP", "Noto Sans KR";
 }
 [lang]:lang(ja) {
   --font-ui-primary: "MiSans Latin";
-  --font-ui-fallback: "Noto Sans JP", "MiSans", "MiSans L3", "Noto Sans SC";
+  --界面备用字体: "Noto Sans JP", "MiSans", "MiSans L3", "Noto Sans SC";
 }
 [lang]:lang(ko) {
   --font-ui-primary: "MiSans Latin";
-  --font-ui-fallback: "Noto Sans KR", "MiSans", "MiSans L3", "Noto Sans SC";
+  --界面备用字体: "Noto Sans KR", "MiSans", "MiSans L3", "Noto Sans SC";
 }
 [lang]:lang(en) {
   --font-ui-primary: "MiSans Latin";
-  --font-ui-fallback: "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
+  --界面备用字体: "MiSans", "MiSans L3", "Noto Sans SC", "Noto Sans JP", "Noto Sans KR";
 }
 
 :root, :where([lang]) {
-  --font-ui: var(--font-ui-primary), var(--font-ui-fallback), sans-serif;
-  --font-code: "JetBrains Mono", var(--font-ui-primary), var(--font-ui-fallback), sans-serif;
+  --font-ui: var(--font-ui-primary), var(--界面备用字体), sans-serif;
+  --font-code: "JetBrains Mono", "代码等宽回退", var(--font-ui-primary), var(--界面备用字体), monospace;
 }

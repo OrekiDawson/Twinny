@@ -1,7 +1,7 @@
 import { useId, type ComponentPropsWithRef } from "react";
 import { isCompositionKey } from "./composition";
 import { 会话输入按键 } from "./keyboard";
-import { Shortcut } from "./Shortcut";
+import { 快捷键 } from "./快捷键";
 
 type 输入属性 = Omit<ComponentPropsWithRef<"textarea">, "onKeyDown" | "value"> & {
   value: string;
@@ -23,8 +23,8 @@ export function 消息输入框({ value, 可以提交, 提交名称, 换行名�
       if (操作 === "提交") 事件.currentTarget.form?.requestSubmit();
     }} />
     <div id={提示标识} className="composer-shortcuts">
-      {提交名称 && <span><Shortcut keys={["Enter"]} />{" "}{提交名称}</span>}
-      <span><Shortcut keys={["Shift", "Enter"]} />{" "}{换行名称}</span>
+      {提交名称 && <span><快捷键 按键={["Enter"]} />{" "}{提交名称}</span>}
+      <span><快捷键 按键={["Shift", "Enter"]} />{" "}{换行名称}</span>
     </div>
   </>;
 }
