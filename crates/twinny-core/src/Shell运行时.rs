@@ -72,6 +72,33 @@ fn 选择路径(
     env::join_paths(路径).map_err(io::Error::other)
 }
 
+pub(crate) fn 子进程路径(引擎: &Path) -> io::Result<OsString> {
+    let 路径 = env::var_os("PATH").unwrap_or_default();
+    let 程序文件 = env::var_os("ProgramFiles").map(PathBuf::from);
+    let 系统根 = env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .filter(|目录| 目录.is_absolute())
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                "Windows system root is unavailable",
+            )
+        })?;
+    let 内嵌目录 = 引擎.parent().and_then(Path::parent).filter(|目录| {
+        目录.is_absolute()
+            && 目录
+                .file_name()
+                .is_some_and(|名称| 名称.eq_ignore_ascii_case("runtime"))
+    });
+    let 受管数据 = crate::data_directory::解析数据根()
+        .ok()
+        .map(|根| 根.join("runtime"));
+    let 受管目录 = 内嵌目录
+        .filter(|目录| 新版终端安装目录(&目录.join("powershell")).is_some())
+        .or(受管数据.as_deref());
+    选择路径(&路径, 受管目录, 程序文件.as_deref(), &系统根)
+}
+
 #[cfg(test)]
 mod 测试 {
     use super::*;
@@ -133,31 +160,4 @@ mod 测试 {
         assert_eq!(String::from_utf8_lossy(&输出.stdout).trim(), "twinny-out");
         assert_eq!(String::from_utf8_lossy(&输出.stderr).trim(), "twinny-err");
     }
-}
-
-pub(crate) fn 子进程路径(引擎: &Path) -> io::Result<OsString> {
-    let 路径 = env::var_os("PATH").unwrap_or_default();
-    let 程序文件 = env::var_os("ProgramFiles").map(PathBuf::from);
-    let 系统根 = env::var_os("SystemRoot")
-        .map(PathBuf::from)
-        .filter(|目录| 目录.is_absolute())
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "Windows system root is unavailable",
-            )
-        })?;
-    let 内嵌目录 = 引擎.parent().and_then(Path::parent).filter(|目录| {
-        目录.is_absolute()
-            && 目录
-                .file_name()
-                .is_some_and(|名称| 名称.eq_ignore_ascii_case("runtime"))
-    });
-    let 受管数据 = crate::data_directory::解析数据根()
-        .ok()
-        .map(|根| 根.join("runtime"));
-    let 受管目录 = 内嵌目录
-        .filter(|目录| 新版终端安装目录(&目录.join("powershell")).is_some())
-        .or(受管数据.as_deref());
-    选择路径(&路径, 受管目录, 程序文件.as_deref(), &系统根)
 }

@@ -181,6 +181,8 @@ pub struct Kody服务 {
     #[cfg(windows)]
     安全搜索路径: Option<std::ffi::OsString>,
     审查协调器: Arc<Mutex<审查协调器>>,
+    #[cfg(test)]
+    测试触发锁根: Option<PathBuf>,
     意见快照: Arc<Mutex<Vec<意见快照>>>,
     后台评论回执: bool,
     回执交接名额: Arc<Semaphore>,
@@ -398,6 +400,8 @@ impl Default for Kody服务 {
             #[cfg(windows)]
             安全搜索路径: None,
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
+            #[cfg(test)]
+            测试触发锁根: None,
             意见快照: Arc::new(Mutex::new(Vec::new())),
             后台评论回执: false,
             回执交接名额: Arc::new(Semaphore::new(回执交接上限 as usize)),
@@ -433,11 +437,25 @@ impl Kody服务 {
             #[cfg(windows)]
             安全搜索路径: None,
             审查协调器: Arc::new(Mutex::new(审查协调器::default())),
+            #[cfg(test)]
+            测试触发锁根: None,
             意见快照: Arc::new(Mutex::new(Vec::new())),
             后台评论回执: false,
             回执交接名额: Arc::new(Semaphore::new(回执交接上限 as usize)),
             评论写入关停: Arc::default(),
         }
+    }
+
+    fn 取得触发锁(
+        &self,
+        仓库: &仓库身份,
+        编号: u64,
+    ) -> std::io::Result<Option<审查触发锁>> {
+        #[cfg(test)]
+        if let Some(根) = &self.测试触发锁根 {
+            return 获取审查触发锁于根(仓库, 编号, 根);
+        }
+        获取审查触发锁(仓库, 编号)
     }
 
     pub fn 使用后台评论回执(mut self) -> Self {
@@ -626,7 +644,8 @@ impl Kody服务 {
                             .clone()
                             .try_acquire_owned()
                             .map_err(|_| Kody执行错误::协调状态不可用)?;
-                        let mut 触发锁 = 获取审查触发锁(&定位.仓库, 定位.拉取请求.编号)
+                        let mut 触发锁 = self
+                            .取得触发锁(&定位.仓库, 定位.拉取请求.编号)
                             .map_err(|_| Kody执行错误::协调状态不可用)?;
                         if let Some(锁) = &mut 触发锁
                             && 锁.保留
@@ -4828,9 +4847,17 @@ fn main() {
         仓库名: String,
     }
 
+    impl 评论替身夹具 {
+        fn 服务(&self) -> Kody服务 {
+            let mut 服务 =
+                Kody服务::使用程序(self.程序.clone(), self.程序.clone(), self.程序.clone());
+            服务.测试触发锁根 = Some(self.目录.join("kody-review-locks"));
+            服务
+        }
+    }
+
     impl Drop for 评论替身夹具 {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.预留目录);
             let _ = std::fs::remove_dir_all(&self.目录);
         }
     }
@@ -4845,8 +4872,7 @@ fn main() {
         let 仓库名 = format!("fixture-{}-{编号}/repo", std::process::id());
         let 仓库 = 仓库身份::解析(&仓库名).unwrap();
         let 标识 = 十六进制摘要(format!("{}\0108", 仓库.全名()).as_bytes());
-        let 预留目录 = 用户状态目录().unwrap().join("kody-review-locks").join(标识);
-        let _ = std::fs::remove_dir_all(&预留目录);
+        let 预留目录 = 目录.join("kody-review-locks").join(标识);
         let 源码 = 目录.join("评论写入替身.rs");
         let 程序 = 目录.join(if cfg!(windows) {
             "fixture.exe"
@@ -4958,8 +4984,7 @@ fn main() {
     #[tokio::test]
     async fn 评论写入启动前过期不会启动进程() {
         let 夹具 = 准备评论替身夹具("Kody评论启动前过期");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 服务 = 夹具.服务();
         let 端点 = format!("repos/{}/issues/108/comments", 夹具.仓库名);
         let 参数 = [
             "api",
@@ -4982,8 +5007,7 @@ fn main() {
     #[tokio::test]
     async fn 审查写入预算耗尽时不创建触发预留() {
         let 夹具 = 准备评论替身夹具("Kody过期不预留");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 服务 = 夹具.服务();
         let 上下文 = Kody运行上下文 {
             工作树: 夹具.目录.clone(),
             配置指纹: String::new(),
@@ -5004,8 +5028,7 @@ fn main() {
     #[tokio::test]
     async fn 审查写入启动期限到达后不发送评论() {
         let 夹具 = 准备评论替身夹具("Kody评论启动期限");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 服务 = 夹具.服务();
         let 定位 = 定位结果 {
             仓库: 仓库身份::解析(&夹具.仓库名).unwrap(),
             分支: String::new(),
@@ -5038,8 +5061,7 @@ fn main() {
     #[tokio::test]
     async fn 评论写入启动后调用期限到达时结果未知() {
         let 夹具 = 准备评论替身夹具("Kody评论调用期限");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 服务 = 夹具.服务();
         std::fs::write(夹具.目录.join("模拟评论写入延迟"), "").unwrap();
         let 定位 = 定位结果 {
             仓库: 仓库身份::解析(&夹具.仓库名).unwrap(),
@@ -5082,9 +5104,7 @@ fn main() {
     #[tokio::test]
     async fn 评论写入超过调用期限时保留未知结果() {
         let 夹具 = 准备评论替身夹具("Kody评论截止时间");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone())
-                .使用后台评论回执();
+        let 服务 = 夹具.服务().使用后台评论回执();
         let 上下文 = Kody运行上下文 {
             工作树: 夹具.目录.clone(),
             配置指纹: String::new(),
@@ -5125,8 +5145,7 @@ fn main() {
             服务.等待评论回执交接(Duration::ZERO).await,
             评论关停结果::default()
         );
-        let 重试服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 重试服务 = 夹具.服务();
         let 重试上下文 = Kody运行上下文 {
             截止时间: tokio::time::Instant::now().into_std() + Duration::from_secs(60),
             ..上下文
@@ -5143,8 +5162,7 @@ fn main() {
     #[tokio::test]
     async fn 评论被明确拒绝后释放预留并可立即重试() {
         let 夹具 = 准备评论替身夹具("Kody明确拒绝重试");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 服务 = 夹具.服务();
         let 上下文 = Kody运行上下文 {
             工作树: 夹具.目录.clone(),
             配置指纹: String::new(),
@@ -5170,10 +5188,8 @@ fn main() {
     async fn 评论写入结果未知时保留预留阻止重复写入() {
         for 场景 in ["fail-500", "fail-empty", "评论列表200"] {
             let 夹具 = 准备评论替身夹具(&format!("Kody未知结果-{场景}"));
-            let 首次服务 =
-                Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
-            let 重试服务 =
-                Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+            let 首次服务 = 夹具.服务();
+            let 重试服务 = 夹具.服务();
             let 上下文 = Kody运行上下文 {
                 工作树: 夹具.目录.clone(),
                 配置指纹: String::new(),
@@ -5199,8 +5215,7 @@ fn main() {
     #[tokio::test]
     async fn 原评论结案后新提交可重新触发审查() {
         let 夹具 = 准备评论替身夹具("Kody原评论结案");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone());
+        let 服务 = 夹具.服务();
         let 上下文 = Kody运行上下文 {
             工作树: 夹具.目录.clone(),
             配置指纹: String::new(),
@@ -5248,9 +5263,7 @@ fn main() {
     #[tokio::test]
     async fn 后台回执模式返回已受理且正常退出可读取回执() {
         let 夹具 = 准备评论替身夹具("Kody后台评论回执");
-        let 服务 =
-            Kody服务::使用程序(夹具.程序.clone(), 夹具.程序.clone(), 夹具.程序.clone())
-                .使用后台评论回执();
+        let 服务 = 夹具.服务().使用后台评论回执();
         let 上下文 = Kody运行上下文 {
             工作树: 夹具.目录.clone(),
             配置指纹: String::new(),
@@ -5271,7 +5284,7 @@ fn main() {
         let 仓库 = 仓库身份::解析(&夹具.仓库名).unwrap();
         let 回执 = tokio::time::timeout(Duration::from_secs(4), async {
             loop {
-                if let Some(锁) = 获取审查触发锁(&仓库, 108).unwrap() {
+                if let Some(锁) = 服务.取得触发锁(&仓库, 108).unwrap() {
                     break 锁.读取评论回执().unwrap();
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -5296,9 +5309,9 @@ fn main() {
     #[tokio::test]
     async fn 评论关停区分在途写入超时和实际落盘失败() {
         let 夹具 = 准备评论替身夹具("Kody评论回执写盘失败");
-        let 服务 = Kody服务::default().使用后台评论回执();
+        let 服务 = 夹具.服务().使用后台评论回执();
         let 仓库 = 仓库身份::解析(&夹具.仓库名).unwrap();
-        let mut 触发锁 = 获取审查触发锁(&仓库, 108).unwrap().unwrap();
+        let mut 触发锁 = 服务.取得触发锁(&仓库, 108).unwrap().unwrap();
         触发锁.保留 = true;
         std::fs::create_dir(夹具.预留目录.join(评论回执名)).unwrap();
         let 写入登记 = 服务.登记评论写入().unwrap();
