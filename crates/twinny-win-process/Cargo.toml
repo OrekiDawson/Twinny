@@ -6,9 +6,10 @@ publish = false
 license = "MIT"
 
 [features]
-device-identity = ["windows-sys/Win32_Security_Cryptography", "dep:zeroize"]
+device-identity = ["dep:cap-std", "windows-sys/Win32_Security_Cryptography", "windows-sys/Win32_System_IO", "windows-sys/Wdk_Storage_FileSystem", "dep:zeroize"]
 
 [target.'cfg(windows)'.dependencies]
+cap-std = { version = "=4.0.3", optional = true }
 dirs = "6"
 getrandom = "0.3"
 tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }

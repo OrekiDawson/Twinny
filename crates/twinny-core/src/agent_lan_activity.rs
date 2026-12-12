@@ -1,7 +1,7 @@
 use std::{
     collections::VecDeque,
     fs::{File, TryLockError},
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Read},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -13,6 +13,9 @@ use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::{agent_lan_turn::合法轮次, agent_link::规范会话标识};
+
+#[cfg(any(unix, test))]
+use std::io::Write;
 
 const MAX_EVENTS: usize = 384;
 const MAX_TEXT_CHARS: usize = 320;
@@ -93,6 +96,13 @@ fn 发布锁路径(数据: &Path, 轮次: &str) -> PathBuf {
     数据.with_extension(format!("{:x}.active", Sha256::digest(轮次.as_bytes())))
 }
 
+fn 删除活动文件(目录: &Dir, 路径: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    return twinny_win_process::删除目录内文件(目录, 路径);
+    #[cfg(unix)]
+    目录.remove_file(路径)
+}
+
 struct 活动文件 {
     数据: PathBuf,
     标记: PathBuf,
@@ -114,7 +124,7 @@ impl 活动文件 {
             .clone();
         let 写入权 = 目录.open_with(锁, &锁选项)?.into_std();
         写入权.try_lock().map_err(io::Error::from)?;
-        match 目录.remove_file(&数据) {
+        match 删除活动文件(&目录, &数据) {
             Ok(()) => {}
             Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {}
             Err(错误) => return Err(错误),
@@ -146,33 +156,41 @@ impl 活动文件 {
         let 临时 = self
             .数据
             .with_extension(format!("{}.tmp", std::process::id()));
-        let 保存 = (|| {
-            let mut 文件 = self
-                .私有目录
-                .open_with(&临时, 活动文件选项().write(true).create_new(true))?
-                .into_std();
-            #[cfg(windows)]
-            twinny_win_process::核验设备存储权限(&文件)?;
-            文件.write_all(头.as_bytes())?;
-            文件.write_all(&字节)?;
-            drop(文件);
-            self.私有目录.rename(&临时, &self.私有目录, &self.数据)
-        })();
-        if 保存.is_err() {
-            let _ = self.私有目录.remove_file(&临时);
+        #[cfg(windows)]
+        return twinny_win_process::发布目录内文件(
+            &self.私有目录,
+            &临时,
+            &self.数据,
+            &[头.as_bytes(), &字节],
+        );
+        #[cfg(unix)]
+        {
+            let 保存 = (|| {
+                let mut 文件 = self
+                    .私有目录
+                    .open_with(&临时, 活动文件选项().write(true).create_new(true))?
+                    .into_std();
+                文件.write_all(头.as_bytes())?;
+                文件.write_all(&字节)?;
+                drop(文件);
+                self.私有目录.rename(&临时, &self.私有目录, &self.数据)
+            })();
+            if 保存.is_err() {
+                let _ = self.私有目录.remove_file(&临时);
+            }
+            保存
         }
-        保存
     }
 }
 
 impl Drop for 活动文件 {
     fn drop(&mut self) {
-        let _ = self.私有目录.remove_file(&self.数据);
+        let _ = 删除活动文件(&self.私有目录, &self.数据);
         if let Some(文件) = self.发布锁.take() {
             let _ = 文件.unlock();
             drop(文件);
         }
-        let _ = self.私有目录.remove_file(&self.标记);
+        let _ = 删除活动文件(&self.私有目录, &self.标记);
         let _ = self._写入权.unlock();
     }
 }
@@ -590,6 +608,7 @@ mod tests {
         let 快照 = 活动.本机快照(会话, 轮次, &mut 已发送).unwrap();
         assert!(活动.本机快照(会话, 轮次, &mut 已发送).is_none());
         let 文件 = 活动文件::打开(&根, 会话, 轮次).unwrap();
+        文件.发布(&快照).unwrap();
         文件.发布(&快照).unwrap();
         let 本机活动读取::有更新(读回) = 读取本机活动(&根, 会话, None, 0).unwrap()
         else {
