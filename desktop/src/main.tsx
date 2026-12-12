@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
@@ -31,7 +31,7 @@ import { 会话工作区 } from "./会话工作区";
 import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
-import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
+import { DialogActions, PlatformUX } from "./DialogActions";
 import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, 去重项目路径, 项目路径显示, type DesktopPlatform } from "./platformUx";
 import { ElevationSetupDialog } from "./NativeSudoDiagnostics";
 import "./style.css";
@@ -40,6 +40,8 @@ const ReviewPanel = lazy(() => import("./ReviewPanel"));
 
 type Labels = typeof messages["en-US"];
 type ChatScope = { mode: "personalAssistant" } | { mode: "project"; directory: string };
+type WorkbenchSelection = { scope: ChatScope | null; session: string | null; archived: boolean;
+  surface: "session" | "network" | "github" };
 type ResumeTarget = { provider: string; model: string; receiver: string; binding: string; fork: boolean };
 type ReconnectResult = { status: "confirm"; target: ResumeTarget } | { status: "connected"; history: History; branch_title: string | null };
 type ChatSummary = { id: string; preview: string; status: string | null };
@@ -162,47 +164,10 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
   </form>;
 }
 
-function QuitConfirmation({ labels, dismiss }: { labels: Labels; dismiss: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  const waiting = useRef(false);
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState(false);
-  const title = useId();
-  const details = useId();
-  useEffect(() => { showConfirmation(dialog.current); }, []);
-
-  async function decide(accepted: boolean) {
-    if (waiting.current) return;
-    waiting.current = true;
-    setBusy(true);
-    try {
-      await invoke("respond_to_quit", { accepted });
-      dialog.current?.close();
-      dismiss();
-    } catch {
-      waiting.current = false;
-      setBusy(false);
-      if (accepted) setProblem(true);
-      else { dialog.current?.close(); dismiss(); }
-    }
-  }
-
-  return <dialog className="project-picker-dialog" ref={dialog} aria-labelledby={title} aria-describedby={details}
-    onCancel={event => { event.preventDefault(); void decide(false); }}>
-    <h2 id={title}>{labels.nativeMenu.quit}</h2>
-    <p id={details}>{labels.nativeMenu.quitActive}</p>
-    {problem && <p role="alert">{labels.nativeMenuUnavailable}</p>}
-    <DialogActions dangerous
-      confirm={{ label: labels.nativeMenu.quit, disabled: busy, run: () => void decide(true) }}
-      dismiss={{ label: labels.nativeMenu.cancelQuit, disabled: busy, run: () => void decide(false) }} />
-  </dialog>;
-}
-
 function App() {
   const [canSend, setCanSend] = useState(false);
   const [platform, setPlatform] = useState<DesktopPlatform>("other");
   const [授权引导, 显示授权引导] = useState(false);
-  const [quitConfirmation, setQuitConfirmation] = useState(false);
   const [settingsPage, setSettingsPage] = useState<SettingsCategory | null>(readSettingsRoute);
   const settingsReturn = useRef<HTMLElement | null>(null);
   const [hostReady, setHostReady] = useState(false);
@@ -344,6 +309,8 @@ function App() {
   const 待核验发送 = useRef(new Map<string, TurnDraft>());
   const 当前待核验草稿 = useRef<TurnDraft | null>(null);
   const selectedChat = useRef<string | null>(null);
+  const workbenchWrite = useRef(Promise.resolve());
+  const restoredWorkbench = useRef(false);
   const 打开会话代次 = useRef(0);
   const 只读历史代次 = useRef(0);
   const 只读历史请求 = useRef(new Map<string, { 键: string; 结果: Promise<History> }>());
@@ -1281,7 +1248,7 @@ function App() {
   useEffect(() => {
     let active = true;
     void invoke<{ can_send: boolean; integrated_title_bar: boolean; workbench_menu: boolean; platform: string;
-      profile: string; imported_projects: string[] }>("desktop_info").then(
+      profile: string; imported_projects: string[]; workbench: WorkbenchSelection | null }>("desktop_info").then(
       value => {
         if (!active) return;
         setCanSend(value.can_send);
@@ -1296,11 +1263,36 @@ function App() {
         );
         setProjects(当前项目列表.current);
         if (待保存项目.length) 保存项目列表(value.profile, 当前项目列表.current);
+        restoredWorkbench.current = true;
+        const previous = value.workbench;
+        if (!previous) return;
+        if (previous.scope) {
+          openScope(previous.scope, false, false);
+          setArchived(previous.archived);
+          void refreshSessions(previous.scope, null, "", previous.archived);
+          if (previous.session) void openSession(previous.session);
+        }
+        setNetworkOpen(previous.surface === "network");
+        setSourceOpen(previous.surface === "github");
       },
       () => { if (active) setMenuError("hostUnavailable"); },
     ).finally(() => { if (active) setHostReady(true); });
     return () => { active = false; };
   }, []);
+
+  const workbenchSession = scope ? selectedChat.current : null;
+  useEffect(() => {
+    if (!hostReady || !restoredWorkbench.current) return;
+    const selection: WorkbenchSelection = {
+      scope,
+      session: workbenchSession,
+      archived: scope !== null && archived,
+      surface: networkOpen ? "network" : sourceOpen ? "github" : "session",
+    };
+    workbenchWrite.current = workbenchWrite.current
+      .then(() => invoke<void>("save_workbench_selection", { selection }))
+      .catch(() => { console.warn("Twinny: unable to save workbench selection"); });
+  }, [hostReady, scope, workbenchSession, archived, networkOpen, sourceOpen]);
 
   const menuActions = useRef({ openSettings, pickProject, showNewChat, showAssistant: () => {}, showRunning: () => {} });
   useEffect(() => {
@@ -1319,7 +1311,6 @@ function App() {
       if (!active) return;
       if (event.payload === "about") menuActions.current.openSettings("about");
       if (event.payload === "settings" || event.payload === "tray-settings") menuActions.current.openSettings();
-      if (event.payload === "quit-confirm") setQuitConfirmation(true);
       if (event.payload === "open-project") void menuActions.current.pickProject();
       if (event.payload === "tray-new") menuActions.current.showNewChat();
       if (event.payload === "tray-assistant") menuActions.current.showAssistant();
@@ -1652,6 +1643,8 @@ function App() {
           </会话工作区>}
         {historyError && <会话工作区 标题={t.sessions} 最新消息={t.latestMessages}>
           <p role="alert">{t.historyFailed}</p>
+          {workbenchSession && <button type="button" className="quiet-button"
+            onClick={() => void openSession(workbenchSession)}>{t.retryHistory}</button>}
           <button className="quiet-button" onClick={showNewChat}>{t.newChat}</button>
         </会话工作区>}
         {history && <会话工作区 标题={chatTitle} 会话={history.id} 更新={会话更新}
@@ -1744,7 +1737,6 @@ function App() {
     </div>
     {授权引导 && <ElevationSetupDialog presentation={提权界面} labels={t.sessionPermission.elevation}
       sudoLabels={t.nativeSudo} dismiss={() => 显示授权引导(false)} />}
-    {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
   </div></PlatformUX.Provider>;
 }
 

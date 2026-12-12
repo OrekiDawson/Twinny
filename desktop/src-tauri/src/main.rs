@@ -221,10 +221,11 @@ struct DesktopInfo {
     platform: &'static str,
     profile: String,
     imported_projects: Vec<PathBuf>,
+    workbench: Option<appearance::WorkbenchSelection>,
 }
 
 #[tauri::command]
-async fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>, domain: tauri::State<'_, 运行域>) -> Result<DesktopInfo, &'static str> {
+async fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>, domain: tauri::State<'_, 运行域>, appearance: tauri::State<'_, appearance::Appearance>) -> Result<DesktopInfo, &'static str> {
     let 配置域目录 = domain.配置域目录.clone();
     let 导入项目 = tokio::task::spawn_blocking(move || {
         twinny_core::codex::会话导入::读取导入项目(&配置域目录).ok().flatten().unwrap_or_default()
@@ -236,6 +237,7 @@ async fn desktop_info(chrome: tauri::State<'_, window_chrome::WindowChrome>, dom
         platform: std::env::consts::OS,
         profile: domain.当前配置域.clone(),
         imported_projects: 导入项目,
+        workbench: appearance.workbench()?,
     })
 }
 
@@ -282,12 +284,6 @@ fn request_quit(window: tauri::WebviewWindow) -> Result<(), &'static str> {
     attachments::check_window(&window)?;
     desktop_lifecycle::请求退出(window.app_handle());
     Ok(())
-}
-
-#[tauri::command]
-fn respond_to_quit(window: tauri::WebviewWindow, accepted: bool) -> Result<(), &'static str> {
-    attachments::check_window(&window)?;
-    desktop_lifecycle::提交退出确认(window.app_handle(), accepted)
 }
 
 #[tauri::command]
@@ -1268,7 +1264,7 @@ fn 转发轮次通知(
     false
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "mode", rename_all = "camelCase")]
 enum ChatScope {
     PersonalAssistant,
@@ -2067,11 +2063,17 @@ fn main() {
         .manage(launch_intent::启动队列::default())
         .manage(window_chrome::WindowChrome::default())
         .manage(desktop_lifecycle::生命周期::default());
+    #[cfg(target_os = "linux")]
+    let 应用 = 应用.plugin(tauri_plugin_single_instance::init(|app, _, _| {
+        desktop_lifecycle::恢复工作台(app);
+    }));
     应用
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_opener::Builder::new().open_js_links_on_click(false).build())
         .setup(move |app| {
+            #[cfg(target_os = "linux")]
+            desktop_lifecycle::核验重开入口(app.handle());
             window_chrome::install(app.handle());
             let domain = 运行域::打开(app.handle())?;
             let registry = TurnRegistry::load_many(vec![domain.引擎配置目录.join(轮次日志文件)])
@@ -2100,10 +2102,10 @@ fn main() {
         .on_window_event(|窗口, 事件| {
             appearance::window_event(窗口, 事件);
             attachments::window_event(窗口, 事件);
-            #[cfg(windows)]
             desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, respond_to_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, #[cfg(windows)] windows_session_sandbox::windows_session_sandbox_state, #[cfg(windows)] windows_session_sandbox::configure_windows_session_sandbox, network::paired_devices, 网络设置::network_proxy_settings, 网络设置::save_network_proxy_settings, 网络设置::test_update_connection, network::agent_query, network::local_agent_activity, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, refresh_session_history, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, copy_message_code, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
-        .run(tauri::generate_context!())
-        .expect("failed to run Twinny desktop");
+        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, #[cfg(windows)] windows_session_sandbox::windows_session_sandbox_state, #[cfg(windows)] windows_session_sandbox::configure_windows_session_sandbox, network::paired_devices, 网络设置::network_proxy_settings, 网络设置::save_network_proxy_settings, 网络设置::test_update_connection, network::agent_query, network::local_agent_activity, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_firewall_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::save_workbench_selection, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, refresh_session_history, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, copy_message_code, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .build(tauri::generate_context!())
+        .expect("failed to build Twinny desktop")
+        .run(desktop_lifecycle::运行事件);
 }

@@ -4,12 +4,12 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::io;
 #[cfg(windows)]
+use tauri::Emitter;
+#[cfg(windows)]
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 #[cfg(windows)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager};
-#[cfg(windows)]
-use tauri::{Window, WindowEvent};
+use tauri::{AppHandle, Manager, RunEvent, Window, WindowEvent};
 use tokio::sync::{Semaphore, SemaphorePermit, watch};
 
 use crate::活动聊天;
@@ -21,7 +21,9 @@ const 并发上限: u32 = 64;
 pub struct 生命周期 {
     停止: watch::Sender<bool>,
     命令名额: Semaphore,
-    确认中: AtomicBool,
+    已清理: AtomicBool,
+    #[cfg(target_os = "linux")]
+    可重开: AtomicBool,
 }
 
 impl Default for 生命周期 {
@@ -29,7 +31,9 @@ impl Default for 生命周期 {
         Self {
             停止: watch::channel(false).0,
             命令名额: Semaphore::new(并发上限 as usize),
-            确认中: AtomicBool::new(false),
+            已清理: AtomicBool::new(false),
+            #[cfg(target_os = "linux")]
+            可重开: AtomicBool::new(false),
         }
     }
 }
@@ -107,6 +111,9 @@ pub fn 安装托盘(
 }
 
 pub(crate) fn 恢复工作台(app: &AppHandle) {
+    if app.state::<生命周期>().正在退出() {
+        return;
+    }
     if let Some(窗口) = app.get_webview_window("main") {
         let _ = 窗口.show();
         let _ = 窗口.unminimize();
@@ -114,14 +121,43 @@ pub(crate) fn 恢复工作台(app: &AppHandle) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(target_os = "linux")]
+pub fn 核验重开入口(app: &AppHandle) {
+    use dbus::blocking::Connection;
+
+    let 地址 = format!("{}.SingleInstance", app.config().identifier);
+    let 已注册 = Connection::new_session().is_ok_and(|连接| {
+        let 代理 = 连接.with_proxy(
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            Duration::from_millis(500),
+        );
+        let 所有者: Result<(u32,), dbus::Error> = 代理.method_call(
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            (地址.as_str(),),
+        );
+        所有者.is_ok_and(|(进程,)| 进程 == std::process::id())
+    });
+    app.state::<生命周期>()
+        .可重开
+        .store(已注册, Ordering::Release);
+}
+
 pub fn 窗口关闭(窗口: &Window, 事件: &WindowEvent) {
-    if let WindowEvent::CloseRequested { api, .. } = 事件
-        && 窗口.label() == "main"
-        && 窗口.app_handle().tray_by_id(托盘).is_some()
-        && !*窗口.state::<生命周期>().停止.borrow()
-        && 窗口.hide().is_ok()
-    {
+    let WindowEvent::CloseRequested { api, .. } = 事件 else {
+        return;
+    };
+    if 窗口.label() != "main" || 窗口.state::<生命周期>().正在退出() {
+        return;
+    }
+    #[cfg(windows)]
+    let 可重开 = 窗口.app_handle().tray_by_id(托盘).is_some();
+    #[cfg(target_os = "linux")]
+    let 可重开 = 窗口.state::<生命周期>().可重开.load(Ordering::Acquire);
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let 可重开 = false;
+    if 可重开 && 窗口.hide().is_ok() {
         api.prevent_close();
     }
 }
@@ -140,37 +176,16 @@ pub fn 处理托盘命令(app: &AppHandle, 编号: &str) {
 }
 
 pub(crate) fn 请求退出(app: &AppHandle) {
-    let 状态 = app.state::<生命周期>();
-    if 状态.正在退出() {
-        return;
-    }
-    if !状态.确认中.load(Ordering::Acquire)
-        && let Ok(_阻止新命令) = 状态.命令名额.try_acquire_many(并发上限)
-    {
-        退出应用(app.clone());
-        return;
-    }
-    状态.确认中.store(true, Ordering::Release);
-    恢复工作台(app);
-    if app.get_webview_window("main").is_none()
-        || app
-            .emit_to("main", "twinny:native-menu", "quit-confirm")
-            .is_err()
-    {
-        状态.确认中.store(false, Ordering::Release);
-    }
+    退出应用(app.clone());
 }
 
-pub(crate) fn 提交退出确认(app: &AppHandle, 确认: bool) -> Result<(), &'static str> {
-    let 状态 = app.state::<生命周期>();
-    if !状态.确认中.load(Ordering::Acquire) {
-        return Err("no_pending_quit");
+pub(crate) fn 运行事件(app: &AppHandle, event: RunEvent) {
+    if let RunEvent::ExitRequested { api, .. } = event
+        && !app.state::<生命周期>().已清理.load(Ordering::Acquire)
+    {
+        api.prevent_exit();
+        请求退出(app);
     }
-    if 确认 {
-        退出应用(app.clone());
-    }
-    状态.确认中.store(false, Ordering::Release);
-    Ok(())
 }
 
 fn 退出应用(app: AppHandle) {
@@ -198,6 +213,9 @@ fn 退出应用(app: AppHandle) {
             成功
         })
         .await;
+        app.state::<生命周期>()
+            .已清理
+            .store(true, Ordering::Release);
         app.exit(i32::from(!matches!(结果, Ok(true))));
     });
 }

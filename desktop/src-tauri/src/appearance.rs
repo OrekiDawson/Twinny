@@ -91,6 +91,42 @@ fn 读取新会话权限<'de, D: serde::Deserializer<'de>>(
     Ok(Option::deserialize(deserializer)?.unwrap_or(默认新会话权限))
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum WorkbenchSurface {
+    Session,
+    Network,
+    Github,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct WorkbenchSelection {
+    scope: Option<crate::ChatScope>,
+    session: Option<String>,
+    archived: bool,
+    surface: WorkbenchSurface,
+}
+
+impl WorkbenchSelection {
+    fn 有效(&self) -> bool {
+        if let Some(crate::ChatScope::Project { directory }) = &self.scope
+            && !directory.is_absolute()
+        {
+            return false;
+        }
+        self.session.as_ref().is_none_or(|id| {
+            self.scope.is_some() && !id.trim().is_empty() && id.len() <= 256
+        })
+    }
+}
+
+fn 读取工作台选择<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<WorkbenchSelection>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value::<WorkbenchSelection>(value).ok().filter(WorkbenchSelection::有效))
+}
+
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(default)]
 struct Preferences {
@@ -99,6 +135,8 @@ struct Preferences {
     project_root: Option<PathBuf>,
     #[serde(deserialize_with = "读取新会话权限")]
     new_chat_permission: 个人助理权限,
+    #[serde(deserialize_with = "读取工作台选择")]
+    workbench: Option<WorkbenchSelection>,
 }
 
 impl Default for Preferences {
@@ -108,6 +146,7 @@ impl Default for Preferences {
             language: LanguagePreference::default(),
             project_root: None,
             new_chat_permission: 默认新会话权限,
+            workbench: None,
         }
     }
 }
@@ -234,6 +273,29 @@ impl Appearance {
     pub(crate) fn 新会话权限(&self) -> Result<个人助理权限, &'static str> {
         Ok(self.偏好快照()?.new_chat_permission)
     }
+
+    pub(crate) fn workbench(&self) -> Result<Option<WorkbenchSelection>, &'static str> {
+        Ok(self.偏好快照()?.workbench)
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn save_workbench_selection(
+    window: WebviewWindow,
+    selection: WorkbenchSelection,
+    lifecycle: tauri::State<'_, crate::desktop_lifecycle::生命周期>,
+) -> Result<(), &'static str> {
+    crate::attachments::check_window(&window)?;
+    if !selection.有效() {
+        return Err("invalid_workbench_selection");
+    }
+    let _permit = lifecycle.接收命令()?;
+    let app = window.app_handle().clone();
+    tokio::task::spawn_blocking(move || {
+        app.state::<Appearance>().更新偏好(|preferences| preferences.workbench = Some(selection))
+    })
+    .await
+    .map_err(|_| "appearance_unavailable")?
 }
 
 #[cfg(target_os = "linux")]
@@ -420,8 +482,28 @@ pub fn window_event(window: &tauri::Window, event: &WindowEvent) {
 #[cfg(test)]
 mod tests {
     use super::{
-        LanguagePreference, Preferences, ThemePreference, 个人助理权限, 默认新会话权限
+        LanguagePreference, Preferences, ThemePreference, WorkbenchSelection, 个人助理权限, 默认新会话权限
     };
+
+    #[test]
+    fn 工作台选择保留原会话且无效记录不阻止加载设置() {
+        let value = serde_json::json!({
+            "scope": {"mode": "personalAssistant"}, "session": "original-thread",
+            "archived": true, "surface": "session"
+        });
+        let selection: WorkbenchSelection = serde_json::from_value(value.clone()).unwrap();
+        assert!(selection.有效());
+        let loaded: Preferences = serde_json::from_value(serde_json::json!({"workbench": value})).unwrap();
+        let reopened: Preferences = serde_json::from_slice(&serde_json::to_vec(&loaded).unwrap()).unwrap();
+        assert_eq!(reopened.workbench, Some(selection));
+
+        let damaged: Preferences = serde_json::from_value(serde_json::json!({
+            "theme": "dark",
+            "workbench": {"scope": null, "session": "orphan", "archived": false, "surface": "session"}
+        })).unwrap();
+        assert!(damaged.workbench.is_none());
+        assert_eq!(damaged.theme, ThemePreference::Dark);
+    }
 
     #[test]
     fn 旧外观配置保留主题并继承系统语言() {
@@ -429,6 +511,7 @@ mod tests {
         assert_eq!(preferences.theme, ThemePreference::Light);
         assert_eq!(preferences.language, LanguagePreference::System);
         assert_eq!(preferences.new_chat_permission, 默认新会话权限);
+        assert!(preferences.workbench.is_none());
         for (json, expected) in [
             (r#"{"new_chat_permission":null}"#, 默认新会话权限),
             (r#"{"new_chat_permission":"readOnly"}"#, 个人助理权限::只读),
