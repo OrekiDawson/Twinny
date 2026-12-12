@@ -115,12 +115,26 @@ fn 官方审查机器人(条目: &Value) -> bool {
                 && 条目["performed_via_github_app"]["slug"] == "kody-ai")
 }
 
-/// Check Runs and Commit Statuses have already been fetched from the exact HEAD endpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum 门禁证据<'a> {
+    检查(&'a str),
+    提交状态(&'a str),
+}
+
+impl<'a> 门禁证据<'a> {
+    fn 状态(self) -> &'a str {
+        match self {
+            Self::检查(值) | Self::提交状态(值) => 值,
+        }
+    }
+}
+
+/// 两种证据均来自固定 HEAD 接口。只有官方 Check Run 能满足审查门禁。
 fn 最新审查门禁<'a>(
     检查: &'a [Value],
     状态: &'a [Value],
     头: &str,
-) -> Result<Option<&'a str>, &'static str> {
+) -> Result<Option<门禁证据<'a>>, &'static str> {
     let mut 最新检查: Option<(u64, &Value)> = None;
     for 项 in 检查
         .iter()
@@ -138,10 +152,10 @@ fn 最新审查门禁<'a>(
         return match 项["status"].as_str() {
             Some("completed") => 项["conclusion"]
                 .as_str()
-                .map(Some)
+                .map(|值| Some(门禁证据::检查(值)))
                 .ok_or("invalid_review_check"),
             Some("queued" | "in_progress" | "waiting" | "requested" | "pending") => {
-                Ok(Some("pending"))
+                Ok(Some(门禁证据::检查("pending")))
             }
             _ => Err("invalid_review_check"),
         };
@@ -156,7 +170,9 @@ fn 最新审查门禁<'a>(
     });
     match 最新状态 {
         Some(项) => match 项["state"].as_str() {
-            Some(状态 @ ("pending" | "success" | "error" | "failure")) => Ok(Some(状态)),
+            Some(状态 @ ("pending" | "success" | "error" | "failure")) => {
+                Ok(Some(门禁证据::提交状态(状态)))
+            }
             _ => Err("invalid_review_status"),
         },
         None => Ok(None),
@@ -351,7 +367,8 @@ async fn 核对完整(
         }
     }
     let 意见: Vec<_> = 问题集.into_values().collect();
-    let 门禁状态 = 最新审查门禁(&检查, &状态, 头)?;
+    let 门禁 = 最新审查门禁(&检查, &状态, 头)?;
+    let 门禁状态 = 门禁.map(门禁证据::状态);
     let (轮次, 轮次缺失原因) = match 轮次 {
         Ok(值) if 值["truncated"] == false && 值["runs"].is_array() => (Some(值), None),
         Ok(值) if 值["truncated"] == true => (None, Some("kodus_history_truncated")),
@@ -399,7 +416,7 @@ async fn 核对完整(
         && !有待归属
         && !运行中
         && 当前轮次.is_some_and(|项| 项["compareUrl"] == 已审差异)
-        && 门禁状态 == Some("success");
+        && 门禁 == Some(门禁证据::检查("success"));
     let 审查状态 = if 轮次.is_none() {
         "unknown"
     } else if 有问题 {
@@ -435,20 +452,20 @@ mod tests {
 
     #[test]
     fn 同一提交只采用最新的官方检查结论() {
-        let 检查 = |id, status, conclusion| {
-            json!({"id":id,"head_sha":"current","app":{"id":APP_ID},
-                "name":审查检查名称,"status":status,"conclusion":conclusion})
+        let 检查 = |编号, 状态, 结论| {
+            json!({"id":编号,"head_sha":"current","app":{"id":APP_ID},
+                "name":审查检查名称,"status":状态,"conclusion":结论})
         };
         let 失败 = 检查(1, "completed", Some("failure"));
         let 通过 = 检查(2, "completed", Some("success"));
         let 排队 = 检查(3, "queued", None);
         assert_eq!(
             最新审查门禁(&[通过.clone(), 失败.clone()], &[], "current"),
-            Ok(Some("success"))
+            Ok(Some(门禁证据::检查("success")))
         );
         assert_eq!(
             最新审查门禁(&[通过, 排队, 失败], &[], "current"),
-            Ok(Some("pending"))
+            Ok(Some(门禁证据::检查("pending")))
         );
         assert_eq!(
             最新审查门禁(&[检查(4, "completed", Some("success"))], &[], "old"),
@@ -458,16 +475,20 @@ mod tests {
 
     #[test]
     fn 以固定提交接口为准识别无独立提交字段的官方状态() {
-        let 状态 = |id, state| {
-            json!({"id":id,"context":审查检查名称,"state":state,
+        let 状态 = |编号, 阶段| {
+            json!({"id":编号,"context":审查检查名称,"state":阶段,
             "creator":{"id":BOT_ID,"login":BOT_LOGIN,"type":"Bot"}})
         };
         let 最新 = 状态(2, "pending");
         let 旧 = 状态(1, "success");
         assert_eq!(
             最新审查门禁(&[], &[最新, 旧], "current"),
-            Ok(Some("pending"))
+            Ok(Some(门禁证据::提交状态("pending")))
         );
+        let 成功状态 = [状态(3, "success")];
+        let 仅提交成功 = 最新审查门禁(&[], &成功状态, "current").unwrap();
+        assert_eq!(仅提交成功, Some(门禁证据::提交状态("success")));
+        assert_ne!(仅提交成功, Some(门禁证据::检查("success")));
     }
 
     #[test]

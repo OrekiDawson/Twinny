@@ -11,9 +11,14 @@ async fn main() {
         std::process::exit(2)
     };
     let 目录 = std::env::current_dir().expect("current directory");
-    let kodus = if cfg!(windows) { "kodus.cmd" } else { "kodus" };
-    let 证据 =
-        twinny_core::pr_review_gate::核对(Path::new("gh"), Path::new(kodus), &目录, 仓库, 编号)
-            .await;
+    let 审查工具 = if cfg!(windows) { "kodus.cmd" } else { "kodus" };
+    let 证据 = twinny_core::pr_review_gate::核对(
+        Path::new("gh"),
+        Path::new(审查工具),
+        &目录,
+        仓库,
+        编号,
+    )
+    .await;
     println!("{证据}");
 }
