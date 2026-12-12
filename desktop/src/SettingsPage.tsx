@@ -13,6 +13,7 @@ import { AboutSettings } from "./AboutSettings";
 import { NativeSudoDiagnostics } from "./NativeSudoDiagnostics";
 import { NetworkSettings } from "./NetworkSettings";
 import { SettingsSelect } from "./SettingsSelect";
+import { Windows会话沙箱 } from "./Windows会话沙箱";
 
 type Labels = typeof messages["en-US"];
 export const settingsPages = ["appearance", "projects", "models", "assistant", "devices", "advanced", "about"] as const;
@@ -153,9 +154,10 @@ function 会话导入设置({ labels }: { labels: Labels["sessionImport"] }) {
   </div>;
 }
 
-export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels, platform }: {
+export function SettingsPage({ page, selectPage, close, appearance, unavailable, labels, platform, onSandboxReady }: {
   page: SettingsPage; selectPage: (page: SettingsPage) => void; close: () => void;
   appearance: ThemeState | null; unavailable: boolean; labels: Labels; platform: DesktopPlatform;
+  onSandboxReady: () => void;
 }) {
   const heading = useRef<HTMLHeadingElement>(null);
   const content = useRef<HTMLElement>(null);
@@ -332,6 +334,8 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
           </div>
         </div>
         {failed && <p role="alert">{labels.projectStorage.saveFailed}</p>}
+        {page === "projects" && platform === "windows" &&
+          <Windows会话沙箱 labels={labels.sessionSandboxSetup} onReady={onSandboxReady} />}
         {(page === "projects" || 访问过.has("projects")) && <数据目录设置 labels={labels.dataLocations} />}
         {(page === "projects" || 访问过.has("projects")) && <会话导入设置 labels={labels.sessionImport} />}
       </section>

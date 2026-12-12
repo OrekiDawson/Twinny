@@ -250,7 +250,7 @@ fn 初始化受限沙箱配置(配置域: &Path) -> io::Result<()> {
         .open(&暂存)?;
     // 交由固定版本的 Codex 按宿主能力和系统策略选择沙箱。
     let 写入 = 文件
-        .write_all(b"[features]\nprefer_mxc = true\n")
+        .write_all(b"[features]\nprefer_mxc = true\n\n[windows]\nsandbox = \"elevated\"\n")
         .and_then(|()| 文件.sync_all());
     drop(文件);
     let 发布 = 写入.and_then(|()| {
@@ -318,8 +318,8 @@ mod tests {
     #[test]
     fn 引擎默认优先内嵌而缺失时使用受管运行时() {
         let 根 = std::env::temp_dir().join(format!("twinny-engine-{}", std::process::id()));
-        let 内嵌 = 根.join("bundled");
-        let 受管 = 根.join("managed");
+        let 内嵌 = 根.join("内嵌");
+        let 受管 = 根.join("受管");
         let 文件名 = if cfg!(windows) { "codex.exe" } else { "codex" };
         let 内嵌程序 = 内嵌.join("bin").join(文件名);
         let 受管程序 = 受管.join("bin").join(文件名);
@@ -349,7 +349,7 @@ mod tests {
         初始化受限沙箱配置(&目录).unwrap();
         assert_eq!(
             fs::read_to_string(&配置).unwrap(),
-            "[features]\nprefer_mxc = true\n"
+            "[features]\nprefer_mxc = true\n\n[windows]\nsandbox = \"elevated\"\n"
         );
         fs::write(&配置, "[windows]\nsandbox = \"elevated\"\n").unwrap();
         初始化受限沙箱配置(&目录).unwrap();

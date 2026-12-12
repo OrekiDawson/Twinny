@@ -60,6 +60,26 @@
       }
     },
     "projectSandboxNotReady": "The sandbox is unavailable for this project session.",
+    "sessionSandboxSetup": {
+      "title": "Windows session sandbox",
+      "scope": "Limits what read-only and workspace sessions can access.",
+      "configure": "Set up session sandbox",
+      "confirmation": "Windows may ask for administrator approval to set up the sandbox. Restricted commands still run with limited permissions.",
+      "authorize": "Confirm and continue",
+      "cancel": "Cancel",
+      "retry": "Retry",
+      "checkStatus": "Check sandbox status",
+      "waiting": "Waiting for Windows to finish setting up the sandbox…",
+      "failed": "Sandbox setup did not complete. You can try again.",
+      "policy": "Your device policy doesn’t allow this sandbox setup. Contact your administrator.",
+      "unconfirmed": "Twinny could not confirm setup. Check the sandbox status before retrying.",
+      "states": {
+        "checking": "Checking sandbox status…",
+        "ready": "Ready",
+        "setupRequired": "Setup required",
+        "unknown": "Status unavailable"
+      }
+    },
     "projectPermissionUnavailable": "Codex couldn’t confirm the requested session permissions.",
     "sourceControl": {
       "localBranchesAndWorktrees": "Branches and worktrees",
@@ -574,7 +594,7 @@
       "unavailable": "Couldn’t read or save execution permissions."
     },
     "assistantPermissionUnavailable": "Couldn’t confirm the assistant’s execution permissions. Check the settings and try again.",
-    "assistantSandboxNotReady": "The Windows sandbox is unavailable. Set it up in Codex before starting a session with limited permissions.",
+    "assistantSandboxNotReady": "The Windows sandbox is unavailable for restricted assistant sessions.",
     "workingDirectory": "Working directory",
     "openProject": "Open project",
     "openLaunchTarget": "Open requested item",
@@ -776,6 +796,26 @@
       }
     },
     "projectSandboxNotReady": "此项目会话的沙箱尚未就绪。",
+    "sessionSandboxSetup": {
+      "title": "Windows 会话沙箱",
+      "scope": "限制只读和工作区访问会话可使用的资源。",
+      "configure": "设置会话沙箱",
+      "confirmation": "Windows 可能会要求管理员确认以完成沙箱设置。受限命令仍以低权限运行。",
+      "authorize": "确认并继续",
+      "cancel": "取消",
+      "retry": "重试",
+      "checkStatus": "检查沙箱状态",
+      "waiting": "正在等待 Windows 完成沙箱设置…",
+      "failed": "沙箱设置未完成，可以重试。",
+      "policy": "当前设备的系统策略不允许此沙箱设置，请联系管理员。",
+      "unconfirmed": "Twinny 无法确认设置结果，请先核对沙箱状态再重试。",
+      "states": {
+        "checking": "正在检查沙箱状态…",
+        "ready": "已就绪",
+        "setupRequired": "需要设置",
+        "unknown": "无法读取状态"
+      }
+    },
     "projectPermissionUnavailable": "Codex 未能确认所选的会话权限。",
     "sourceControl": {
       "localBranchesAndWorktrees": "分支与工作树",
@@ -1290,7 +1330,7 @@
       "unavailable": "无法读取或保存执行权限。"
     },
     "assistantPermissionUnavailable": "无法确认助理的执行权限，请检查设置后重试。",
-    "assistantSandboxNotReady": "Windows 沙箱尚未就绪。请在 Codex 中完成沙箱设置，再使用受限权限创建会话。",
+    "assistantSandboxNotReady": "Windows 沙箱尚未就绪，暂时无法启动受限权限的助理会话。",
     "workingDirectory": "工作目录",
     "openProject": "打开项目",
     "openLaunchTarget": "打开待处理项目或文件",

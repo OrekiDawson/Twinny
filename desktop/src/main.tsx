@@ -1253,7 +1253,11 @@ function App() {
     {menuError && <p className="workbench-alert" role="alert">{t[menuError]}</p>}
     <div className="desktop-route-body">
       <div className="workbench-route" inert={settingsPage !== null} data-inactive={settingsPage !== null || undefined}>
-    {sessionError && <p className="workbench-alert" role="alert">{t[sessionError]}</p>}
+    {sessionError && <div className="workbench-alert">
+      <span role="alert">{t[sessionError]}</span>
+      {platform === "windows" && (sessionError === "projectSandboxNotReady" || sessionError === "assistantSandboxNotReady") &&
+        <button type="button" className="quiet-button" onClick={() => openSettings("projects")}>{t.sessionSandboxSetup.configure}</button>}
+    </div>}
     {modelProblem && <p className="workbench-alert" role="status">{t.composerModel[modelProblem]}</p>}
     {goalProblem && <p className="workbench-alert" role="status">{t.goalControl[goalProblem]}</p>}
     <main className="workbench">
@@ -1502,7 +1506,9 @@ function App() {
     </main>
       </div>
       {settingsPage && <SettingsPage page={settingsPage} selectPage={routeToSettings} close={returnToWorkbench}
-        appearance={appearance} unavailable={unavailable} labels={t} platform={platform} />}
+        appearance={appearance} unavailable={unavailable} labels={t} platform={platform}
+        onSandboxReady={() => setSessionError(错误 =>
+          错误 === "projectSandboxNotReady" || 错误 === "assistantSandboxNotReady" ? null : 错误)} />}
     </div>
     {授权引导 && <ElevationSetupDialog presentation={提权界面} labels={t.sessionPermission.elevation}
       sudoLabels={t.nativeSudo} dismiss={() => 显示授权引导(false)} />}
