@@ -139,7 +139,7 @@ P0 配对专项使用独立 Issue/原子 PR，以当前官方 Codex 与可用的
 
 以 Twinny Rust Core 的真实接口替换数据源，使用 React + TypeScript + Vite（仅 Desktop 使用 Tauri 2；Web 静态产物不依赖 Tauri），完整重绘为 MD3 Desktop Compact，统一 Material Color Utilities 色彩令牌、Material Symbols 图标、组件、间距、浅深色、快捷键、可调面板、原生窗口及响应式布局，提供简洁对话与完整工作台两种模式。
 
-P0 优先完成选定的最小真实交互链路，P1 补齐完整工作台及共享 Web；逐项验证官方协议能力、真实会话、权限、断线、取消、审批及跨平台 WebView，保留 MIT 版权与许可声明及复用路径和上游提交来源。
+桌面工作台与完整 Web 同为 P0，从最小真实交互链路推进到业务等价。逐项验证官方协议能力、真实会话、权限、断线、取消与审批，保留复用路径、上游提交及 MIT 版权与许可声明。
 
 不得为重绘复制生产业务、引入 Node 运行时或阻塞首版交付。
 
@@ -159,7 +159,7 @@ P0 优先完成选定的最小真实交互链路，P1 补齐完整工作台及�
 
 无头管理 CLI 不依赖 Tauri/WebView/Node，用户文案纳入国际化；真实验证 Windows/Linux/macOS 终端、SSH、非交互及会话接管。
 
-Web/Android 远程控制台为正式产品需求（P1，P0 稳定后分原子 PR 推进，优先于重复终端功能）：Desktop、Web、Android、飞书共享唯一 Rust Core、权威会话、调度、权限与事件状态，不在客户端复制 Agent 执行逻辑。
+桌面 Web 与移动浏览器提供完整工作台（P0），原生 Android 客户端为 P1。Desktop、Web、Android 与飞书共享 Rust Core、会话管理、调度、权限与事件，客户端不复制执行逻辑。
 
 优先评估 Axum + Tokio、版本化 REST API + WebSocket，支持事件序号、断线重连、补拉、幂等命令及并发会话所有权；仅通过受控 API 调用官方 Codex App Server 原生能力。
 
@@ -171,7 +171,7 @@ Desktop 与 Web 共用 React + TypeScript + Vite 前端，按 CodexMonitor 复�
 
 Vite 静态产物优先随 Rust 服务端嵌入发行，生产无需 Node/npm、独立前端服务器或 SSR；保留前端构建工具。
 
-以 Playwright 验证 Web 桌面及手机视口，另真实验证 Windows WebView2、Linux WebKitGTK、macOS WKWebView。
+Playwright 覆盖桌面和手机视口回归。Web 交付另在桌面浏览器、Android 实机 Chrome 与 iPhone 实机 Safari 验收，桌面应用按宿主验证 WebView2、WebKitGTK 与 WKWebView。
 
 先交付响应式 Web（手机浏览器及可选 PWA），再交付原生 Android App（P1）：按 AGENTS.md 固定选用 [Maid Native](https://github.com/HatsyRei/maid-native)（MIT）作为首选 UI 源码复用基底，锁定引入的上游提交、许可及复用路径，选择性复用流式消息/Markdown/代码、会话侧栏、输入框、附件、主题与设置组件；以 Kotlin + Jetpack Compose + Material 3 Expressive 重绘为 Twinny 移动工作台，统一品牌和主题令牌，适配手机/平板、深浅色、系统动态颜色、国际化及键盘。
 
@@ -191,7 +191,7 @@ Web 可按实际收益评估 WASM 复用纯协议、模型及状态逻辑，保�
 
 核心功能：实时会话/流式输出/工具调用/代码变更/任务状态、新建与恢复会话、消息、Goal/Steer/取消/审批（按官方实际支持）、PR/CI/Kody 进度与阻塞、文字图片文件及后续语音、任务完成/审批/异常/断线通知；后续多主机管理 Windows/Linux/macOS 实例。
 
-默认仅监听本机，远程访问显式启用，优先局域网/VPN，可选 HTTPS 反向代理；设备配对、可撤销凭据、最小权限、TLS（非本机连接）、来源校验、限流、敏感日志脱敏、审批授权及附件限制，不直接暴露 Codex App Server，不向客户端下发供应商密钥。
+默认仅监听本机。远程 Web 访问须显式启用，通过 TLS 提供访问密码登录及可撤销会话。Web 登录无需设备配对。Agent Link 另行验证已配对设备的身份和权限。保留来源校验、限流、最小权限、日志脱敏、审批授权及附件限制。Codex App Server 和供应商密钥留在宿主。
 
 远程断线不终止后台任务，不重复执行命令；按宿主系统、实际支持架构和七类入口建立验收矩阵，逐项记录支持状态（支持、部分支持、未支持、上游受限），另列真实验收结果（通过、未通过、未验收）及实测证据；未交付且非上游受限的能力标为未支持，已实现但无实测证据的能力保留实际支持状态并标为未验收，验收通过或未通过均须附证据。
 
@@ -279,7 +279,7 @@ README 双语及产品界面随真实交付体现定位，不为品牌调整中�
 
 飞书和微信是个人助理 P0 渠道。Rust Core 的 Channel Gateway 注册 Channel Adapter，复用已有飞书事件、权限、卡片和媒体实现的有效语义。飞书优先 WebSocket，按 API 能力支持 Webhook 等部署形态。微信采用腾讯确认的扫码、登录状态轮询、期限及重新绑定。按服务端要求处理 PIN 和实名确认，按实际 iLink 支持处理消息和媒体。GUI 与后台分离，Windows、Linux、macOS 及无头部署共用持久化状态。Telegram、QQ、钉钉与企业微信按同一接口后续接入。
 
-绑定以已核验平台账号、机器人和私聊为作用域。指定私聊和 GUI 默认路由到同一助理的持久主会话。独立校验普通身份、通知范围、用户授权及设备能力；陌生用户及群聊保持隔离。来信保存来源和实际事件标识，向原渠道投递获准的回复并同步 GUI。每次投递和重试前按目标渠道、接收者、内容来源与数据范围独立核验外发授权。以平台账号及消息 ID 去重，先将游标覆盖的入站消息写入可恢复的持久队列，再落盘并确认游标。重复投递复用已入队记录。同步保留派发记录和已确认出站，重试前核对副作用并拒绝跨渠道回环。转发、会话定位与通知采用确定性处理。凭据仅在所属宿主受保护存储，解绑后撤销授权并停止相关派发。
+以已核验的平台账号、机器人及聊天标识检查授权。飞书群聊沿用 `/activate` 和群响应规则，群聊普通消息通过核验后按 `conversationKey` 接续该群主会话。带 `larkThreadId` 的消息按两个字段组成的键查找既有话题绑定。首次未命中时，创建并绑定该话题的独立会话，后续消息复用绑定。私聊、不同群及同群不同话题各自隔离。渠道与个人助理的持久会话边界遵循 [AGENTS](../../AGENTS.md)。独立校验普通身份、通知范围、用户授权及设备能力。来信保存来源和实际事件标识，向原渠道投递获准的回复并同步 GUI。首次投递及每次重试前，须确认目标渠道、接收者、内容来源与数据范围的外发授权全部通过；拒绝或无法确认时停止派发。以平台账号及消息 ID 去重，先将游标覆盖的入站消息写入可恢复的持久队列，再落盘并确认游标。重复投递复用已入队记录。同步保留派发记录和已确认出站。进程内重试及重启恢复均先核对前次结果，已确认的只补记完成，结果未知时停止自动重发。拒绝跨渠道回环。转发、会话定位与通知采用确定性处理。凭据仅在所属宿主受保护存储，解绑后撤销授权并停止相关派发。
 
 上游核验以具体提交和源码为准。[OpenClaw](https://github.com/openclaw/openclaw/tree/172dab9032bb417f01bc848efa69e9e5851eaaa7) 的 `extensions/feishu/src` 参考长连接、配置、私聊与群聊策略，`src/gateway/server-channels.ts` 与 `src/routing/resolve-route.ts` 参考生命周期和路由。[Hermes](https://github.com/NousResearch/hermes-agent/tree/b071c23b08aaf0a03b78b010df03ebee072cc793) 的 `gateway/session.py`、适配器、持久投递和 `cron/scheduler_delivery.py` 参考会话来源及定时投递。[腾讯微信插件](https://github.com/Tencent/openclaw-weixin/tree/ffc7ae1686e84da944579af37f4fbef522183688) 的 `src/auth`、`src/api`、`src/monitor`、`src/cdn` 与入站授权用于核对登录、长轮询、媒体和权限。三者源码许可为 MIT，复用保持版权与许可，服务使用另按平台授权。微信插件在未配置 owner 时的宽松行为不适用于私人助理。
 
