@@ -1,5 +1,6 @@
 use std::{
     collections::{HashMap, HashSet},
+    path::PathBuf,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -19,6 +20,8 @@ use super::{
         Codex事件接收器, Codex连接, 内部请求响应, 写入终结, 有序响应内容, 连接流项, 连接错误,
     },
     goal_projection::{目标事件路由, 目标投影, 目标投影错误},
+    goal_resume::{校验可选目标, 核验替换目标},
+    goal_resume_store::保存替换前目标,
     goal_short_turn::轮次证据,
 };
 
@@ -826,7 +829,7 @@ impl 目标控制器 {
 
     /// 调用方必须持续消费事件及处理审批。取消准备会封存该代次的线程。
     pub async fn 准备并派发(&self, 参数: 目标准备参数) -> Result<u64, String> {
-        self.准备并派发内(参数, None, None).await
+        self.准备并派发内(参数, None, None, None).await
     }
 
     /// 登记确认前不发起上游准备请求；调用方丢弃确认将封存已建立的跟踪。
@@ -835,7 +838,7 @@ impl 目标控制器 {
         参数: 目标准备参数,
         登记: oneshot::Sender<(u64, oneshot::Sender<()>)>,
     ) -> Result<u64, String> {
-        self.准备并派发内(参数, Some(登记), None).await
+        self.准备并派发内(参数, Some(登记), None, None).await
     }
 
     pub async fn 持租约准备并派发已登记(
@@ -843,8 +846,10 @@ impl 目标控制器 {
         参数: 目标准备参数,
         登记: oneshot::Sender<(u64, oneshot::Sender<()>)>,
         检查: std::sync::Arc<dyn Fn() -> bool + Send + Sync>,
+        归档根: PathBuf,
     ) -> Result<u64, String> {
-        self.准备并派发内(参数, Some(登记), Some(检查)).await
+        self.准备并派发内(参数, Some(登记), Some(检查), Some(归档根))
+            .await
     }
 
     async fn 准备并派发内(
@@ -852,6 +857,7 @@ impl 目标控制器 {
         参数: 目标准备参数,
         登记: Option<oneshot::Sender<(u64, oneshot::Sender<()>)>>,
         租约检查: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+        归档根: Option<PathBuf>,
     ) -> Result<u64, String> {
         let 目标准备参数 {
             启动,
@@ -880,7 +886,13 @@ impl 目标控制器 {
                 .pointer("/collaborationMode/settings/reasoning_effort")
                 .and_then(Value::as_str)
                 != 强度.as_deref()
-            || !matches!(&启动.动作, 目标操作::获取 | 目标操作::设置 { .. })
+            || match &启动.动作 {
+                目标操作::获取 => false,
+                目标操作::设置 { objective } => {
+                    objective.trim().is_empty() || objective.chars().count() > 4000
+                }
+                _ => true,
+            }
         {
             return Err("无效的 Goal 准备参数".into());
         }
@@ -903,6 +915,11 @@ impl 目标控制器 {
                 .send((代次, 确认))
                 .map_err(|_| "Goal 登记接收方已关闭".to_owned())?;
             等待.await.map_err(|_| "Goal 登记未确认".to_owned())?;
+        }
+        if let (目标操作::设置 { .. }, Some(根), Some(检查)) = (&动作, 归档根, 租约检查.clone())
+        {
+            self.准备替换已存目标(&操作, &线程, 代次, 根, 超时, 检查)
+                .await?;
         }
         let (方法, 请求参数) = if 复用已加载 {
             ("thread/read", json!({"threadId":线程,"includeTurns":false}))
@@ -949,6 +966,12 @@ impl 目标控制器 {
         {
             return Err("恢复的线程或供应商不匹配".into());
         }
+        if matches!(&动作, 目标操作::设置 { .. })
+            && 租约检查.is_some()
+            && 响应.pointer("/thread/status/type").and_then(Value::as_str) != Some("idle")
+        {
+            return Err("无法确认原线程空闲，未派发新目标".into());
+        }
         let (屏障, 确认) = oneshot::channel();
         let 更新模型 = self
             .准备请求持租约(
@@ -990,6 +1013,81 @@ impl 目标控制器 {
             .await?;
         守卫.已派发 = true;
         Ok(代次)
+    }
+
+    /// 历史线程加载后，官方引擎可能继续活动目标。先暂停并归档旧目标，再加载线程。
+    async fn 准备替换已存目标(
+        &self,
+        操作: &str,
+        线程: &str,
+        代次: u64,
+        根: PathBuf,
+        超时: Duration,
+        检查: Arc<dyn Fn() -> bool + Send + Sync>,
+    ) -> Result<(), String> {
+        let 请求 = |方法: &str, 参数| {
+            let 方法 = 方法.to_owned();
+            let 检查 = 检查.clone();
+            async move {
+                let (屏障, 确认) = oneshot::channel();
+                let 结果 = self
+                    .准备请求持租约(
+                        目标身份 {
+                            操作: 操作.into(),
+                            线程: 线程.into(),
+                            代次,
+                        },
+                        方法,
+                        参数,
+                        超时,
+                        屏障,
+                        Some(检查),
+                    )
+                    .await;
+                确认
+                    .await
+                    .map_err(|_| "目标预检事件屏障已关闭".to_owned())?;
+                结果.map_err(|错误| 错误.to_string())
+            }
+        };
+        let 快照 = 请求("thread/goal/get", json!({"threadId":线程})).await?;
+        let Some(已有) = 校验可选目标(&快照, 线程).map_err(|错误| 错误.to_string())?
+        else {
+            return Ok(());
+        };
+        核验替换目标(已有).map_err(|错误| 错误.to_string())?;
+        let 待保存 = if 已有["status"] == "active" {
+            let 暂停响应 = 请求(
+                "thread/goal/set",
+                json!({"threadId":线程,"status":"paused","origin":"user"}),
+            )
+            .await?;
+            let 已暂停 = 校验可选目标(&暂停响应, 线程)
+                .map_err(|错误| 错误.to_string())?
+                .ok_or("暂停后未找到原目标")?;
+            核验替换目标(已暂停).map_err(|错误| 错误.to_string())?;
+            if 已暂停["status"] != "paused"
+                || 已暂停["objective"] != 已有["objective"]
+                || 已暂停["createdAt"] != 已有["createdAt"]
+                || ["tokensUsed", "timeUsedSeconds"]
+                    .iter()
+                    .any(|字段| 已暂停[*字段].as_u64() < 已有[*字段].as_u64())
+            {
+                return Err("无法确认原目标已安全暂停".into());
+            }
+            已暂停.clone()
+        } else if matches!(
+            已有["status"].as_str(),
+            Some("paused" | "blocked" | "complete" | "usageLimited" | "budgetLimited")
+        ) {
+            已有.clone()
+        } else {
+            return Err("无法确认原目标状态，未派发新目标".into());
+        };
+        tokio::task::spawn_blocking(move || 保存替换前目标(&根, &待保存, || 检查()))
+            .await
+            .map_err(|_| "旧目标归档任务未完成".to_owned())?
+            .map_err(|_| "无法归档原目标，未派发新目标".to_owned())
     }
 
     /// 接收已初始化连接的唯一事件接收器；不得再由其他任务读取该接收器。
@@ -1675,6 +1773,13 @@ async fn 运行(
                 不确定线程.insert(响应.线程.clone());
             }
             let 结果 = match 响应.结果 {
+                // 预检属于待替换的旧目标，不进入本轮目标投影。
+                Ok(值)
+                    if 项.待派发
+                        && matches!(响应.方法.as_str(), "thread/goal/get" | "thread/goal/set") =>
+                {
+                    Ok(值)
+                }
                 Ok(值)
                     if matches!(响应.方法.as_str(), "thread/goal/get" | "thread/goal/set")
                         && 值.get("goal").is_some_and(|目标| !目标.is_null()) =>
@@ -2169,6 +2274,8 @@ async fn 运行(
                         || (方法 == "thread/goal/clear" && !运行清除)
                         || if 准备 {
                             !matches!(方法.as_str(), "thread/read" | "thread/resume" | "thread/settings/update")
+                                && !(租约检查.is_some() && (方法 == "thread/goal/get"
+                                    || (方法 == "thread/goal/set" && 参数["status"] == "paused")))
                         } else {
                             !matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set" | "thread/goal/clear" | "thread/resume" | "thread/settings/update")
                         }
@@ -2176,11 +2283,11 @@ async fn 运行(
                         || (方法 == "thread/goal/set" && 参数["status"] == "active" && (!项.激活周期已开始 || 项.激活写入已发))
                         || (方法 == "thread/goal/set" && !运行更新 && (!matches!(参数.get("status").and_then(Value::as_str), Some("paused" | "active"))
                             || 参数.as_object().is_none_or(|对象| 对象.keys().any(|键| !matches!(键.as_str(), "threadId" | "status" | "origin")))
-                            || 参数.get("origin").is_some_and(|来源| 来源.as_str() != Some(if 运行暂停 { "user" } else { "automatic" })))) {
+                            || 参数.get("origin").is_some_and(|来源| 来源.as_str() != Some(if 运行暂停 || 准备 { "user" } else { "automatic" })))) {
                         let _ = 回复.send(Err(恢复请求错误::不可用)); continue;
                     }
                     if 方法 == "thread/goal/set" && !运行更新 {
-                        参数["origin"] = json!(if 运行暂停 { "user" } else { "automatic" });
+                        参数["origin"] = json!(if 运行暂停 || 准备 { "user" } else { "automatic" });
                     }
                     if 方法 == "thread/goal/set" && 参数["status"] == "active" { 项.激活写入已发 = true; }
                     项.恢复请求中 = true;
@@ -2587,6 +2694,11 @@ fn 派发请求(
                 .await;
             return;
         }
+        let 期望目标 = if 租约检查.is_some() && 方法 == "thread/goal/set" {
+            参数["objective"].as_str().map(str::to_owned)
+        } else {
+            None
+        };
         let (mut 请求, 屏障) = 连接.发起内部请求(方法, 参数);
         let 响应 = tokio::select! {
             biased;
@@ -2603,6 +2715,17 @@ fn 派发请求(
         }
         let (结果, 结果未知, 事件水位) = match 响应 {
             Some(Ok(Ok(响应))) if 写入结果.is_ok() => match 响应.结果 {
+                Ok(值)
+                    if 期望目标.as_deref().is_some_and(|目标| {
+                        值.pointer("/goal/objective").and_then(Value::as_str) != Some(目标)
+                    }) =>
+                {
+                    (
+                        Err((目标失败代码::结果未知, "上游回执未核实新目标".into())),
+                        true,
+                        响应.事件水位,
+                    )
+                }
                 Ok(值) => (Ok(值), false, 响应.事件水位),
                 Err(连接错误::远端(_)) => (
                     Err((目标失败代码::失败, "上游拒绝请求".into())),

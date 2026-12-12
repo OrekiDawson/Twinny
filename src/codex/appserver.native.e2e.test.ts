@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { execa } from "execa";
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -466,18 +466,25 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       expect(await updated).toMatchObject({ threadId: "t", objective: "new objective" });
       const requests = readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith("RPC="))
         .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
+      expect(requests.findIndex((request) => request.method === "thread/goal/get")).toBeLessThan(
+        requests.findIndex((request) => request.method === "thread/goal/set" && request.params?.status === "paused")
+      );
+      expect(requests.findIndex((request) => request.method === "thread/goal/set" && request.params?.status === "paused")).toBeLessThan(
+        requests.findIndex((request) => request.method === "thread/resume")
+      );
       expect(requests.filter((request) => request.method === "thread/goal/set").map((request) => request.params))
         .toContainEqual(expect.objectContaining({ threadId: "t", objective: "new objective", origin: "user" }));
       const history = join(dir, "twinny-goal-archive");
-      const entries = readdirSync(history);
-      expect(entries).toHaveLength(1);
-      expect(JSON.parse(readFileSync(join(history, entries[0]!), "utf8"))).toMatchObject({
-        threadId: "t", objective: "run", timeUsedSeconds: 0, tokensUsed: 0
-      });
+      const entries = readdirSync(history).map((entry) => JSON.parse(readFileSync(join(history, entry), "utf8")));
+      expect(entries).toHaveLength(2);
+      expect(entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ threadId: "t", objective: "recover", status: "paused", timeUsedSeconds: 0, tokensUsed: 0 }),
+        expect.objectContaining({ threadId: "t", objective: "run", status: "active", timeUsedSeconds: 0, tokensUsed: 0 })
+      ]));
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 
-  it("pauses a running Goal through the native production entry", async () => {
+  it("starts and pauses a Goal without archiving a missing prior Goal", async () => {
     const dir = mkdtempSync(join(tmpdir(), "twinny-native-run-pause-"));
     const fixture = join(dir, process.platform === "win32" ? "fixture.exe" : "fixture");
     const source = fileURLToPath(new URL("../../crates/twinny-core/tests/fixtures/appserver_native_fixture.rs", import.meta.url));
@@ -485,7 +492,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
     const trace = join(dir, "trace.txt");
     writeFileSync(join(dir, "config.toml"), 'model = "test-model"\nmodel_provider = "test-provider"\nmodel_reasoning_effort = "high"\n');
     const server = new CodexAppServer({ profile: "host", binary: fixture, codexHome: dir, cwd: dir,
-      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1" }, requestTimeoutMs: 5000 });
+      nativeBridgeBinary: bridge!, env: { ...process.env, TWINNY_FIXTURE_TRACE: trace, TWINNY_FIXTURE_RECOVERY: "1", TWINNY_FIXTURE_MISSING_GOAL: "1" }, requestTimeoutMs: 5000 });
     let paused: ReturnType<typeof server.pauseThreadGoal> | undefined;
     try {
       await server.start();
@@ -501,6 +508,7 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
         .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
       expect(requests.filter((request) => request.method === "thread/goal/set").map((request) => request.params))
         .toEqual([expect.objectContaining({ objective: "run", origin: "user" }), expect.objectContaining({ status: "paused", origin: "user" })]);
+      expect(existsSync(join(dir, "twinny-goal-archive"))).toBe(false);
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 

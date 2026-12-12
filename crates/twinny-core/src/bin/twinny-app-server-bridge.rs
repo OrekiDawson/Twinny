@@ -2298,7 +2298,7 @@ async fn 运行(
                             if let Err(e) = 输出(输出队列, 字节, json!({"type":"goal/rejected","operationId":操作,"threadId":线程,"message":"Codex home is required for Goal ownership"})) { break Err(e.into()); }
                             continue;
                         };
-                        let (守卫, 服务) = match 获取运行协调(根, 线程.clone(), 租约引用已释放.clone()).await {
+                        let (守卫, 服务) = match 获取运行协调(根.clone(), 线程.clone(), 租约引用已释放.clone()).await {
                             Ok(值) => 值,
                             Err(获取协调错误::运行租约(错误)) => {
                                 let 未知 = matches!(错误, GuardError::OutcomeUnknown);
@@ -2330,7 +2330,7 @@ async fn 运行(
                         let 任务操作 = 操作.clone();
                         let (代次发送, 代次接收) = oneshot::channel::<u64>();
                         let 句柄 = tokio::spawn(async move {
-                            let 结果 = 控制副本.持租约准备并派发已登记(参数, 登记, 检查).await;
+                            let 结果 = 控制副本.持租约准备并派发已登记(参数, 登记, 检查, 根).await;
                             let 代次 = 代次接收.await.unwrap_or(0);
                             let _ = 发送.send((任务线程, 任务操作, 代次, 结果)).await;
                         });

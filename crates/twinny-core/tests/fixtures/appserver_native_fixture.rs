@@ -16,6 +16,7 @@ fn main() {
     let mut goal_status = "active";
     let mut goal_objective = "recover";
     let mut goal_updated_at = 1u64;
+    let mut goal_written = false;
     for line in io::stdin().lock().lines() {
         let line = line.unwrap();
         writeln!(file, "RPC={line}").unwrap();
@@ -28,7 +29,7 @@ fn main() {
             out.flush().unwrap();
             continue;
         }
-        if recovery && line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_MISSING_GOAL").is_some() {
+        if recovery && !goal_written && line.contains("\"method\":\"thread/goal/get\"") && std::env::var_os("TWINNY_FIXTURE_MISSING_GOAL").is_some() {
             let id = line.split("\"id\":").nth(1).unwrap().split(|c: char| !c.is_ascii_digit()).next().unwrap();
             writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":null}}}}").unwrap();
             out.flush().unwrap();
@@ -38,6 +39,7 @@ fn main() {
             let id = line.split("\"id\":").nth(1).unwrap()
                 .split(|c: char| !c.is_ascii_digit()).next().unwrap();
             if line.contains("\"method\":\"thread/goal/set\"") {
+                goal_written = true;
                 goal_status = if line.contains("\"status\":\"paused\"") { "paused" } else { "active" };
                 if line.contains("\"objective\":\"new objective\"") { goal_objective = "new objective"; }
                 if line.contains("\"objective\":\"run\"") { goal_objective = "run"; }
@@ -85,7 +87,7 @@ fn main() {
                 writeln!(out, "{{\"id\":{id},\"result\":{{\"data\":[{{\"hooks\":[{{\"key\":\"context\",\"currentHash\":\"sha256:context\",\"command\":{hook},\"source\":\"sessionFlags\",\"matcher\":\"^Bash$\",\"enabled\":true}}]}}]}}}}").unwrap();
             } else if line.contains("thread/resume") {
                 let provider = if std::env::var_os("TWINNY_FIXTURE_WRONG_PROVIDER").is_some() { "other-provider" } else { "test-provider" };
-                writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"t\"}},\"model\":\"test-model\",\"modelProvider\":\"{provider}\",\"reasoningEffort\":\"high\"}}}}").unwrap();
+                writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"t\",\"status\":{{\"type\":\"idle\"}}}},\"model\":\"test-model\",\"modelProvider\":\"{provider}\",\"reasoningEffort\":\"high\"}}}}").unwrap();
             } else if line.contains("collaborationMode") && std::env::var_os("TWINNY_FIXTURE_FAIL_DEFAULT").is_some() {
                 writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32603,\"message\":\"settings rejected\"}}}}").unwrap();
             } else if line.contains("thread/settings/update") && !line.contains("collaborationMode") && std::env::var_os("TWINNY_FIXTURE_FAIL_MODEL").is_some() {

@@ -1474,8 +1474,9 @@ fn 校验目标<'a>(响应: &'a Value, 线程: &str) -> Result<&'a Value, 恢复
     Ok(目标)
 }
 
-fn 校验可选目标<'a>(
-    响应: &'a Value, 线程: &str
+pub(super) fn 校验可选目标<'a>(
+    响应: &'a Value,
+    线程: &str,
 ) -> Result<Option<&'a Value>, 恢复错误> {
     match 响应.get("goal") {
         Some(Value::Null) => Ok(None),
@@ -1484,7 +1485,7 @@ fn 校验可选目标<'a>(
     }
 }
 
-fn 核验替换目标(目标: &Value) -> Result<(), 恢复错误> {
+pub(super) fn 核验替换目标(目标: &Value) -> Result<(), 恢复错误> {
     if 目标["objective"].as_str().is_none_or(str::is_empty)
         || 目标["tokensUsed"].as_u64().is_none()
         || 目标["timeUsedSeconds"].as_u64().is_none()

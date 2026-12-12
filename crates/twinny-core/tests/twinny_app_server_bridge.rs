@@ -28,6 +28,9 @@ fn main() {
  let mut 暂存启动数量 = 0;
  let mut delayed_goal_released = false;
  let mut pause_prepare_status = "active";
+ let mut pause_prepare_objective = "old objective";
+ let mut t_loaded = false;
+ let mut 新目标 = std::collections::HashMap::new();
  let mut resume_status = "active";
  let mut resume_gets = 0;
  for line in input.lock().lines() {
@@ -246,12 +249,13 @@ fn main() {
    let id = pending_pause_prepare.take().unwrap();
    writeln!(out, "{{\"id\":{id},\"result\":{{\"thread\":{{\"id\":\"pause-prep\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}").unwrap();
   } else if line.contains("thread/goal/get") && line.contains("pause-prep") {
-   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"{pause_prepare_status}\"}}}}}}", request_id(&line)).unwrap();
+   writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"{pause_prepare_status}\",\"objective\":\"{pause_prepare_objective}\",\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1,\"updatedAt\":1}}}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/set") && line.contains("pause-prep") {
    if line.contains("\"objective\":\"new objective\"") {
-    if line.contains("\"status\"") || line.contains("\"origin\"") { std::process::exit(13); }
+    if line.contains("\"status\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(13); }
+    pause_prepare_objective = "new objective";
     writeln!(out, "{{\"method\":\"fixture/before-objective-response\"}}").unwrap();
-    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"active\",\"objective\":\"new objective\"}}}}}}", request_id(&line)).unwrap();
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"pause-prep\",\"status\":\"active\",\"objective\":\"new objective\",\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":2,\"updatedAt\":2}}}}}}", request_id(&line)).unwrap();
     continue;
    }
    if !line.contains("\"status\":\"paused\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(12); }
@@ -260,10 +264,11 @@ fn main() {
   } else if line.contains("thread/resume") && line.contains("lease-thread") {
    writeln!(out, "{{\"method\":\"test/recovery-pending\"}}").unwrap();
   } else if line.contains("thread/resume") && line.contains("\"threadId\":\"t\"") {
-   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"t\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
+   t_loaded = true;
+   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"t\",\"status\":{{\"type\":\"idle\"}}}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/resume") && ["s", "missing-thread", "rejected-thread"].iter().any(|t| line.contains(&format!("\"threadId\":\"{t}\""))) {
    let thread = ["s", "missing-thread", "rejected-thread"].iter().find(|t| line.contains(&format!("\"threadId\":\"{t}\""))).unwrap();
-   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{thread}\"}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
+   writeln!(out, "{{\"id\":{},\"result\":{{\"thread\":{{\"id\":\"{thread}\",\"status\":{{\"type\":\"idle\"}}}},\"model\":\"m\",\"modelProvider\":\"p\"}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/settings/update") {
    writeln!(out, "{{\"id\":{},\"result\":{{}}}}", request_id(&line)).unwrap();
   } else if line.contains("thread/goal/clear") {
@@ -284,6 +289,12 @@ fn main() {
     writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":null}}}}").unwrap();
    } else if line.contains("rejected-thread") {
     writeln!(out, "{{\"id\":{id},\"error\":{{\"code\":-32000,\"message\":\"test-secret-token\"}}}}").unwrap();
+   } else if let Some((线程, &(状态, 目标))) = ["t", "s"].iter().copied()
+       .find(|线程| line.contains(&format!("\"threadId\":\"{线程}\"")))
+       .and_then(|线程| 新目标.get(线程).map(|目标| (线程, 目标))) {
+    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"{线程}\",\"status\":\"{状态}\",\"objective\":\"{目标}\",\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1,\"updatedAt\":1}}}}}}").unwrap();
+   } else if line.contains("\"threadId\":\"s\"") || (!t_loaded && line.contains("\"threadId\":\"t\"")) {
+    writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":null}}}}").unwrap();
    } else {
     writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"active\"}}}}}}").unwrap();
     writeln!(out, "{{\"id\":\"goal-approval\",\"method\":\"item/commandExecution/requestApproval\",\"params\":{{\"threadId\":\"t\"}}}}").unwrap();
@@ -293,11 +304,13 @@ fn main() {
     let status = if line.contains("paused") { "paused" } else { "active" };
     writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"recover-thread\",\"status\":\"{status}\"}}}}}}", request_id(&line)).unwrap();
    } else if line.contains("instant terminal") || line.contains("instant complete") {
-    let status = if line.contains("instant complete") { "complete" } else { "blocked" };
-    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"{status}\"}}}}}}", request_id(&line)).unwrap();
+    let (状态, 目标) = if line.contains("instant complete") { ("complete", "instant complete") } else { ("blocked", "instant terminal") };
+    新目标.insert("t", (状态, 目标));
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"status\":\"{状态}\",\"objective\":\"{目标}\",\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1,\"updatedAt\":1}}}}}}", request_id(&line)).unwrap();
    } else {
     if !line.contains("my objective") || !line.contains("\"status\":\"active\"") || !line.contains("\"origin\":\"user\"") { std::process::exit(8); }
-    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\"}}}}}}", request_id(&line)).unwrap();
+    新目标.insert("s", ("blocked", "my objective"));
+    writeln!(out, "{{\"id\":{},\"result\":{{\"goal\":{{\"threadId\":\"s\",\"status\":\"blocked\",\"objective\":\"my objective\"}}}}}}", request_id(&line)).unwrap();
    }
   } else if line.contains("recover-approval") && line.contains("accept") {
    let id = pending_recovery.take().unwrap();
