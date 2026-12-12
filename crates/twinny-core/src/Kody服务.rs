@@ -2868,7 +2868,7 @@ fn 拉取请求协议值(拉取请求: &拉取请求快照) -> Value {
     })
 }
 
-fn 审查运行状态(运行: &Value) -> &str {
+pub(crate) fn 审查运行状态(运行: &Value) -> &str {
     let 状态 = 运行
         .pointer("/automationExecution/status")
         .and_then(Value::as_str);

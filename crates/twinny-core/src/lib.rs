@@ -20,6 +20,8 @@ pub mod agent_pairing;
 pub mod agent_trust;
 pub mod codex;
 pub mod command_router;
+#[path = "Kody门禁.rs"]
+pub mod pr_review_gate;
 pub mod process;
 #[path = "供应商目录.rs"]
 pub mod provider_catalog;
