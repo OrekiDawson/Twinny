@@ -1,5 +1,5 @@
 import hashlib
-from http.client import IncompleteRead
+from http.client import IncompleteRead, RemoteDisconnected
 import io
 from pathlib import Path
 import tempfile
@@ -76,6 +76,13 @@ class 字体续传测试(unittest.TestCase):
                  下载响应(b"ont", 206, "bytes 10-12/13")],
                 ["bytes=0-4", "bytes=5-9", "bytes=10-12"],
             )
+
+    def test_网关断开连接后继续请求同一范围(self):
+        self.验证下载(
+            [下载响应(b"verif"), RemoteDisconnected("test disconnect"),
+             下载响应(b"ied-font", 206, "bytes 5-12/13")],
+            [None, "bytes=5-", "bytes=5-"],
+        )
 
     def test_首次读取异常自带字节时按已收长度续传(self):
         self.验证下载(

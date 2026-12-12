@@ -135,13 +135,13 @@ def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
                     partial.truncate()
                     raise
                 return
-            except (URLError, TimeoutError, ValueError, IncompleteRead) as error:
+            except (URLError, TimeoutError, ConnectionError, ValueError, IncompleteRead) as error:
                 if isinstance(error, HTTPError):
                     error.close()
                 if isinstance(error, HTTPError) and error.code == 416:
                     partial.seek(0)
                     partial.truncate()
-                if isinstance(error, HTTPError) and error.code in (502, 503, 504):
+                if isinstance(error, ConnectionError) or isinstance(error, HTTPError) and error.code in (502, 503, 504):
                     网关失败 += 1
                 else:
                     传输失败 += 1
