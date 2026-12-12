@@ -19,12 +19,22 @@ $状态筛选 = '.variables[] | select(.name == "TWINNY_PR_CLOSEOUT_V1") | .valu
 $硬上限 = 5
 $行数上限 = 1500
 $文件上限 = 30
-$授权配置 = Join-Path $PSScriptRoot '../.github/pr-closeout-window.json'
+# .github/pr-closeout-window.json 在已发布授权修订中的 Git 对象编号。
+$拆分授权对象 = '83ebe82cc9a0943f681af56ff033cae1acb02f5d'
+$拆分截止时间 = [DateTimeOffset]::new(2026, 12, 13, 11, 0, 0, [TimeSpan]::Zero)
 $完整提交格式 = '^[0-9a-f]{40}$'
 
 function 读取拆分授权([DateTimeOffset]$现在) {
-    if (!(Test-Path -LiteralPath $授权配置 -PathType Leaf)) { return $null }
-    $授权 = Get-Content -LiteralPath $授权配置 -Raw | ConvertFrom-Json -DateKind String
+    if ($现在 -ge $拆分截止时间) { return $null }
+    # 固定到已发布的授权记录，候选工作树不能自行改写配额或登记。
+    $记录文本 = gh api "repos/OrekiDawson/Twinny/git/blobs/$拆分授权对象" --hostname github.com
+    if ($LASTEXITCODE -ne 0 -or !$记录文本) { throw '无法读取已核准的巨型 PR 拆分授权修订。' }
+    $记录对象 = $记录文本 | ConvertFrom-Json
+    if ($记录对象.sha -cne $拆分授权对象 -or $记录对象.encoding -cne 'base64') {
+        throw 'GitHub 返回的拆分授权对象与已核准的修订不符。'
+    }
+    $授权文本 = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($记录对象.content))
+    $授权 = $授权文本 | ConvertFrom-Json -DateKind String
     if ($null -eq $授权 -or $授权.repository -cne 'OrekiDawson/Twinny' -or
         $授权.active -isnot [bool] -or $授权.maxOpen -isnot [long] -or $授权.maxOpen -ne 10 -or
         $授权.expiresAt -cnotmatch '^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$' -or
@@ -46,7 +56,14 @@ function 读取拆分授权([DateTimeOffset]$现在) {
     }
     $截止 = [DateTimeOffset]::ParseExact($授权.expiresAt, "yyyy-MM-dd'T'HH:mm:ss'Z'",
         [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal)
+    if ($截止 -ne $拆分截止时间) { throw '拆分授权修订与本次批准的截止时间不符。' }
     if ($授权.active -and $现在 -lt $截止) { return $授权 }
+}
+
+function 读取远端主干([string]$仓库) {
+    $提交 = gh api "repos/$仓库/git/ref/heads/main" --hostname github.com --jq '.object.sha'
+    if ($LASTEXITCODE -ne 0 -or $提交 -cnotmatch $完整提交格式) { throw '无法核实当前 GitHub 主干。' }
+    return $提交
 }
 
 function 读取拆分来源([string]$仓库, [int]$编号) {
@@ -70,8 +87,7 @@ function 核验拆分候选($授权, $候选规模, $来源) {
             $_.baseSha -ceq $候选规模.基线提交
     }
     if (!$记录) { throw '当前候选提交及基线缺少与来源绑定的机器可读拆分记录。' }
-    $主干 = gh api "repos/$($授权.repository)/git/ref/heads/main" --hostname github.com --jq '.object.sha'
-    if ($LASTEXITCODE -ne 0 -or $主干 -cne $记录.baseSha) {
+    if ((读取远端主干 $授权.repository) -cne $记录.baseSha) {
         throw '拆分记录的基线不是当前 GitHub 主干。'
     }
     git merge-base --is-ancestor $记录.sourceCommit $来源.head.sha
@@ -81,6 +97,9 @@ function 核验拆分候选($授权, $候选规模, $来源) {
     $复核 = 读取拆分来源 $授权.repository $来源.number
     if (!$复核 -or $复核.head.sha -cne $来源.head.sha) {
         throw '拆分来源已关闭或提交发生变化，请重新核验。'
+    }
+    if ((读取远端主干 $授权.repository) -cne $记录.baseSha) {
+        throw '核验拆分来源期间 GitHub 主干已推进，请重新核验。'
     }
 }
 
@@ -203,10 +222,19 @@ foreach ($名称 in $项目列表) {
     $允许新增 = $false
     $实测规模 = @()
     try {
+        $结果 = gh api graphql --hostname github.com -f "query=$查询" -f "name=$名称" --jq '.data.repository.pullRequests.totalCount'
+        if ($LASTEXITCODE -ne 0 -or "$结果" -notmatch '^\d+$') {
+            throw '无法确认开放 PR 数。'
+        }
+        $数量 = [int]$结果
+        if ($数量 -gt $硬上限) { $模式 = '强制收口' }
         if ($名称 -eq 'Twinny') {
             $授权 = 读取拆分授权 ([DateTimeOffset]::UtcNow)
             if ($授权) {
-                foreach ($编号 in $授权.sourcePullRequests) {
+                $主干 = 读取远端主干 $仓库
+                $登记来源 = $授权.candidates | Where-Object { $_.baseSha -ceq $主干 } |
+                    Select-Object -ExpandProperty sourcePullRequest -Unique
+                foreach ($编号 in $登记来源) {
                     $来源 = 读取拆分来源 $仓库 $编号
                     if ($来源) { $开放拆分来源[[int]$编号] = $来源 }
                 }
@@ -218,12 +246,7 @@ foreach ($名称 in $项目列表) {
                 }
             }
         }
-        $结果 = gh api graphql --hostname github.com -f "query=$查询" -f "name=$名称" --jq '.data.repository.pullRequests.totalCount'
-        if ($LASTEXITCODE -ne 0 -or "$结果" -notmatch '^\d+$') {
-            throw '无法确认开放 PR 数。'
-        }
-        $数量 = [int]$结果
-        if ($数量 -gt $当前硬上限) { $模式 = '强制收口' }
+        $模式 = if ($数量 -gt $当前硬上限) { '强制收口' } else { '无法核实' }
 
         $状态 = gh api "repos/$仓库/actions/variables" --hostname github.com --paginate --jq $状态筛选
         if ($LASTEXITCODE -ne 0 -or ($null -ne $状态 -and $状态 -cnotin @('active', 'clear'))) {
@@ -232,11 +255,6 @@ foreach ($名称 in $项目列表) {
         $新状态 = if ($数量 -gt $当前硬上限) { 'active' }
             elseif ($数量 -lt $当前硬上限) { 'clear' }
             else { $状态 }
-        # 由总控串行执行，只有跨越硬上限时才写入同一个仓库状态。
-        if (($新状态 -ceq 'active' -and $状态 -cne 'active') -or ($新状态 -ceq 'clear' -and $状态 -ceq 'active')) {
-            gh variable set $状态变量 --repo "github.com/$仓库" --body $新状态 | Out-Null
-            if ($LASTEXITCODE -ne 0) { throw '无法同步 GitHub 中的收口状态。' }
-        }
         $模式 = if ($新状态 -ceq 'active') { '强制收口' }
             elseif ($数量 -eq $当前硬上限) { '硬上限冻结' }
             elseif ($数量 -ge $适用上限) { '常态上限冻结' }
@@ -245,14 +263,19 @@ foreach ($名称 in $项目列表) {
         if ($核对规模 -or $审查程序) {
             $实测规模 = @(核验开放规模 $仓库 $数量)
         }
-        if ($授权 -and $检查新增) {
+        if ($授权 -and $检查新增 -and $新状态 -cne 'active' -and $数量 -lt $适用上限) {
             核验拆分候选 $授权 $候选规模 $开放拆分来源[$拆分来源]
         }
-        # Recheck the wall clock after network calls so admission cannot cross the deadline.
-        if ($授权 -and !(读取拆分授权 ([DateTimeOffset]::UtcNow))) {
+        # 网络核验后重新检查时间，准入不能跨过截止时间。
+        if ($授权 -and [DateTimeOffset]::UtcNow -ge $拆分截止时间) {
             throw '临时拆分授权已结束，请重新执行配额检查。'
         }
-        $允许新增 = $数量 -lt $适用上限
+        # 由总控串行执行，只有跨越硬上限时才写入同一个仓库状态。
+        if (($新状态 -ceq 'active' -and $状态 -cne 'active') -or ($新状态 -ceq 'clear' -and $状态 -ceq 'active')) {
+            gh variable set $状态变量 --repo "github.com/$仓库" --body $新状态 | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw '无法同步 GitHub 中的收口状态。' }
+        }
+        $允许新增 = $新状态 -cne 'active' -and $数量 -lt $适用上限
     } catch {
         $错误 = $_.Exception.Message
     }
