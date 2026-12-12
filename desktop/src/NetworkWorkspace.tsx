@@ -262,7 +262,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
   }, [selection, sessionRefresh, visible]);
 
   useEffect(() => {
-    if (!session || !selection || !当前可运行) return;
+    if (!session || !selection || !当前可运行 || connections.pending) return;
     let active = true;
     let timer: number | undefined;
     async function poll(project: Project, id: string) {
@@ -301,7 +301,7 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
     }
     void poll(selection, session.id);
     return () => { active = false; window.clearTimeout(timer); };
-  }, [selection, session, sessionRefresh, 当前可运行]);
+  }, [selection, session, sessionRefresh, 当前可运行, connections.pending]);
 
   useLayoutEffect(() => {
     if (!visible || !当前可读取活动 || 任务不可读 || !selection || !session || !activityRequest || !活动范围) return;
@@ -490,7 +490,13 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         <div className="workspace-heading">
           <h1 className="conversation-title">{t.title}</h1>
           <button type="button" className="quiet-button" disabled={busy || connections.pending}
-            onClick={() => setRefresh(value => value + 1)}>{t.reconnect}</button>
+            onClick={() => {
+              ++taskLoad.current;
+              任务记录.current = null;
+              if (session) 设置任务读取状态("暂不可用");
+              setConnections(之前 => ({ ...之前, pending: true }));
+              setRefresh(代次 => 代次 + 1);
+            }}>{t.reconnect}</button>
         </div>
         {connections.pending && <p role="status">{t.connecting}</p>}
         {connections.failed && <p role="alert">{t.errors.trust_unavailable}</p>}
