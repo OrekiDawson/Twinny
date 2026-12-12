@@ -15,6 +15,7 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
   const [state, setState] = useState<菜单状态 | null>(null);
   const [failed, setFailed] = useState(false);
   const popup = useRef<HTMLDivElement>(null);
+  const pointerSelection = useRef<菜单状态 | null>(null);
 
   useEffect(() => {
     if (import.meta.env.DEV || !isTauri()) return;
@@ -66,6 +67,7 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
     {children}
     {state && createPortal(<div ref={popup} role="menu" aria-label={labels.title} className="context-menu"
       onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
+      onPointerDown={event => { if (event.button === 0) pointerSelection.current = state; }}
       onKeyDown={event => {
         if (event.key === "Escape" || event.key === "Tab") {
           if (event.key === "Escape") event.preventDefault();
@@ -85,7 +87,9 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
         }
       }}>
       {state.items.map(item => <button key={item.label} role="menuitem" type="button" tabIndex={-1} disabled={item.disabled}
-        onClick={() => {
+        onClick={event => {
+          // A long press can synthesize a click on the menu that just opened under the finger.
+          if (event.detail > 0 && pointerSelection.current !== state) return;
           close();
           void Promise.resolve().then(item.run).catch(() => setFailed(true));
         }}>
