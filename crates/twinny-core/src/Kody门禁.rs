@@ -201,13 +201,27 @@ fn 问题(正文: &str) -> Option<(&str, &'static str)> {
     Some((标题, 严重度))
 }
 
+#[derive(Clone, Copy)]
+struct 线程状态 {
+    已解决: bool,
+    已过期: bool,
+}
+
+fn 严重级别(文案: &str) -> usize {
+    ["unknown", "low", "medium", "high", "critical"]
+        .iter()
+        .position(|级别| *级别 == 文案)
+        .unwrap_or(0)
+}
+
 fn 汇总意见(
     行内: &[Value],
     审查: &[Value],
     普通: &[Value],
-    线程: &BTreeMap<String, bool>,
+    线程: &BTreeMap<String, 线程状态>,
 ) -> Vec<Value> {
     let mut 问题集 = BTreeMap::<(_, _, _, _, Option<u64>), Value>::new();
+    let mut 唯一候选 = BTreeMap::<&str, Option<_>>::new();
     for (类别, 列表) in [("inline", 行内), ("review", 审查), ("comment", 普通)] {
         for 条目 in 列表.iter().filter(|项| 官方审查机器人(项)) {
             let Some((标题, 严重度)) = 条目["body"].as_str().and_then(问题) else {
@@ -223,30 +237,34 @@ fn 汇总意见(
             let 行号 = 条目["original_line"]
                 .as_u64()
                 .or_else(|| 条目["line"].as_u64());
-            let 已解决 = 类别 == "inline"
-                && 条目["node_id"]
-                    .as_str()
-                    .is_some_and(|id| 线程.get(id) == Some(&true));
-            let 新项 = json!({"title":标题,"severity":严重度,"source":类别,"url":条目["html_url"],
-                "headSha":提交,"resolution":if 已解决 {"resolved"} else {"unresolved"}});
-            if 类别 == "comment" {
-                let mut 同名 = 问题集
-                    .iter_mut()
-                    .filter(|((名称, _, _, _, 根评论), _)| *名称 == 标题 && 根评论.is_none());
-                if let Some((_, 对应)) = 同名.next()
-                    && 同名.next().is_none()
-                {
-                    if 对应.get("rootCommentUrl").is_none() {
-                        对应["rootCommentUrl"] = 新项["url"].clone();
-                        对应["rootComments"] = json!([]);
-                    }
-                    if let Some(根评论) = 对应["rootComments"].as_array_mut() {
-                        根评论.push(json!({"url":新项["url"],"severity":严重度}));
-                    }
-                    // Resolving a GitHub thread does not resolve the separate root comment.
-                    对应["rootCommentUnverified"] = json!(true);
-                    continue;
+            let 线程状态 = if 类别 == "inline" {
+                条目["node_id"].as_str().and_then(|标识| 线程.get(标识))
+            } else {
+                None
+            };
+            let 已解决 = 线程状态.is_some_and(|状态| 状态.已解决);
+            let 新项 = json!({"title":标题,"severity":严重度,"sourceSeverity":严重度,
+                "source":类别,"url":条目["html_url"],"headSha":提交,
+                "positionHeadSha":条目["commit_id"],"threadOutdated":线程状态.map(|状态| 状态.已过期),
+                "resolution":if 已解决 {"resolved"} else {"unresolved"}});
+            if 类别 == "comment"
+                && let Some(Some(候选)) = 唯一候选.get(标题)
+                && let Some(对应) = 问题集.get_mut(候选)
+            {
+                if 对应.get("rootCommentUrl").is_none() {
+                    对应["rootCommentUrl"] = 新项["url"].clone();
+                    对应["rootComments"] = json!([]);
                 }
+                if let Some(根评论) = 对应["rootComments"].as_array_mut() {
+                    根评论.push(json!({"url":新项["url"],"severity":严重度}));
+                }
+                if 严重级别(严重度) > 严重级别(对应["severity"].as_str().unwrap_or("unknown"))
+                {
+                    对应["severity"] = json!(严重度);
+                }
+                // Resolving a GitHub thread does not resolve the separate root comment.
+                对应["rootCommentUnverified"] = json!(true);
+                continue;
             }
             // Preserve distinct findings when GitHub carries an old comment onto a new HEAD.
             let 键 = (
@@ -260,6 +278,16 @@ fn 汇总意见(
                     None
                 },
             );
+            if 类别 != "comment" {
+                唯一候选
+                    .entry(标题)
+                    .and_modify(|候选| {
+                        if *候选 != Some(键) {
+                            *候选 = None;
+                        }
+                    })
+                    .or_insert(Some(键));
+            }
             问题集
                 .entry(键)
                 .and_modify(|已有: &mut Value| {
@@ -273,6 +301,16 @@ fn 汇总意见(
     问题集.into_values().collect()
 }
 
+fn 涉及当前差异(意见: &Value, 头: &str) -> bool {
+    if 意见["source"] != "inline" {
+        return 意见["headSha"] == 头;
+    }
+    match 意见["threadOutdated"].as_bool() {
+        Some(过期) => !过期,
+        None => 意见["headSha"] == 头 || 意见["positionHeadSha"] == 头,
+    }
+}
+
 async fn 审查线程(
     gh: &Path,
     目录: &Path,
@@ -280,7 +318,7 @@ async fn 审查线程(
     编号: u64,
     头: &str,
     基线: &str,
-) -> Result<BTreeMap<String, bool>, &'static str> {
+) -> Result<BTreeMap<String, 线程状态>, &'static str> {
     let (所有者, 名称) = 仓库.split_once('/').ok_or("invalid_target")?;
     let mut 当前游标 = None::<String>;
     let mut 游标集合 = HashSet::new();
@@ -315,9 +353,12 @@ async fn 审查线程(
         }
         let 列表 = &请求["reviewThreads"];
         for 项 in 列表["nodes"].as_array().ok_or("incomplete_evidence")? {
-            let 解决 = 项["isResolved"].as_bool().ok_or("incomplete_evidence")?;
+            let 状态 = 线程状态 {
+                已解决: 项["isResolved"].as_bool().ok_or("incomplete_evidence")?,
+                已过期: 项["isOutdated"].as_bool().ok_or("incomplete_evidence")?,
+            };
             if let Some(标识) = 项.pointer("/comments/nodes/0/id").and_then(Value::as_str) {
-                线程.insert(标识.to_owned(), 解决);
+                线程.insert(标识.to_owned(), 状态);
             }
         }
         match 列表["pageInfo"]["hasNextPage"].as_bool() {
@@ -424,10 +465,13 @@ async fn 核对完整(
         || 未解决.is_some_and(|值| 值 > 0)
         || 意见
             .iter()
-            .any(|项| 项["resolution"] != "resolved" && 项["headSha"] == 头);
+            .any(|项| 项["resolution"] != "resolved" && 涉及当前差异(项, 头));
     let 有待归属 = 意见.iter().any(|项| {
         项["rootCommentUnverified"] == true
             || (项["source"] == "comment" && 项["headSha"].is_null())
+            || (项["source"] == "inline"
+                && 项["resolution"] != "resolved"
+                && 项["threadOutdated"].is_null())
     });
     let 已审 = 门禁状态.is_some()
         || 轮次
@@ -580,12 +624,38 @@ mod tests {
                 根评论(3, "third", "独立意见"),
                 根评论(4, "fourth", "独立意见"),
             ],
-            &BTreeMap::from([("old-thread".into(), true), ("unique-thread".into(), true)]),
+            &BTreeMap::from([
+                (
+                    "old-thread".into(),
+                    线程状态 {
+                        已解决: false,
+                        已过期: false,
+                    },
+                ),
+                (
+                    "second-thread".into(),
+                    线程状态 {
+                        已解决: false,
+                        已过期: true,
+                    },
+                ),
+                (
+                    "unique-thread".into(),
+                    线程状态 {
+                        已解决: true,
+                        已过期: false,
+                    },
+                ),
+            ]),
         );
         assert_eq!(证据.len(), 6);
         let 旧意见 = 证据.iter().find(|项| 项["url"] == "old-thread").unwrap();
         assert_eq!(旧意见["headSha"], "old");
-        assert_eq!(旧意见["resolution"], "resolved");
+        assert_eq!(旧意见["resolution"], "unresolved");
+        assert_eq!(旧意见["positionHeadSha"], "new");
+        assert!(涉及当前差异(旧意见, "new"));
+        let 过期意见 = 证据.iter().find(|项| 项["url"] == "second-thread").unwrap();
+        assert!(!涉及当前差异(过期意见, "new"));
         assert_eq!(
             证据
                 .iter()
@@ -596,5 +666,7 @@ mod tests {
         let 独立意见 = 证据.iter().find(|项| 项["url"] == "unique-thread").unwrap();
         assert_eq!(独立意见["rootCommentUnverified"], true);
         assert_eq!(独立意见["rootComments"][1]["url"], "fourth");
+        assert_eq!(独立意见["sourceSeverity"], "unknown");
+        assert_eq!(独立意见["severity"], "high");
     }
 }
