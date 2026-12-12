@@ -584,8 +584,8 @@ fn model_settings(value: &Value) -> Option<ModelChoice> {
 }
 
 #[tauri::command]
-async fn resume_session(id: String, read_only: Option<bool>, window: tauri::WebviewWindow, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>, domain: tauri::State<'_, 运行域>) -> Result<SessionHistory, &'static str> {
-    attachments::check_window(&window)?;
+async fn resume_session(id: String, read_only: Option<bool>, 窗口: tauri::WebviewWindow, registry: tauri::State<'_, TurnRegistry>, 运行时: tauri::State<'_, 活动聊天>, domain: tauri::State<'_, 运行域>) -> Result<SessionHistory, &'static str> {
+    attachments::check_window(&窗口)?;
     let 引擎 = domain.引擎程序()?;
     let 运行域 = Some((引擎.as_path(), domain.引擎配置目录.as_path()));
     if read_only == Some(true) {

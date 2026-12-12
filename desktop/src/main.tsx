@@ -302,6 +302,7 @@ function App() {
   const modelContext = JSON.stringify([history?.id, scope, destination, draftProjectRoot, appearance?.projectRoot]);
   const modelSelection = modelOverride?.context === modelContext ? modelOverride.choice : null;
   const [historyError, setHistoryError] = useState(false);
+  const [只读历史状态, 设置只读历史状态] = useState<{ id: string; 版本: string; 加载中: boolean } | null>(null);
   const [opening, setOpening] = useState(false);
   const [resumeProblem, setResumeProblem] = useState<"resumeProviderChanged" | "resumeProviderModelRequired" | "resumeForkPending" | "resumeForkQueue" | "resumeForkAttachments" | "resumeForkUnsupported" | "resumeUnverifiedFork" | "resumeEndpointUnverified" | "resumeGoalActive" | "resumeFailed" | null>(null);
   const [resumeTarget, setResumeTarget] = useState<ResumeTarget | null>(null);
@@ -318,6 +319,10 @@ function App() {
   const modelTrigger = useRef<HTMLButtonElement>(null);
   const 待核验发送 = useRef(new Map<string, TurnDraft>());
   const selectedChat = useRef<string | null>(null);
+  const 打开会话代次 = useRef(0);
+  const 只读历史代次 = useRef(0);
+  const 只读历史请求 = useRef(new Map<string, Promise<History>>());
+  const 核验中的轮次 = useRef(new Set<string>());
   const 已读会话修订 = useRef<{ id: string; revision: string } | null>(null);
   const 本地会话代数 = useRef(new Map<string, number>());
   const 正在读取历史 = useRef(new Map<string, {
@@ -490,20 +495,30 @@ function App() {
   }
   async function recoverTurn() {
     if (!history || opening) return;
+    const id = history.id;
+    if (核验中的轮次.current.has(id)) return;
+    const 打开代次 = 打开会话代次.current;
+    const 仍为当前会话 = () => selectedChat.current === id && 打开会话代次.current === 打开代次;
+    核验中的轮次.current.add(id);
     setOpening(true);
     try {
-      const draft = 待核验发送.current.get(history.id) ?? null;
-      const 已核验 = await invoke<History>("recover_turn", { id: history.id, draft });
+      const draft = 待核验发送.current.get(id) ?? null;
+      const 已核验 = await invoke<History>("recover_turn", { id, draft });
+      待核验发送.current.delete(id);
+      if (!仍为当前会话()) return;
       if (draft && 已核验.recovered_draft_matches) {
         setPrompt(草稿 => 草稿 === draft.text ? "" : 草稿);
         discardDraftAttachments(draft.attachmentIds);
       }
-      待核验发送.current.delete(history.id);
+      清除只读历史状态();
       setHistory(已核验);
       setTurnError(null);
     }
-    catch { setTurnError("turnUnknown"); }
-    finally { setOpening(false); }
+    catch { if (仍为当前会话()) setTurnError("turnUnknown"); }
+    finally {
+      核验中的轮次.current.delete(id);
+      if (仍为当前会话()) setOpening(false);
+    }
   }
   function updateRunningTurn(id: string, update: (turn: RunningTurn) => RunningTurn) {
     const turn = runningTurns.current.get(id);
@@ -683,8 +698,39 @@ function App() {
       setRunningVersion(version => version + 1);
     }
   }
+  function 清除只读历史状态() {
+    ++只读历史代次.current;
+    设置只读历史状态(null);
+  }
+
+  function 读取只读历史(id: string, 版本: string) {
+    const 代次 = ++只读历史代次.current;
+    const 本地代数 = 本地会话代数.current.get(id) ?? 0;
+    const 键 = JSON.stringify([id, 版本, 本地代数]);
+    const 仍在查看 = () => selectedChat.current === id && 只读历史代次.current === 代次
+      && (本地会话代数.current.get(id) ?? 0) === 本地代数;
+    let 结果 = 只读历史请求.current.get(键);
+    if (!结果) {
+      结果 = invoke<History>("resume_session", { id, readOnly: true });
+      只读历史请求.current.set(键, 结果);
+      const 清除 = () => { 只读历史请求.current.delete(键); };
+      void 结果.then(清除, 清除);
+    }
+    设置只读历史状态({ id, 版本, 加载中: true });
+    void 结果.then(持久历史 => {
+      if (!仍在查看()) return;
+      设置只读历史状态(null);
+      setHistory(之前 => 之前?.id === id && !之前.entries.length && !之前.can_send ? 持久历史 : 之前);
+    }, () => {
+      if (仍在查看()) 设置只读历史状态({ id, 版本, 加载中: false });
+    });
+  }
+
   async function openSession(id: string) {
+    const 代次 = ++打开会话代次.current;
+    const 仍在打开 = () => selectedChat.current === id && 打开会话代次.current === 代次;
     selectedChat.current = id;
+    清除只读历史状态();
     setPlanMode(false); setPlanProgress(null); setPlanProblem(null);
     setResumeProblem(null);
     setResumeTarget(null);
@@ -710,10 +756,10 @@ function App() {
     setOpening(true);
     try {
       const 快照 = await invoke<{ state: string; revision: (string | null)[] }>("turn_state", { id });
-      if (selectedChat.current !== id) return;
+      if (!仍在打开()) return;
       if (快照.state === "ready") {
         const 已保存 = await invoke<History>("resume_session", { id });
-        if (selectedChat.current !== id) return;
+        if (!仍在打开()) return;
         已读会话修订.current = { id, revision: JSON.stringify(快照.revision) };
         setHistory(已保存);
       }
@@ -722,15 +768,11 @@ function App() {
           preserve_draft: false, model_settings: null, model_selection_applied: null, planning: false, executable_plan: null, entries: [] });
         setTurnError(快照.state === "unknown" ? "turnUnknown" : "turnBusy");
         // 轮次锁只限制写入。会话历史仍可读，读取期间也可开始观察其他进程的活动。
-        setOpening(false);
-        const 持久历史 = await invoke<History>("resume_session", { id, readOnly: true }).catch(() => null);
-        if (持久历史 && selectedChat.current === id) {
-          setHistory(之前 => 之前?.id === id && !之前.entries.length && !之前.can_send ? 持久历史 : 之前);
-        }
+        读取只读历史(id, JSON.stringify([快照.state, 快照.revision]));
       }
     }
-    catch { if (selectedChat.current === id) setHistoryError(true); }
-    finally { if (selectedChat.current === id) setOpening(false); }
+    catch { if (仍在打开()) setHistoryError(true); }
+    finally { if (仍在打开()) setOpening(false); }
   }
   type 本机活动 = { 会话: string; 轮次: string; 记录: 远端活动记录 };
   const [本机接收活动, 保存本机接收活动] = useState<本机活动 | null>(null);
@@ -806,6 +848,7 @@ function App() {
             保存本机接收活动(null);
           }
           已读会话修订.current = { id, revision: 版本 };
+          清除只读历史状态();
           setHistory(之前 => 之前?.id === id ? 已保存 : 之前);
           setTurnError(之前 => 之前 === "turnBusy" || 之前 === "turnUnknown" ? null : 之前);
         } else if (状态 === "ready" && 已读?.id !== id) {
@@ -863,6 +906,8 @@ function App() {
     }
   }
   function clearChat(保留草稿 = false) {
+    ++打开会话代次.current;
+    清除只读历史状态();
     if (!保留草稿) setPlanMode(false);
     setPlanProgress(null); setPlanProblem(null);
     setResumeProblem(null);
@@ -872,6 +917,7 @@ function App() {
     setModelProblem(null);
     ++goalRequest.current;
     selectedChat.current = null;
+    setOpening(false);
     setHistory(null);
     setHistoryError(false);
     setDraftPermission(null);
@@ -1423,7 +1469,13 @@ function App() {
                 <summary title={file.name}><span className="message-attachment-label"><Icon name="attachFile" /><span>{file.name}</span></span></summary>
                 <pre dir="auto">{file.text}</pre>
               </details>)}
-            </li>)}</ol> : !goal && <p>{t.historyEmpty}</p>}
+            </li>)}</ol> : 只读历史状态?.id === history.id ? (
+              只读历史状态.加载中 ? <p role="status">{t.historyLoading}</p> : <div>
+                <p role="alert">{t.historyFailed}</p>
+                <button type="button" className="quiet-button"
+                  onClick={() => 读取只读历史(history.id, 只读历史状态.版本)}>{t.retryHistory}</button>
+              </div>
+            ) : !goal && <p>{t.historyEmpty}</p>}
             {停止失败 && <p role="alert">{t.stopTurnFailed}</p>}
             {live.status && <p className="conversation-live" role="status">{t[live.status as "turnRunning" | "approvalPending" | "turnExecutionFailed" | "turnInterrupted" | "providerRetryWaiting"]}</p>}
             {待审批 && <section className="approval-card" aria-labelledby="approval-title" ref={审批区}>
