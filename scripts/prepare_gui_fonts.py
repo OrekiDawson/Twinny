@@ -66,7 +66,9 @@ def copy_verified(source, target, size, expected):
 def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
     目标路径.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile(dir=目标路径.parent) as partial:
-        for attempt in range(3):
+        传输失败 = 0
+        网关失败 = 0
+        for attempt in range(5):
             offset = partial.tell()
             headers = {"Accept-Encoding": "identity"}
             if attempt:
@@ -123,7 +125,11 @@ def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
                 if isinstance(error, HTTPError) and error.code == 416:
                     partial.seek(0)
                     partial.truncate()
-                if attempt == 2:
+                if isinstance(error, HTTPError) and error.code in (502, 503, 504):
+                    网关失败 += 1
+                else:
+                    传输失败 += 1
+                if 传输失败 >= 3 or 网关失败 >= 3 or attempt == 4:
                     if isinstance(error, IncompleteRead):
                         raise OSError(f"Incomplete download for {目标路径.name}: {error}") from error
                     raise

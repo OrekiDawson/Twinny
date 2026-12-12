@@ -5,6 +5,7 @@ from pathlib import Path
 import tempfile
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from prepare_gui_fonts import 下载校验后的字体
 
@@ -55,6 +56,16 @@ class 字体续传测试(unittest.TestCase):
         self.验证下载(
             [分段截断响应(b"verif"), 下载响应(b"ied-font", 206, "bytes 5-12/13")],
             [None, "bytes=5-"],
+        )
+
+    def test_部分传输后网关超时保留已下载内容(self):
+        地址 = "https://example.com/font.zip"
+        self.验证下载(
+            [分段截断响应(b"verif"),
+             分段截断响应(b"ied", 206, "bytes 5-12/13"),
+             HTTPError(地址, 504, "Gateway Timeout", None, None),
+             下载响应(b"-font", 206, "bytes 8-12/13")],
+            [None, "bytes=5-", "bytes=8-", "bytes=8-"],
         )
 
     def test_首次读取异常自带字节时按已收长度续传(self):
