@@ -33,12 +33,10 @@ small { font-size: var(--text-label); }
 .workbench-alert { margin: var(--space-2) var(--space-4); }
 .workbench { display: flex; flex: 1; min-height: 0; position: relative; }
 .workbench > * { min-width: 0; overflow: auto; }
-.workspace-navigation { background: var(--surface-raised); }
-.kody-panel { background: var(--surface-window); }
-.workspace-navigation { display: flex; flex-direction: column; overflow: hidden; width: 248px; min-width: 196px; max-width: min(360px, 38vw); resize: horizontal; padding: var(--space-3); }
+.workspace-navigation { display: flex; flex: none; position: relative; flex-direction: column; overflow: hidden; width: 248px; min-width: 196px; max-width: min(360px, 29vw); padding: var(--space-3); background: var(--surface-raised); }
 .workspace-navigation-scroll { flex: 1; min-block-size: 0; overflow: auto; }
 .workspace-navigation-footer { margin-block-start: auto; padding-block-start: var(--space-2); }
-.workspace-navigation[data-collapsed] { position: relative; inset: auto; flex: none; width: 48px; min-width: 48px; max-width: 48px; padding-inline: var(--space-1); resize: none; }
+.workspace-navigation[data-collapsed] { position: relative; inset: auto; width: 48px; min-width: 48px; max-width: 48px; padding-inline: var(--space-1); }
 .workspace-navigation[data-collapsed] .workspace-navigation-footer > button { display: grid; place-items: center; padding-inline: 0; }
 .workspace-navigation nav, .chat-navigation { display: flex; flex-direction: column; gap: var(--space-1); }
 .workspace-heading { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 36px; padding-inline: var(--space-2) 0; margin-block-start: var(--space-3); }
@@ -198,8 +196,14 @@ button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding
 .project-picker-location { margin-block-start: var(--space-1); min-inline-size: 0; }
 .project-picker-location > .settings-path { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .project-picker-location-actions { display: flex; flex-wrap: wrap; gap: var(--space-1); }
-.kody-panel { display: flex; width: clamp(248px, 26vw, 356px); overflow: hidden; border-left: 1px solid var(--outline-variant); }
-.kody-panel-content { direction: ltr; width: 100%; overflow: auto; padding: var(--space-4); }
+.kody-panel { display: flex; flex: none; position: relative; width: 320px; min-width: 248px; max-width: min(480px, 31vw); overflow: hidden; border-inline-start: 1px solid var(--outline-variant); background: var(--surface-window); }
+.kody-panel-content { width: 100%; overflow: auto; padding: var(--space-4); }
+.详情按钮 { margin-inline-start: auto; }
+.详情按钮 .material-symbol { transform: scaleX(-1); }
+.侧栏分隔条 { position: absolute; z-index: 1; inset-block: 0; inline-size: var(--space-2); cursor: col-resize; touch-action: none; }
+.侧栏分隔条[data-side="left"] { inset-inline-end: 0; }
+.侧栏分隔条[data-side="right"] { inset-inline-start: 0; }
+.侧栏分隔条:is(:hover, :active, :focus-visible) { background: color-mix(in srgb, var(--primary) 32%, transparent); outline: none; }
 .kody-panel .review-heading h2 { margin: 0; font-size: var(--text-heading); font-weight: var(--weight-medium); }
 .review-target { margin-block: var(--space-4) var(--space-2); }
 .review-target h3, .review-target p { margin: 0; }
@@ -219,7 +223,6 @@ button.project-picker-trigger { max-inline-size: 100%; min-height: 34px; padding
 .review-markdown table { display: block; overflow-x: auto; max-width: 100%; }
 .review-markdown th, .review-markdown td { border: 1px solid var(--outline-variant); padding: var(--space-1); }
 .review-markdown :where(h1,h2,h3,h4,h5,h6) { font-size: var(--text-title); }
-@media (min-width: 1000px) { .kody-panel { direction: rtl; resize: horizontal; min-width: 248px; max-width: 42vw; } }
 .kody-panel form { gap: var(--space-2); }
 .kody-panel form :is(input, select) { min-height: 36px; padding: var(--space-2); width: 100%; }
 .kody-panel label select { margin-block-start: var(--space-1); }
@@ -258,10 +261,10 @@ textarea { min-height: 90px; resize: vertical; width: 100%; }
 input { min-width: 0; width: 100%; padding: 6px; }
 form button { justify-self: start; }
 @media (max-width: 999px) {
-  .kody-panel { position: absolute; inset: 0 0 0 auto; z-index: 2; width: min(100%, 340px); }
+  .kody-panel { position: absolute; inset: 0 0 0 auto; z-index: 2; width: min(100%, 340px); min-width: 0; max-width: none; }
 }
 @media (max-width: 720px) {
-  .workspace-navigation { position: absolute; inset: 0 auto 0 0; z-index: 3; width: min(75vw, 290px); max-width: none; min-width: 0; resize: none; border-inline-end: 1px solid var(--outline-variant); }
+  .workspace-navigation { position: absolute; inset: 0 auto 0 0; z-index: 3; width: min(75vw, 290px); max-width: none; min-width: 0; border-inline-end: 1px solid var(--outline-variant); }
   .workspace-empty { margin-block-start: clamp(40px, 15vh, 100px); }
 }
 select { display: block; max-width: 100%; min-width: 0; white-space: nowrap; text-overflow: ellipsis; }
@@ -367,19 +370,6 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
 
 .subagent-list p {
   margin-block: var(--space-1);
-}
-
-@media (max-width: 999px) {
-  .kody-panel:not([data-review-open]) {
-    position: static;
-    width: min(32%, 300px);
-  }
-}
-
-@media (max-width: 600px) {
-  .kody-panel:not([data-review-open]) {
-    width: min(36%, 160px);
-  }
 }
 
 .lan-first-use {

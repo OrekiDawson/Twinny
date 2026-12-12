@@ -1,6 +1,6 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
@@ -24,6 +24,7 @@ import { NetworkWorkspace, 会话活动列表 } from "./NetworkWorkspace";
 import { LanFirstUse } from "./NetworkSettings";
 import { SourceControl } from "./SourceControl";
 import { SubagentPanel } from "./SubagentPanel";
+import { 使用侧栏偏好, 侧栏分隔条 } from "./工作台侧栏";
 import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
@@ -203,23 +204,39 @@ function App() {
   const titleBar = useTitleBarLayout(integratedTitleBar);
   const [menuError, setMenuError] = useState<"nativeMenuUnavailable" | "hostUnavailable" | "menuFailed" | null>(null);
   const [窄窗口, 设置窄窗口] = useState(() => window.matchMedia("(max-width: 720px)").matches);
-  const [navigationVisible, setNavigationVisible] = useState(!窄窗口);
+  const [紧凑详情, 设置紧凑详情] = useState(() => window.matchMedia("(max-width: 999px)").matches);
+  const [窄窗导航展开, 设置窄窗导航展开] = useState(false);
+  const [窄窗详情展开, 设置窄窗详情展开] = useState(false);
+  const [导航展开, 保存导航展开] = 使用侧栏偏好<boolean>("navigation.open", true);
+  const [详情展开, 保存详情展开] = 使用侧栏偏好<boolean>("details.open", true);
+  const [导航宽度, 保存导航宽度] = 使用侧栏偏好<number>("navigation.width", 248);
+  const [详情宽度, 保存详情宽度] = 使用侧栏偏好<number>("details.width", 320);
+  const navigationVisible = 窄窗口 ? 窄窗导航展开 : 导航展开;
+  function setNavigationVisible(展开: boolean) {
+    if (窄窗口) 设置窄窗导航展开(展开);
+    else 保存导航展开(展开);
+  }
+  function 设置详情展开(展开: boolean) {
+    if (紧凑详情) 设置窄窗详情展开(展开);
+    else 保存详情展开(展开);
+  }
   const [reviewVisible, setReviewVisible] = useState(false);
   useEffect(() => {
     const 导航断点 = window.matchMedia("(max-width: 720px)");
-    const 审查断点 = window.matchMedia("(min-width: 1000px)");
+    const 详情断点 = window.matchMedia("(max-width: 999px)");
     function 同步侧栏(event: MediaQueryListEvent) {
       设置窄窗口(event.matches);
-      setNavigationVisible(!event.matches);
+      设置窄窗导航展开(false);
     }
-    function 收起窄窗审查(event: MediaQueryListEvent) {
-      if (!event.matches) setReviewVisible(false);
+    function 同步详情(event: MediaQueryListEvent) {
+      设置紧凑详情(event.matches);
+      设置窄窗详情展开(false);
     }
     导航断点.addEventListener("change", 同步侧栏);
-    审查断点.addEventListener("change", 收起窄窗审查);
+    详情断点.addEventListener("change", 同步详情);
     return () => {
       导航断点.removeEventListener("change", 同步侧栏);
-      审查断点.removeEventListener("change", 收起窄窗审查);
+      详情断点.removeEventListener("change", 同步详情);
     };
   }, []);
   const { appearance, unavailable, locale, labels: t } = useAppearance();
@@ -344,6 +361,12 @@ function App() {
   const visiblePendingPermission = history ? pendingPermissions.current.get(history.id) : undefined;
   const visiblePermissionApplying = !!history && applyingPermissions.current.has(history.id);
   const visibleTurn = history && runningTurns.current.get(history.id);
+  const 子Agent历史 = history?.subagent_events;
+  const 子Agent状态 = useMemo(() => 合并子Agent状态(new Map(), 子Agent历史 ?? []), [子Agent历史]);
+  const 当前子Agent = visibleTurn?.subagents ?? 子Agent状态;
+  const 显示子Agent = !sourceOpen && !!history && 当前子Agent.size > 0;
+  const 可用详情 = !networkOpen && (显示子Agent || !!project && reviewVisible);
+  const 显示详情 = 可用详情 && (紧凑详情 ? 窄窗详情展开 : 详情展开);
   const 活动轮次 = visibleTurn?.turnId ?? null;
   const 停止已请求 = visibleTurn?.stopRequested ?? false;
   const 停止失败 = visibleTurn?.stopFailed ?? false;
@@ -435,7 +458,11 @@ function App() {
     setGoalState("loading");
     try {
       const value = await invoke<SessionGoal | null>("read_goal", { id });
-      if (request === goalRequest.current) { setGoal(value); setGoalState("loaded"); }
+      if (request === goalRequest.current) {
+        setGoal(value);
+        setGoalState("loaded");
+        if (value) setGoalMode(false);
+      }
     } catch { if (request === goalRequest.current) setGoalState("error"); }
   }
   const goalChat = history?.id;
@@ -482,6 +509,7 @@ function App() {
     setPlanMode(false);
     setGoalMode(true);
     setGoalProblem(null);
+    if (history && goalState === "error") void refreshGoal(history.id);
     promptInput.current?.focus();
   }
   function choosePlanMode() {
@@ -1258,14 +1286,28 @@ function App() {
   }, [locale]);
 
   const navigationTrigger = useRef<HTMLButtonElement>(null);
+  const 左侧栏 = useRef<HTMLElement>(null);
+  const 详情开关 = useRef<HTMLButtonElement>(null);
   const reviewPanel = useRef<HTMLElement>(null);
+  const 审查返回 = useRef<HTMLElement | null>(null);
+  function 关闭审查() {
+    setReviewVisible(false);
+    requestAnimationFrame(() => {
+      for (const 控件 of [审查返回.current, 详情开关.current, navigationTrigger.current]) {
+        控件?.focus({ preventScroll: true });
+        if (document.activeElement === 控件) break;
+      }
+    });
+  }
   function toggleProjectReview() {
-    if (reviewVisible) {
+    if (reviewVisible && 显示详情) {
       setReviewVisible(false);
       return;
     }
+    审查返回.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     if (窄窗口) setNavigationVisible(false);
     setReviewVisible(true);
+    设置详情展开(true);
     requestAnimationFrame(() => reviewPanel.current?.focus());
   }
   const session = history && sessions?.find(chat => chat.id === history.id);
@@ -1336,13 +1378,20 @@ function App() {
   </Composer>;
 
   return <PlatformUX.Provider value={platform}><div className="app" onKeyDown={event => {
-    if (!settingsPage && !isCompositionKey(event.nativeEvent) && event.key === "Escape" && 窄窗口 && navigationVisible) setNavigationVisible(false);
+    if (settingsPage || event.defaultPrevented || isCompositionKey(event.nativeEvent) || event.key !== "Escape") return;
+    if (窄窗口 && navigationVisible) {
+      setNavigationVisible(false);
+      navigationTrigger.current?.focus();
+    } else if (紧凑详情 && 显示详情) {
+      设置详情展开(false);
+      详情开关.current?.focus();
+    }
   }}>
     <header className={integratedTitleBar ? "workbench-toolbar integrated-title-bar" : "workbench-toolbar"}>
       <button type="button" ref={navigationTrigger} className="quiet-button workbench-icon" aria-label={t.sidebar} title={t.sidebar}
         aria-controls="workspace-navigation" aria-expanded={navigationVisible} disabled={settingsPage !== null}
         onClick={() => {
-          if (窄窗口 && !navigationVisible) setReviewVisible(false);
+          if (窄窗口 && !navigationVisible) 设置窄窗详情展开(false);
           setNavigationVisible(!navigationVisible);
         }}>
         <Icon name={navigationVisible ? "sidebarClose" : "sidebarOpen"} />
@@ -1352,6 +1401,12 @@ function App() {
         quit={() => void invoke("request_quit").catch(() => setMenuError("menuFailed"))}
         about={() => openSettings("about")} />}
       {integratedTitleBar && <span className="workbench-drag-region" ref={titleBar.drag} aria-hidden="true" />}
+      {可用详情 && <button type="button" className="quiet-button workbench-icon 详情按钮" ref={详情开关}
+        aria-label={t.subagentPanel.sidebar} title={t.subagentPanel.sidebar} aria-controls="kody-panel"
+        aria-expanded={显示详情} disabled={settingsPage !== null} onClick={() => {
+          if (窄窗口 && !显示详情) setNavigationVisible(false);
+          设置详情展开(!显示详情);
+        }}><Icon name={显示详情 ? "sidebarClose" : "sidebarOpen"} /></button>}
       {integratedTitleBar && <TitleBarButtons labels={t.titleBar}
         maximize={titleBar.maximize} onError={() => setMenuError("menuFailed")} />}
     </header>
@@ -1366,7 +1421,8 @@ function App() {
     {modelProblem && <p className="workbench-alert" role="status">{t.composerModel[modelProblem]}</p>}
     {goalProblem && <p className="workbench-alert" role="status">{t.goalControl[goalProblem]}</p>}
     <main className="workbench">
-      <aside id="workspace-navigation" className="workspace-navigation" data-collapsed={!navigationVisible || undefined}>
+      <aside id="workspace-navigation" className="workspace-navigation" ref={左侧栏}
+        data-collapsed={!navigationVisible || undefined} style={!窄窗口 && navigationVisible ? { width: 导航宽度 } : undefined}>
         <div className="workspace-navigation-scroll" hidden={!navigationVisible}>
         <nav aria-label={t.workspace}>
           <button className="navigation-item icon-label" disabled={busy} onClick={() => {
@@ -1459,6 +1515,7 @@ function App() {
             {navigationVisible && <span className="button-label">{t.settings}</span>}
           </button>
         </div>
+        {!窄窗口 && navigationVisible && <侧栏分隔条 侧栏={左侧栏} 方向="left" 标签={t.resizeNavigation} 保存={保存导航宽度} />}
       </aside>
       <NetworkWorkspace labels={t.networkWorkspace} elevation={t.sessionPermission.elevation}
         visible={networkOpen && settingsPage === null} sidebar={networkSidebar} 换行名称={t.composerNewLine} />
@@ -1545,9 +1602,10 @@ function App() {
             disabled={composerBusy || !!turnError} readOnly={!history.can_send} stale={goalState === "error"}
             refresh={() => void refreshGoal(history.id)}
             change={change => void changeGoal(history.id, change)} />}
-          {!goal && goalState === "error" && <div className="goal-load-error">
-            <span role="status">{t.goalFailed}</span>
-            <button type="button" className="quiet-button" onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>
+          {!goal && goalMode && (goalState === "error" || goalState === "loading") && <div className="goal-load-error">
+            <span role="status">{goalState === "error" ? t.goalFailed : t.goalLoading}</span>
+            {goalState === "error" && <button type="button" className="quiet-button"
+              onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
           </div>}
           <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
             reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
@@ -1557,7 +1615,7 @@ function App() {
               message: resumeTarget ? (resumeTarget.fork ? t.resumeForkContext : t.resumeContext).replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
                 : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : t.historyReadOnly,
             } : undefined}
-            goalMode={goalMode} selectGoal={goalState === "loaded" && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
+            goalMode={goalMode} selectGoal={history.can_send && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
             planMode={planMode} selectPlan={!turnError && goal?.status !== "active" ? choosePlanMode : undefined} cancelPlan={() => setPlanMode(false)}
             发送受限={!!turnError || !!visiblePendingPermission || visiblePermissionProblem === "unconfirmed" || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
             发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
@@ -1590,29 +1648,24 @@ function App() {
           </Composer>
         </div>}
       </section>
-      {!networkOpen && (history || project && reviewVisible) && <aside className="kody-panel" id="kody-panel" ref={reviewPanel}
-        aria-label={t.subagentPanel.sidebar} tabIndex={-1} data-review-open={reviewVisible || undefined}>
+      {可用详情 && <aside className="kody-panel" id="kody-panel" ref={reviewPanel} hidden={!显示详情}
+        aria-label={t.subagentPanel.sidebar} tabIndex={-1} style={!紧凑详情 ? { width: 详情宽度 } : undefined}>
         <div className="kody-panel-content">
-          {history && <SubagentPanel key={history.id} labels={t.subagentPanel}
-            history={history.subagent_events ?? []} live={visibleTurn?.subagents} />}
+          {显示子Agent && <SubagentPanel key={history.id} labels={t.subagentPanel} agents={当前子Agent} />}
           {project && reviewVisible && (repositories?.length ? <Suspense fallback={<p role="status">{t.reviewLoading}</p>}>
-            <ReviewPanel key={project + ":" + 仓库刷新} workspace={project} locale={locale} repositories={repositories} visible close={() => {
-              setReviewVisible(false);
-              navigationTrigger.current?.focus();
-            }} />
+            <ReviewPanel key={project + ":" + 仓库刷新} workspace={project} locale={locale}
+              repositories={repositories} visible={显示详情} close={关闭审查} />
           </Suspense> : <section>
             <div className="review-heading">
               <h2>{t.review}</h2>
-              <button type="button" className="quiet-button" onClick={() => {
-                setReviewVisible(false);
-                navigationTrigger.current?.focus();
-              }}>{t.closeReview}</button>
+              <button type="button" className="quiet-button" onClick={关闭审查}>{t.closeReview}</button>
             </div>
             {reviewLookupFailed === project ? <p role="alert">{t.reviewRepositoryUnavailable}</p>
               : repositories ? <p>{t.reviewNoRepository}</p>
                 : <p role="status">{t.reviewLoading}</p>}
           </section>)}
         </div>
+        {!紧凑详情 && 显示详情 && <侧栏分隔条 侧栏={reviewPanel} 方向="right" 标签={t.subagentPanel.resize} 保存={保存详情宽度} />}
       </aside>}
     </main>
       </div>

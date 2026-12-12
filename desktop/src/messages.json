@@ -173,8 +173,8 @@
     },
     "subagentPanel": {
       "sidebar": "Session details",
+      "resize": "Resize session details",
       "title": "Subagents",
-      "empty": "No subagents in this session.",
       "device": "This device",
       "unknown": "Status unavailable",
       "statuses": {
@@ -701,6 +701,7 @@
       "english": "English"
     },
     "sidebar": "Sidebar",
+    "resizeNavigation": "Resize sidebar",
     "search": "Search",
     "searchChats": "Search sessions",
     "archivedChats": "Archived sessions",
@@ -912,8 +913,8 @@
     },
     "subagentPanel": {
       "sidebar": "会话详情",
+      "resize": "调整会话详情宽度",
       "title": "子 Agent",
-      "empty": "此会话没有子 Agent。",
       "device": "本机",
       "unknown": "状态暂不可用",
       "statuses": {
@@ -1440,6 +1441,7 @@
       "english": "English"
     },
     "sidebar": "侧栏",
+    "resizeNavigation": "调整侧栏宽度",
     "search": "搜索",
     "searchChats": "搜索会话",
     "archivedChats": "已归档会话",
