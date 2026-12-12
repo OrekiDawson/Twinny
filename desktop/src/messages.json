@@ -538,6 +538,11 @@
     "reviewCoverageStale": "Review recorded for an older commit",
     "reviewCoverageInconsistent": "Review results refer to different commits or pull requests",
     "reviewCoverageUnknown": "Unknown",
+    "reviewGateState": {
+      "unknown": "Review outcome unconfirmed", "notReviewed": "Review pending", "running": "Review in progress",
+      "findings": "Open review findings", "awaitingReReview": "Awaiting re-review",
+      "passed": "Kody review passed", "stale": "Review evidence is out of date"
+    },
     "reviewCoverageNotice": "A recorded review does not establish that findings are resolved or that merge checks passed.",
     "reviewUnknown": "Unknown",
     "reviewActive": "Active review",
@@ -1311,6 +1316,11 @@
     "reviewCoverageStale": "已记录旧提交的审查",
     "reviewCoverageInconsistent": "审查结果对应不同提交或拉取请求",
     "reviewCoverageUnknown": "未知",
+    "reviewGateState": {
+      "unknown": "审查结论待核实", "notReviewed": "等待审查", "running": "审查进行中",
+      "findings": "有待处理的审查问题", "awaitingReReview": "等待复审",
+      "passed": "Kody 审查通过", "stale": "审查证据已过期"
+    },
     "reviewCoverageNotice": "已记录审查不代表意见已解决或合并检查已通过。",
     "reviewUnknown": "未知",
     "reviewActive": "当前审查",

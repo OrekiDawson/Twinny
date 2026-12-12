@@ -960,10 +960,26 @@ impl Kody服务 {
         能力: &Kody能力,
     ) -> Result<Value, Kody执行错误> {
         let 定位 = self.定位(目标, 上下文).await?;
-        let (历史, 截断) = self
-            .读取审查历史从(&定位, 上下文, 审查历史初始上限, true)
-            .await?;
+        let 仓库 = 定位.仓库.全名();
+        let (历史, 审查门禁) = tokio::join!(
+            self.读取审查历史从(&定位, 上下文, 审查历史初始上限, true),
+            crate::pr_review_gate::核对(
+                &self.gh程序,
+                &self.kodus程序,
+                &上下文.工作树,
+                &仓库,
+                定位.拉取请求.编号
+            ),
+        );
+        let (历史, 截断) = 历史?;
         self.确认拉取请求未变化(&定位, 上下文).await?;
+        let 审查门禁 = if 审查门禁["headSha"] == 定位.拉取请求.头提交
+            && 审查门禁["baseSha"] == 定位.拉取请求.基础提交
+        {
+            审查门禁
+        } else {
+            json!({"state":"unknown","kodyGatePassed":false})
+        };
         let (覆盖, 活动, 当前) = 状态历史覆盖(&历史, &定位.拉取请求.头提交, 截断);
         Ok(json!({
             "status":覆盖,
@@ -974,6 +990,7 @@ impl Kody服务 {
             "coverage":覆盖,
             "activeReview":活动,
             "currentEvidence":当前,
+            "reviewGate":审查门禁,
             "recentReviews":历史,
             "historyTruncated":截断,
             "capabilities":能力协议值(能力),

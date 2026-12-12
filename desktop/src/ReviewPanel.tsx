@@ -11,7 +11,7 @@ import type { Locale } from "./theme";
 type Labels = typeof messages["en-US"];
 
 type ReviewRecord = { status?: string; reviewedCommitSha?: string | null; createdAt?: string | null };
-type ReviewStatus = { repository: string; coverage: string; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
+type ReviewStatus = { repository: string; coverage: string; reviewGate?: { state: string }; historyTruncated: boolean; localHeadSha: string; activeReview: ReviewRecord | null; recentReviews: ReviewRecord[]; currentEvidence: ReviewRecord | null; pullRequest: { number: number; headSha: string } };
 type Finding = { id: string; kind?: string; threadId?: string | null; commitSha?: string | null; originalLine?: number | null; body?: string; type?: string; title?: string; summary?: string | null; bodyOmitted?: boolean; url?: string | null; author: string | null; path?: string | null; line?: number | null; status: string; severity: string };
 type Findings = { repository: string; pullRequest: { number: number }; snapshot: string; headSha: string; findings: Finding[]; count: number; nextPage: string | null };
 export type ProjectRepositories = [remote: string, repository: string][];
@@ -182,6 +182,7 @@ export default function ReviewPanel({ workspace, locale, repositories, visible, 
     </section>}
     {status && !changed && <section className="review-summary">
       <h3>{coverageLabel(coverageForResults(status.coverage, status, findings), t)}</h3>
+      <p role="status">{t.reviewGateState[status.reviewGate?.state as keyof typeof t.reviewGateState] ?? t.reviewGateState.unknown}</p>
       <details>
         <summary>{t.reviewEvidence}</summary>
         <p>{t.reviewCoverageNotice}</p>
