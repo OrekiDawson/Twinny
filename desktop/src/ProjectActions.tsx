@@ -35,6 +35,7 @@ export function ProjectActions({ name, directory, selected, labels, actionLabel,
   return <li>
     <button ref={row} type="button" className="project-row icon-label" title={directory}
       aria-current={selected ? "true" : undefined} aria-haspopup="menu"
+      aria-expanded={!!menu.origin && menu.origin === row.current}
       aria-disabled={blocked || undefined}
       onClick={event => {
         if (!held.current && !blocked) open();
@@ -42,9 +43,12 @@ export function ProjectActions({ name, directory, selected, labels, actionLabel,
         held.current = false;
       }}
       onContextMenu={event => {
+        const fromPress = press.current !== null ||
+          ("pointerType" in event.nativeEvent && event.nativeEvent.pointerType === "touch");
         cancelPress();
         if (held.current) { event.preventDefault(); return; }
         menu.onContextMenu(event);
+        if (fromPress && event.defaultPrevented) held.current = true;
       }}
       onKeyDown={event => { held.current = false; menu.onKeyDown(event); }}
       onPointerDown={event => {

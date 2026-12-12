@@ -527,9 +527,9 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   position: fixed;
   z-index: 1000;
   display: grid;
-  min-width: min(192px, calc(100vw - 16px));
-  max-width: calc(100vw - 16px);
-  max-height: calc(100vh - 16px);
+  min-width: min(192px, var(--menu-width-limit, calc(100vw - 16px)));
+  max-width: var(--menu-width-limit, calc(100vw - 16px));
+  max-height: var(--menu-height-limit, calc(100vh - 16px));
   overflow-y: auto;
   padding: 4px;
   border: 1px solid var(--outline-variant);

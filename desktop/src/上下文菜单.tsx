@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState,
   type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, isTauri } from "@tauri-apps/api/core";
 import { isCompositionKey } from "./composition";
 import { 快捷键 } from "./快捷键";
 import type messages from "./messages.json";
@@ -17,7 +17,7 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
   const popup = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (import.meta.env.DEV) return;
+    if (import.meta.env.DEV || !isTauri()) return;
     const prevent = (event: Event) => event.preventDefault();
     document.addEventListener("contextmenu", prevent);
     return () => document.removeEventListener("contextmenu", prevent);
@@ -26,10 +26,17 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
   useLayoutEffect(() => {
     if (!state || !popup.current) return;
     const menu = popup.current;
+    const viewport = window.visualViewport;
     const position = () => {
+      const left = viewport?.offsetLeft ?? 0;
+      const top = viewport?.offsetTop ?? 0;
+      const visibleWidth = viewport?.width ?? window.innerWidth;
+      const visibleHeight = viewport?.height ?? window.innerHeight;
+      menu.style.setProperty("--menu-width-limit", Math.max(0, visibleWidth - 16) + "px");
+      menu.style.setProperty("--menu-height-limit", Math.max(0, visibleHeight - 16) + "px");
       const { width, height } = menu.getBoundingClientRect();
-      menu.style.left = Math.max(8, Math.min(state.x, window.innerWidth - width - 8)) + "px";
-      menu.style.top = Math.max(8, Math.min(state.y, window.innerHeight - height - 8)) + "px";
+      menu.style.left = Math.max(left + 8, Math.min(state.x, left + visibleWidth - width - 8)) + "px";
+      menu.style.top = Math.max(top + 8, Math.min(state.y, top + visibleHeight - height - 8)) + "px";
     };
     position();
     menu.querySelector<HTMLElement>('[role="menuitem"]:not(:disabled)')?.focus({ preventScroll: true });
@@ -40,10 +47,14 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
     document.addEventListener("pointerdown", outside, true);
     window.addEventListener("resize", position);
     window.addEventListener("blur", blur);
+    viewport?.addEventListener("resize", position);
+    viewport?.addEventListener("scroll", position);
     return () => {
       document.removeEventListener("pointerdown", outside, true);
       window.removeEventListener("resize", position);
       window.removeEventListener("blur", blur);
+      viewport?.removeEventListener("resize", position);
+      viewport?.removeEventListener("scroll", position);
     };
   }, [state]);
 
