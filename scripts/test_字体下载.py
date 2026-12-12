@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from prepare_gui_fonts import 下载校验后的字体, prepare
+from prepare_gui_fonts import main, 下载校验后的字体, prepare
 
 
 class 字体资源测试(unittest.TestCase):
@@ -29,10 +29,19 @@ class 字体资源测试(unittest.TestCase):
                 self.assertEqual((根 / "dist/MiSans.ttf").read_bytes(), 字体)
                 self.assertEqual((根 / "dist/MiSans-license.pdf").read_bytes(), 许可)
                 (私有资源 / "MiSans.ttf").write_bytes(b"invalid")
+                # A warm build reuses staged bytes that still match the lock.
+                prepare(根 / "cache", 根 / "dist", True, None, 私有资源)
                 with self.assertRaises(ValueError):
                     prepare(根 / "cache", 根 / "fresh", False, None, 私有资源)
                 self.assertFalse((根 / "fresh/MiSans.ttf").exists())
                 网络.assert_not_called()
+
+    def test_空资源环境变量允许使用官方缓存(self):
+        with patch.dict("os.environ", {"TWINNY_MISANS_SOURCE": ""}), patch(
+            "sys.argv", ["prepare_gui_fonts.py", "--out", "dist"]
+        ), patch("prepare_gui_fonts.prepare") as 准备:
+            self.assertEqual(main(), 0)
+            self.assertIsNone(准备.call_args.args[4])
 
     def test_官方回退写入前核验完整摘要(self):
         数据 = b"verified"

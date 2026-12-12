@@ -70,7 +70,10 @@ def prepare(cache, output, offline, seed, 官方字形目录=None):
     manifest = json.loads(MANIFEST.read_text(encoding="utf-8"))
     for source in manifest:
         target = output / source["file"]
+        target_valid = 文件符合锁定校验(target, source["bytes"], source["sha256"])
         if 官方字形目录 and source["archive"].startswith("MiSans"):
+            if target_valid:
+                continue
             with (官方字形目录 / source["file"]).open("rb") as 原始字形:
                 copy_verified(原始字形, target, source["bytes"], source["sha256"])
             continue
@@ -78,7 +81,6 @@ def prepare(cache, output, offline, seed, 官方字形目录=None):
         size = source.get("archiveBytes", source["bytes"])
         digest = source.get("archiveSha256", source["sha256"])
         seed_file = seed / source["archive"] if seed else None
-        target_valid = 文件符合锁定校验(target, source["bytes"], source["sha256"])
         if target_valid and not (seed_file and seed_file.is_file()):
             continue
         if not 文件符合锁定校验(cached, size, digest):
@@ -116,7 +118,7 @@ def main():
                      or Path.home() / ".cache" / "twinny" / "font-sources")
     parser.add_argument("--cache", type=Path, default=default_cache, help="Verified download cache")
     parser.add_argument("--seed", type=Path, help="Import downloaded archives using the locked hashes")
-    parser.add_argument("--misans-source", type=Path, default=os.environ.get("TWINNY_MISANS_SOURCE"),
+    parser.add_argument("--misans-source", type=Path, default=os.environ.get("TWINNY_MISANS_SOURCE") or None,
                         help="Unmodified MiSans build resources from a trusted internal checkout")
     parser.add_argument("--offline", action="store_true", default=os.environ.get("TWINNY_FONT_OFFLINE") == "1")
     args = parser.parse_args()
