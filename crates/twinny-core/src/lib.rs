@@ -8,6 +8,12 @@ mod agent_creation_receipts;
 #[cfg(all(any(unix, windows), feature = "agent-link-lan"))]
 pub mod agent_device_identity;
 #[cfg(feature = "agent-link-lan")]
+mod agent_lan_activity;
+#[cfg(feature = "agent-link-lan")]
+pub use agent_lan_activity::{本机活动读取, 读取本机活动};
+#[cfg(all(feature = "agent-link-lan", any(windows, unix)))]
+pub mod agent_lan_client;
+#[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_discovery;
 #[cfg(feature = "agent-link-lan")]
 pub mod agent_lan_pairing;
@@ -20,7 +26,19 @@ pub mod agent_pairing;
 pub mod agent_trust;
 pub mod codex;
 pub mod command_router;
+#[path = "数据目录.rs"]
+pub mod data_directory;
+#[path = "网络代理.rs"]
+pub mod network_proxy;
 pub mod process;
+#[cfg(windows)]
+#[path = "Shell运行时.rs"]
+mod shell_runtime;
+pub mod source_control;
+pub mod workspace_file;
+
+#[path = "Kody外观设置.rs"]
+pub mod kody_appearance;
 #[path = "供应商目录.rs"]
 pub mod provider_catalog;
 
@@ -31,7 +49,7 @@ pub mod personal_workspace;
 pub mod project_directory;
 
 #[cfg(windows)]
-pub use twinny_win_process::{启动入口, 用户启动通道};
+pub use twinny_win_process::{启动入口, 持久发布新文件, 用户启动通道};
 
 pub use twinny_i18n as i18n;
 

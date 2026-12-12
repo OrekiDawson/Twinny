@@ -6,15 +6,18 @@ publish = false
 license = "MIT"
 
 [features]
-agent-link-lan = ["dep:iroh", "dep:mdns-sd", "dep:zeroize", "tokio/signal", "twinny-win-process/device-identity"]
+agent-link-lan = ["dep:if-addrs", "dep:iroh", "dep:mdns-sd", "dep:zeroize", "tokio/signal", "twinny-win-process/device-identity"]
 
 [[bin]]
 name = "twinny-agent-pair"
 required-features = ["agent-link-lan"]
 
 [dependencies]
+cap-std = "=4.0.3"
+cap-primitives = "=4.0.3"
 dirs = "6"
 getrandom = "0.3"
+if-addrs = { version = "0.15", optional = true }
 iroh = { version = "=1.6.0", default-features = false, features = ["tls-ring"], optional = true }
 mdns-sd = { version = "=0.22.1", default-features = false, features = ["async"], optional = true }
 serde = { version = "1", features = ["derive"] }
@@ -28,6 +31,9 @@ twinny-i18n = { path = "../twinny-i18n" }
 url = "2.5"
 uuid = { version = "1", default-features = false }
 zeroize = { version = "1.9", optional = true }
+
+[build-dependencies]
+embed-resource = "3.0.12"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

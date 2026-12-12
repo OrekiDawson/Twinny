@@ -29,11 +29,11 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 | **Delivered on main** | A native Rust bridge to Codex App Server, model and reasoning effort validation, retry settings, Goal management and accounting, local session queries, LAN device pairing from the CLI, and GitHub PR and Kody review integration. Check the release assets for what is packaged in each version. |
 | **Public Alpha · downloadable** | Connect your local Codex to Feishu/Lark to send tasks, follow progress, queue messages or steer an active turn, and organize sessions by topic. |
 | **In development · desktop preview** | The project workbench, streaming chats, command approvals, in-window settings, and the Kody review view have run on Windows. A Linux desktop development build has launched on KDE Plasma. Agent Link has run isolated tasks in both directions between Windows and Debian, steered active turns, and returned results. Development on a Windows host depends on a working official command sandbox. Desktop integration and assistant messaging are in development. |
-| **Planned** | Same-version Windows and Linux desktop releases, a macOS installer, a shared web frontend, and an Android client. |
+| **Planned** | Same-version Windows x64 and Linux x64 desktop releases, an Apple Silicon installer, a shared web frontend, and an Android client. |
 
 ## Platforms and ways to use Twinny
 
-- **Desktop GUI** is the primary interface. Windows and Linux are being developed in parallel and are planned to ship on the same version. Windows is slated for MSIX and portable ZIP and 7z builds, and Linux for AppImage, native packages, and a one-command installer. macOS remains on the roadmap.
+- **Desktop GUI** is the primary interface. Windows x64 and Linux x64 are being developed together and are planned to ship on the same version. On Windows, the plan is a signed, double-clickable MSIX, an App Installer update link, and portable ZIP and 7z builds. Linux is slated for AppImage, native packages, and one-command installation. A macOS installer for Apple Silicon (ARM64) is planned.
 - **CLI** is for scripts, automation, and other agents. The external-agent interface is in development and distinguishes queuing a message from steering an active turn. Live steering uses the official Codex App Server capability.
 - **Terminal UI** is the fallback when the desktop is unavailable and uses the [official Codex TUI](https://github.com/openai/codex) directly. Feishu/Lark already has its own chat entry point. WeChat is intended for future personal assistant messaging.
 
@@ -41,7 +41,7 @@ I wanted a workbench I'd happily open every day. Codex does the work, with proje
 
 Want to see the desktop? The screenshot above comes from the [Windows development build](https://github.com/OrekiDawson/Twinny/blob/30066eb6a00750551c9125d071634e4c60db8ae8/desktop/README.md). A public desktop installer is pending.
 
-Want to give your local Codex something to do from Feishu or Lark? Pick an Alpha on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases). This [example Alpha](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) provides a `.tgz` and `SHA256SUMS`. Its bridge package covers Windows x64, Linux x64, and Intel and Apple Silicon Macs.
+Want to give your local Codex something to do from Feishu or Lark? Pick an Alpha on [GitHub Releases](https://github.com/OrekiDawson/Twinny/releases). Download the bridge `.tgz` and `SHA256SUMS` for that release and check its platform coverage. [Earlier releases](https://github.com/OrekiDawson/Twinny/releases/tag/1.0.0-alpha.486659741690001) are still available.
 
 1. Have Node.js **22.18.0 or newer** with npm, a configured Codex CLI **0.153.4 or newer**, and a Feishu/Lark bot app you can authorize. Verify and install the package using the [bridge installation guide](./agent_installation_guide.md).
 2. Run the installer and authorize the bot. See [Feishu/Lark app setup](./docs/usage.md#飞书lark-应用配置) for the platform settings.

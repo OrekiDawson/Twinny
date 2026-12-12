@@ -1,7 +1,7 @@
 //! 接收端持有官方 App Server 与任务回执，网络连接只递交和观察操作。
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     fs::{File, OpenOptions},
     io::{self, Read, Seek, SeekFrom, Write},
     path::Path,
@@ -20,18 +20,22 @@ use tokio::{
 
 use crate::{
     agent_creation_receipts::回执文件,
+    agent_lan_activity::{Activity, 推送本机活动},
     agent_lan_query::{QueryReply, RemoteProject},
     agent_link::{Codex运行组合, 匹配会话项目, 请求},
     agent_pairing::DeviceId,
     agent_trust::DeviceTrustStore,
     codex::{
-        app_server::{AppServerEvent, AppServerProcess},
+        app_server::{AppServerError, AppServerEvent, AppServerProcess},
         goal_unknown_store::acquire_bounded,
         thread::{
             构造轮次启动, 构造轮次引导, 构造轮次请求, 核对新会话模型设置, 轮次动作, 轮次启动选项,
             轮次输入,
         },
         turn::轮次聚合,
+        会话轮次锁::{
+            会话轮次锁, 获取会话轮次锁, 获取轮次日志锁, 读取未确认轮次, 轮次日志文件,
+        },
     },
 };
 
@@ -259,6 +263,7 @@ struct 历史快照 {
 struct 任务槽 {
     历史快照: HashMap<历史范围, Weak<()>>,
     任务: Option<活动任务>,
+    活动流: VecDeque<(操作身份, Activity)>,
 }
 
 impl 任务槽 {
@@ -391,6 +396,10 @@ impl 运行宿主 {
     ) {
         let (发送, 接收) = mpsc::channel(4);
         let (完成, 结束) = watch::channel(false);
+        if 活动.活动流.len() == 8 {
+            活动.活动流.pop_front();
+        }
+        活动.活动流.push_back((身份.clone(), Activity::default()));
         活动.替换(Some(活动任务 {
             身份: 身份.clone(),
             可回排: matches!(&输入, 待执行输入::排队(_)),
@@ -765,6 +774,17 @@ impl 运行宿主 {
         }))
     }
 
+    pub(crate) async fn activity(&self, identity: 操作身份, cursor: u64) -> QueryReply {
+        let active = self.活动.lock().await;
+        let Some((_, activity)) = active.活动流.iter().find(|(owner, _)| *owner == identity)
+        else {
+            return QueryReply::ResultUnavailable;
+        };
+        QueryReply::Completed(json!({
+            "requestId": identity.请求, "sessionId": identity.会话, "activity": activity.read(cursor),
+        }))
+    }
+
     pub(crate) async fn 结果(&self, 身份: 操作身份, 偏移: u64) -> QueryReply {
         let 文件 = self.文件.clone();
         let 结果 = tokio::task::spawn_blocking(move || -> Result<_, QueryReply> {
@@ -1053,6 +1073,14 @@ impl 运行宿主 {
         {
             return 状态::Rejected;
         }
+        let Ok(Ok(同机所有权)) = timeout(
+            操作时限,
+            等待本机会话轮次锁(项目.scope.配置域.join(轮次日志文件), 身份.会话.clone()),
+        )
+        .await
+        else {
+            return 状态::Rejected;
+        };
         let Ok(守卫) = acquire_bounded(
             项目.scope.配置域.clone(),
             身份.会话.clone(),
@@ -1081,16 +1109,26 @@ impl 运行宿主 {
             结果 = self.运行轮次(
                 &项目, &信任, 身份, 文本, &mut 引擎, 控制, 控制终态, 停止, 已尝试启动,
             ) => 结果,
-            _ = 失权.wait_for(|已失权| *已失权) => 状态::OutcomeUnknown,
+            _ = 失权.wait_for(|已失权| *已失权) => 轮次未确认("会话执行租约失效"),
         };
         控制.close();
         let 收尾 = 引擎.terminate_and_wait().await;
         if 收尾.is_err() || matches!(状态, 状态::OutcomeUnknown) {
             return 状态::OutcomeUnknown;
         }
-        if !tokio::task::spawn_blocking(move || 守卫.resolve())
-            .await
-            .is_ok_and(|结果| 结果.is_ok())
+        let 应更新历史版本 = *已尝试启动;
+        if !tokio::task::spawn_blocking(move || -> io::Result<()> {
+            if 应更新历史版本 && let Err(错误) = 同机所有权.更新历史版本() {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Agent Link 会话历史版本更新失败：{:?}",
+                    错误.kind()
+                );
+            }
+            守卫.resolve().map_err(io::Error::other)
+        })
+        .await
+        .is_ok_and(|结果| 结果.is_ok())
         {
             return 状态::OutcomeUnknown;
         }
@@ -1113,6 +1151,9 @@ impl 运行宿主 {
         if *停止.borrow() || !项目.任务仍获准(信任, 身份.对端).await {
             return 状态::Rejected;
         }
+        let Some(运行组合) = &项目.运行组合 else {
+            return 状态::Rejected;
+        };
         let 启动 = 构造轮次启动(
             &身份.会话,
             轮次启动选项 {
@@ -1125,31 +1166,54 @@ impl 运行宿主 {
                 推理强度: None,
             },
         );
-        let (Ok(启动), Ok(mut 聚合)) = (启动, 轮次聚合::新建(身份.会话.clone()))
+        let (Ok(mut 启动), Ok(mut 聚合)) = (启动, 轮次聚合::新建(身份.会话.clone()))
         else {
             return 状态::Rejected;
         };
         if *停止.borrow() {
             return 状态::Rejected;
         }
+        运行组合.设置轮次参数(&mut 启动.参数);
         // 发送超时也可能已在运行时生效，越过此边界后禁止自动重排。
         *已尝试启动 = true;
-        let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 6, 启动.方法, 启动.参数)).await
-        else {
-            return 状态::OutcomeUnknown;
+        let 响应 = match timeout(操作时限, 引擎.request(6, 启动.方法, 启动.参数)).await
+        {
+            Ok(Ok(响应)) => 响应,
+            Ok(Err(错误)) => return 轮次未确认(读写错误阶段(&错误)),
+            Err(_) => return 轮次未确认("启动响应超时"),
         };
-        let Some(轮次) = 响应
+        let 结果 = &响应["result"];
+        let Some(轮次) = 结果
             .pointer("/turn/id")
             .and_then(Value::as_str)
             .filter(|值| 合法轮次(值))
         else {
-            return 状态::OutcomeUnknown;
+            return 轮次未确认("启动响应缺少轮次");
         };
-        if 聚合.确认启动(&响应).is_err()
-            || self.更新(身份, 状态::Running(轮次.into())).await.is_err()
-        {
-            return 状态::OutcomeUnknown;
+        if 聚合.确认启动(结果).is_err() {
+            return 轮次未确认("启动响应无法归并");
         }
+        if self.更新(身份, 状态::Running(轮次.into())).await.is_err() {
+            return 轮次未确认("运行回执写入失败");
+        }
+        let (本机投影, 待保存投影) = watch::channel(None);
+        let 配置域 = 项目.scope.配置域.clone();
+        let 会话 = 身份.会话.clone();
+        let 投影轮次 = 轮次.to_owned();
+        tokio::spawn(async move {
+            if let Err(错误) = 推送本机活动(配置域, 会话, 投影轮次, 待保存投影).await
+            {
+                let _ = writeln!(
+                    io::stderr().lock(),
+                    "Agent Link 本机活动投影不可用：{:?}",
+                    错误.kind()
+                );
+            }
+        });
+        let mut 投影节拍 = tokio::time::interval(Duration::from_millis(350));
+        投影节拍.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut 已发送投影 = (0, false);
+        let mut 运行设置已核实 = false;
         let mut 编号 = 7;
         let mut 待确认: Option<待确认控制> = None;
         let mut 待中断: Option<等待中断终态> = None;
@@ -1177,8 +1241,11 @@ impl 运行宿主 {
                 }
                 return 状态::Completed(结果);
             }
-            if 聚合.错误().is_some() || 聚合.工具配对已隔离() {
-                return 状态::OutcomeUnknown;
+            if 聚合.错误().is_some() {
+                return 轮次未确认("运行时报告轮次错误");
+            }
+            if 聚合.工具配对已隔离() {
+                return 轮次未确认("工具事件未成对");
             }
             let 截止 = 待确认.as_ref().map(|项| 项.截止);
             let 中断截止 = 待中断.as_ref().and_then(|项| 项.截止);
@@ -1254,9 +1321,27 @@ impl 运行宿主 {
                         return 状态::OutcomeUnknown;
                     }
                 }
+                _ = 投影节拍.tick(), if !本机投影.is_closed() => {
+                    if let Some((_, 活动)) = self.活动.lock().await.活动流.back()
+                        && let Some(mut 快照) = 活动.本机快照(&身份.会话, 轮次, &mut 已发送投影, 运行设置已核实)
+                    {
+                        if 运行设置已核实 {
+                            快照["runtimeSelection"] = json!(运行组合);
+                        }
+                        本机投影.send_replace(Some(快照));
+                    }
+                }
                 事件 = 引擎.next_event() => match 事件 {
                     Ok(AppServerEvent::Notification(通知)) => {
-                        if 聚合.记录通知(通知).is_err() { return 状态::OutcomeUnknown; }
+                        if 通知["method"] == "thread/settings/updated"
+                            && 通知["params"]["threadId"] == 身份.会话
+                        {
+                            运行设置已核实 = 运行组合.匹配活动设置(&通知["params"]["threadSettings"]);
+                        }
+                        if let Some((_, activity)) = self.活动.lock().await.活动流.back_mut() {
+                            activity.record(&通知, &身份.会话, 轮次);
+                        }
+                        if 聚合.记录通知(通知).is_err() { return 轮次未确认("运行事件无法归并"); }
                     }
                     Ok(AppServerEvent::Response(响应)) => {
                         if let Some(项) = 待确认.take_if(|项| 响应["id"].as_u64() == Some(项.编号)) {
@@ -1274,12 +1359,64 @@ impl 运行宿主 {
                                 撤权截止.is_some().then_some(控制终态)).await;
                         }
                     }
-                    Ok(AppServerEvent::ServerRequest(_) | AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) | Err(_) => {
-                        return 状态::OutcomeUnknown;
-                    }
+                    Ok(AppServerEvent::ServerRequest(_)) => return 轮次未确认("收到未处理的运行时请求"),
+                    Ok(AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) => return 轮次未确认("运行时事件流结束"),
+                    Err(错误) => return 轮次未确认(读写错误阶段(&错误)),
                     Ok(_) => {}
                 }
             }
+        }
+    }
+}
+
+fn 轮次未确认(阶段: &'static str) -> 状态 {
+    let _ = writeln!(io::stderr().lock(), "Agent Link 轮次结果未确认：{阶段}");
+    状态::OutcomeUnknown
+}
+
+fn 读写错误阶段(错误: &AppServerError) -> &'static str {
+    match 错误 {
+        AppServerError::Remote { .. } => "运行时拒绝请求",
+        AppServerError::服务端请求缺少处理器 { .. } => "请求期间收到未处理的运行时请求",
+        AppServerError::ProcessExited(_) | AppServerError::StdoutClosed { .. } => {
+            "运行时事件流结束"
+        }
+        AppServerError::StreamLineTooLarge { .. } | AppServerError::EventBufferLimit { .. } => {
+            "运行时响应超出事件限制"
+        }
+        AppServerError::Protocol(_) | AppServerError::响应信封无效 { .. } => {
+            "运行时响应格式错误"
+        }
+        _ => "无法读写运行时事件",
+    }
+}
+
+async fn 等待本机会话轮次锁(
+    日志: std::path::PathBuf,
+    会话: String,
+) -> io::Result<会话轮次锁> {
+    let 会话日志 = 日志.clone();
+    let 所有权 =
+        tokio::task::spawn_blocking(move || 获取会话轮次锁(&会话日志, &会话).map(|锁| (锁, 会话)))
+            .await
+            .map_err(io::Error::other)?
+            .map_err(io::Error::from)?;
+    let (会话锁, 会话) = 所有权;
+    loop {
+        let 日志路径 = 日志.clone();
+        let 会话编号 = 会话.clone();
+        let 可执行 =
+            tokio::task::spawn_blocking(move || match 获取轮次日志锁(&日志路径, false) {
+                Ok(_锁) => Ok(Some(!读取未确认轮次(&日志路径)?.contains_key(&会话编号))),
+                Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+                Err(错误) => Err(io::Error::from(错误)),
+            })
+            .await
+            .map_err(io::Error::other)??;
+        match 可执行 {
+            Some(true) => return Ok(会话锁),
+            Some(false) => return Err(io::ErrorKind::WouldBlock.into()),
+            None => tokio::time::sleep(Duration::from_millis(25)).await,
         }
     }
 }
@@ -1516,6 +1653,47 @@ fn 控制回执(响应: &Value, 轮次: &str, 中断: bool) -> 状态 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn 另一会话暂持日志锁后接收端可执行() {
+        let mut 随机 = [0; 16];
+        getrandom::fill(&mut 随机).unwrap();
+        let 目录 = std::env::temp_dir().join(format!(
+            "twinny-scope-lock-{}",
+            uuid::Uuid::from_bytes(随机)
+        ));
+        std::fs::create_dir(&目录).unwrap();
+        let 日志 = 目录.join(轮次日志文件);
+        let 暂持 = 获取轮次日志锁(&日志, true).unwrap();
+        let 任务 = tokio::spawn(等待本机会话轮次锁(
+            日志.clone(),
+            "requested".into(),
+        ));
+        timeout(Duration::from_secs(3), async {
+            loop {
+                if matches!(
+                    获取会话轮次锁(&日志, "requested"),
+                    Err(std::fs::TryLockError::WouldBlock)
+                ) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(!任务.is_finished());
+        assert!(获取会话轮次锁(&日志, "other").is_ok());
+        drop(暂持);
+        drop(
+            timeout(Duration::from_secs(3), 任务)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap(),
+        );
+        std::fs::remove_dir_all(目录).unwrap();
+    }
 
     #[tokio::test]
     async fn 未启动队首占用一个队列名额且不可用队列不阻止直接运行() {

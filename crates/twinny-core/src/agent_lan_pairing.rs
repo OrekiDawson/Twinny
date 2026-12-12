@@ -4,7 +4,7 @@ use std::{error::Error, future::Future, net::SocketAddr, sync::Arc, time::Durati
 
 use iroh::{
     Endpoint, EndpointAddr, PublicKey, SecretKey,
-    endpoint::{Connection, Incoming, RecvStream, SendStream, presets},
+    endpoint::{ConnectOptions, Connection, Incoming, RecvStream, SendStream, presets},
 };
 
 #[cfg(any(unix, windows))]
@@ -19,6 +19,7 @@ use crate::{
 
 const PROTOCOL: &[u8] = b"twinny-agent-link/pairing/3";
 const TRUSTED_PROTOCOL: &[u8] = b"twinny-agent-link/trusted/1";
+const 复用协议: &[u8] = b"twinny-agent-link/trusted/2";
 const HELLO: [u8; 1] = [0];
 const VERIFIED: [u8; 1] = [3];
 const PREPARED: [u8; 1] = [4];
@@ -99,6 +100,14 @@ impl LanPairingEndpoint {
 
     pub fn id(&self) -> PublicKey {
         self.0.id()
+    }
+
+    pub(crate) fn 开放复用查询(&self) {
+        self.0.set_alpns(vec![
+            复用协议.to_vec(),
+            PROTOCOL.to_vec(),
+            TRUSTED_PROTOCOL.to_vec(),
+        ]);
     }
 
     pub fn bound_addresses(&self) -> Vec<SocketAddr> {
@@ -209,7 +218,7 @@ impl LanPairingEndpoint {
         trust: Arc<DeviceTrustStore>,
     ) -> Result<VerifiedPeer, LanPairingError> {
         let connected = Self::finish_handshake(incoming).await?;
-        if connected.alpn() != TRUSTED_PROTOCOL {
+        if !matches!(connected.alpn(), TRUSTED_PROTOCOL | 复用协议) {
             return Err(LanPairingError::InvalidFrame);
         }
         Self::verify_query_peer(local, connected, trust).await
@@ -256,7 +265,22 @@ impl LanPairingEndpoint {
         address: SocketAddr,
     ) -> Result<VerifiedPeer, LanPairingError> {
         let peer_id = Self::authorize(self.id(), &trust, peer).await?;
-        let connected = self.dial(peer, address, TRUSTED_PROTOCOL).await?;
+        require_private_address(address)?;
+        let 连接选项 = ConnectOptions::new().with_additional_alpns(vec![TRUSTED_PROTOCOL.to_vec()]);
+        let connected = tokio::time::timeout(Duration::from_secs(10), async {
+            let 连接中 = self
+                .0
+                .connect_with_opts(
+                    EndpointAddr::new(peer).with_ip_addr(address),
+                    复用协议,
+                    连接选项,
+                )
+                .await
+                .map_err(LanPairingError::transport)?;
+            连接中.await.map_err(LanPairingError::transport)
+        })
+        .await
+        .map_err(|_| LanPairingError::StreamTimeout)??;
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut send, mut recv) = connected
                 .open_bi()
@@ -327,6 +351,10 @@ pub struct VerifiedPeer {
 }
 
 impl VerifiedPeer {
+    pub(crate) fn 支持复用(&self) -> bool {
+        self.connection.alpn() == 复用协议
+    }
+
     pub fn device_id(&self) -> DeviceId {
         self.peer
     }

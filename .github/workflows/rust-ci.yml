@@ -10,6 +10,9 @@ on:
       - "Cargo.lock"
       - "crates/**"
       - "locales/**"
+      - "desktop/**"
+      - "configs/**"
+      - "scripts/prepare_gui_fonts.py"
       - "scripts/cargo-msvc.cmd"
       - ".gitattributes"
       - ".github/workflows/rust-ci.yml"
@@ -24,6 +27,7 @@ jobs:
     outputs:
       rust: ${{ steps.paths.outputs.rust }}
       agent_lan: ${{ steps.paths.outputs.agent_lan }}
+      desktop: ${{ steps.paths.outputs.desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,9 +38,17 @@ jobs:
         env:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
+          if [[ -f desktop/src-tauri/Cargo.toml ]]; then
+            desktop_present=true
+          else
+            desktop_present=false
+          fi
           if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            echo 'rust=true' >> "$GITHUB_OUTPUT"
-            echo 'agent_lan=true' >> "$GITHUB_OUTPUT"
+            {
+              echo 'rust=true'
+              echo 'agent_lan=true'
+              echo "desktop=$desktop_present"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! checked_out=$(git rev-parse --verify HEAD) ||
@@ -63,6 +75,15 @@ jobs:
           case "$result" in
             0) echo 'agent_lan=false' >> "$GITHUB_OUTPUT" ;;
             1) echo 'agent_lan=true' >> "$GITHUB_OUTPUT" ;;
+            *) exit "$result" ;;
+          esac
+          set +e
+          git diff --quiet HEAD^1 HEAD -- Cargo.toml Cargo.lock crates desktop configs locales scripts/prepare_gui_fonts.py .github/workflows/rust-ci.yml .gitattributes
+          result=$?
+          set -e
+          case "$result" in
+            0) echo 'desktop=false' >> "$GITHUB_OUTPUT" ;;
+            1) echo "desktop=$desktop_present" >> "$GITHUB_OUTPUT" ;;
             *) exit "$result" ;;
           esac
 
@@ -105,15 +126,124 @@ jobs:
         if: needs.changes.outputs.agent_lan == 'true'
         run: cargo clippy --locked -p twinny-core --features agent-link-lan --bin twinny-agent-pair --bin twinny-agent-link -- -D warnings
 
+  desktop:
+    name: 桌面原生构建（${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22.18.0"
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          version-file: "pyproject.toml"
+          enable-cache: true
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 安装 Linux 桌面构建依赖
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev
+      - name: 读取固定版本的内用 MiSans
+        id: internal-fonts
+        if: >-
+          github.repository == 'OrekiDawson/Twinny' &&
+          (github.event_name == 'push' ||
+            (github.event_name == 'pull_request' &&
+             github.actor == github.repository_owner &&
+             github.event.pull_request.user.login == github.repository_owner &&
+             github.event.pull_request.head.repo.full_name == github.repository))
+        uses: actions/checkout@v7
+        with:
+          repository: OrekiDawson/account-governance
+          ref: ec13dc19fa3a4bb7b1dce2e1a5ab35591f5a6cfc
+          ssh-key: ${{ secrets.TWINNY_MISANS_RESOURCE_KEY }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: /assets/fonts/MiSans/
+          path: .internal-font-source
+      - name: 构建前端并验证界面组件
+        shell: bash
+        env:
+          TWINNY_MISANS_SOURCE: ${{ steps.internal-fonts.outcome == 'success' && format('{0}/.internal-font-source/assets/fonts/MiSans', github.workspace) || '' }}
+        run: |
+          PYTHON="$(uv run --locked python -c 'import sys; print(sys.executable)')"
+          export PYTHON
+          cd desktop
+          npm ci
+          npm run build
+          node --test tests/*.test.ts tests/*.test.mjs
+      - name: 构建原生桌面并运行宿主测试
+        run: |
+          cargo build --locked --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+          cargo test --locked --manifest-path desktop/src-tauri/Cargo.toml --features tauri/custom-protocol
+      - name: 构建 Linux 桌面 DEB 并核验内嵌引擎
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          codex_tag=rust-v0.174.0
+          archive=codex-package-x86_64-unknown-linux-musl.tar.gz
+          stage=$(mktemp -d)
+          trap 'rm -rf -- "$stage"' EXIT
+          curl --fail --location --silent --show-error --retry 2 --max-time 180 \
+            --output "$stage/$archive" "https://github.com/openai/codex/releases/download/$codex_tag/$archive"
+          for notice in LICENSE NOTICE; do
+            curl --fail --location --silent --show-error --retry 2 --max-time 60 \
+              --output "$stage/$notice" "https://raw.githubusercontent.com/openai/codex/$codex_tag/$notice"
+          done
+          plugin_license="$stage/Tauri-GStreamer-LICENSE-MIT"
+          curl --fail --location --silent --show-error --retry 2 --max-time 60 \
+            --output "$plugin_license" "https://raw.githubusercontent.com/tauri-apps/tauri-gstreamer-plugin/gst-plugin-tauri-v0.0.2/LICENSE-MIT"
+          touch "$stage/bundle-start"
+          cargo build --locked --target-dir desktop/src-tauri/target -p twinny-core --features agent-link-lan --bin twinny-agent-link
+          receiver="$PWD/desktop/src-tauri/target/debug/twinny-agent-link"
+          bash desktop/构建Linux安装包.sh deb "$stage/$archive" "$stage/LICENSE" "$stage/NOTICE" "$plugin_license" "$receiver" --debug
+          mapfile -d '' -t packages < <(find desktop/src-tauri/target/debug/bundle/deb \
+            -maxdepth 1 -type f -name '*.deb' -newer "$stage/bundle-start" -print0)
+          test "${#packages[@]}" -eq 1
+          deb=${packages[0]}
+          test "$(dpkg-deb --field "$deb" Package)" = twinny
+          test "$(dpkg-deb --field "$deb" Architecture)" = amd64
+          dpkg-deb --extract "$deb" "$stage/root"
+          runtime="$stage/root/usr/lib/Twinny/runtime"
+          for binary in "$stage/root/usr/bin/twinny-desktop" "$runtime/bin/codex" \
+            "$runtime/bin/codex-exec-server" "$runtime/bin/codex-code-mode-host" \
+            "$runtime/codex-resources/bwrap" "$runtime/codex-path/rg"; do
+            test -f "$binary"
+            test -x "$binary"
+          done
+          bundled_receiver="$stage/root/usr/lib/Twinny/host-tools/twinny-agent-link"
+          test -x "$bundled_receiver"
+          cmp "$receiver" "$bundled_receiver"
+          "$bundled_receiver" --help | grep -F 'twinny-agent-link lan serve ['
+          cmp "$runtime/LICENSE" "$stage/LICENSE"
+          cmp "$runtime/NOTICE" "$stage/NOTICE"
+          cmp "$stage/root/usr/lib/Twinny/licenses/Twinny-LICENSE" LICENSE
+          cmp "$stage/root/usr/lib/Twinny/licenses/Tauri-GStreamer-LICENSE-MIT" "$plugin_license"
+          mkdir "$stage/profile"
+          CODEX_HOME="$stage/profile" "$runtime/bin/codex" --version | grep -Fx 'codex-cli 0.174.0'
+
   rust-gate:
     name: Rust 检查门禁
     if: always()
-    needs: [changes, rust]
+    needs: [changes, rust, desktop]
     runs-on: ubuntu-latest
     env:
       CHANGES_RESULT: ${{ needs.changes.result }}
       RUST_NEEDED: ${{ needs.changes.outputs.rust }}
       RUST_RESULT: ${{ needs.rust.result }}
+      DESKTOP_NEEDED: ${{ needs.changes.outputs.desktop }}
+      DESKTOP_RESULT: ${{ needs.desktop.result }}
     steps:
       - name: 核验适用的 Rust 检查
         shell: bash
@@ -122,7 +252,10 @@ jobs:
             echo '::error::无法确定 Rust 检查范围。'
             exit 1
           fi
-          if [[ "$RUST_NEEDED" == true && "$RUST_RESULT" == success ]]; then exit 0; fi
-          if [[ "$RUST_NEEDED" == false && "$RUST_RESULT" == skipped ]]; then exit 0; fi
-          echo "::error::Rust 检查状态不符合要求：需要=$RUST_NEEDED，结果=$RUST_RESULT"
-          exit 1
+          check_result() {
+            if [[ "$2" == true && "$3" == success ]] || [[ "$2" == false && "$3" == skipped ]]; then return; fi
+            echo "::error::$1 检查状态不符合要求：需要=$2，结果=$3"
+            return 1
+          }
+          check_result Rust "$RUST_NEEDED" "$RUST_RESULT"
+          check_result 桌面 "$DESKTOP_NEEDED" "$DESKTOP_RESULT"

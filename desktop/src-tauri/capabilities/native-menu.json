@@ -1,0 +1,11 @@
+{
+  "identifier": "desktop-events",
+  "description": "Subscribe to native menu events and shared appearance state",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten"
+  ]
+}

@@ -13,7 +13,7 @@ use crate::agent_trust::{
     信任文件, 旧暂存文件, 旧配对代次文件, 暂存文件, 配对代次目录
 };
 
-const KEY_FILE: &str = "agent-device-identity.key";
+use crate::data_directory::设备身份文件 as KEY_FILE;
 const MAX_BYTES: u64 = 8 * 1024;
 
 /// 目录由宿主为当前用户创建。已有信任记录的设备丢失密钥时须显式恢复。

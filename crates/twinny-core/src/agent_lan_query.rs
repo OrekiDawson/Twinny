@@ -32,6 +32,9 @@ const RESPONSE_BYTES: usize = 4 * 1024;
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 const REMOTE_TIMEOUT: Duration = Duration::from_secs(24);
 const MAX_ACTIVE_REQUESTS: usize = 4;
+const 最大并发连接: usize = 16;
+// 保留跨越桌面发现和会话轮询间隔的连接，单个请求帧仍有独立超时。
+const 复用连接空闲上限: Duration = Duration::from_secs(20);
 const REQUEST_DRAIN_TIMEOUT: Duration = Duration::from_secs(30);
 // 供应商与模型字符串的 JSON 转义也需计入响应上限。
 const 会话页大小: usize = 3;
@@ -44,6 +47,7 @@ const 会话页大小: usize = 3;
     deny_unknown_fields
 )]
 pub enum RemoteQuery {
+    Projects,
     Sessions {
         project: String,
         cursor: Option<String>,
@@ -94,6 +98,12 @@ pub enum RemoteQuery {
         request_id: String,
         offset: u64,
     },
+    Activity {
+        project: String,
+        session_id: String,
+        request_id: String,
+        after: u64,
+    },
     Steer {
         project: String,
         session_id: String,
@@ -110,8 +120,9 @@ pub enum RemoteQuery {
 }
 
 impl RemoteQuery {
-    fn target(&self) -> (&str, Option<&str>) {
-        match self {
+    fn target(&self) -> Option<(&str, Option<&str>)> {
+        Some(match self {
+            Self::Projects => return None,
             Self::Sessions { project, cursor } => (project, cursor.as_deref()),
             Self::Session {
                 project,
@@ -156,6 +167,11 @@ impl RemoteQuery {
                 request_id,
                 ..
             }
+            | Self::Activity {
+                project,
+                request_id,
+                ..
+            }
             | Self::Steer {
                 project,
                 request_id,
@@ -166,7 +182,7 @@ impl RemoteQuery {
                 request_id,
                 ..
             } => (project, Some(request_id)),
-        }
+        })
     }
 
     fn task_session(&self) -> Option<&str> {
@@ -176,6 +192,7 @@ impl RemoteQuery {
             | Self::CancelQueued { session_id, .. }
             | Self::Task { session_id, .. }
             | Self::Result { session_id, .. }
+            | Self::Activity { session_id, .. }
             | Self::Steer { session_id, .. }
             | Self::Cancel { session_id, .. } => Some(session_id),
             _ => None,
@@ -223,6 +240,8 @@ pub enum QueryReply {
 pub enum RemoteQueryError {
     #[error("the receiver's project or session registration is invalid")]
     InvalidRegistration,
+    #[error("invalid local query")]
+    本地请求无效,
     #[error("invalid remote query frame")]
     InvalidRequest,
     #[error("the peer did not answer in time")]
@@ -236,13 +255,16 @@ pub enum RemoteQueryError {
 }
 
 /// Keeps the receiving endpoint active until the local host requests shutdown.
-/// Each peer is authenticated independently and may submit one query per connection.
+/// Each request checks current trust; newer peers can share one authenticated connection.
 pub async fn serve_until(
     endpoint: &LanPairingEndpoint,
     trust: Arc<DeviceTrustStore>,
     project: Arc<RemoteProject>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), RemoteQueryError> {
+    endpoint.开放复用查询();
+    let (停收通知, _) = tokio::sync::watch::channel(false);
+    let 运行名额 = Arc::new(tokio::sync::Semaphore::new(MAX_ACTIVE_REQUESTS));
     let 宿主 = project.运行宿主.as_ref();
     let 队列 = async {
         if let Some(宿主) = 宿主.filter(|_| project.支持持久排队()) {
@@ -264,7 +286,7 @@ pub async fn serve_until(
                     break Err(RemoteQueryError::WorkerFailed);
                 }
             }
-            incoming = endpoint.next_incoming(), if workers.len() < MAX_ACTIVE_REQUESTS => {
+            incoming = endpoint.next_incoming(), if workers.len() < 最大并发连接 => {
                 let incoming = match incoming {
                     Ok(incoming) => incoming,
                     Err(LanPairingError::Closed) => break Ok(()),
@@ -273,17 +295,49 @@ pub async fn serve_until(
                 let local = endpoint.id();
                 let trust = trust.clone();
                 let project = project.clone();
+                let 运行名额 = 运行名额.clone();
+                let mut 停收 = 停收通知.subscribe();
                 workers.spawn(async move {
                     // Authentication, closed connections, and malformed requests are scoped
                     // to this connection. They cannot stop the listener.
                     if let Ok(peer) = LanPairingEndpoint::accept_query_peer(local, incoming, trust).await {
-                        let _ = project.serve_once(&peer).await;
+                        let 可复用 = peer.支持复用();
+                        let 对端 = Arc::new(peer);
+                        let mut 请求组 = tokio::task::JoinSet::new();
+                        loop {
+                            let 流 = tokio::select! {
+                                biased;
+                                _ = 停收.wait_for(|状态| *状态) => break,
+                                _ = 请求组.join_next(), if !请求组.is_empty() => continue,
+                                流 = RemoteProject::接收请求流(&对端), if 请求组.len() < MAX_ACTIVE_REQUESTS => 流,
+                            };
+                            let Ok((发送, 接收)) = 流 else { break };
+                            let 名额 = tokio::select! {
+                                biased;
+                                _ = 停收.wait_for(|状态| *状态) => break,
+                                名额 = tokio::time::timeout(IO_TIMEOUT, 运行名额.clone().acquire_owned()) => 名额,
+                            };
+                            let Ok(Ok(名额)) = 名额 else { break };
+                            let 对端 = 对端.clone();
+                            let 项目 = project.clone();
+                            请求组.spawn(async move {
+                                let _名额 = 名额;
+                                if let Ok(请求) = RemoteProject::读取请求(接收).await {
+                                    let _ = 项目.处理请求(&对端, 发送, 请求).await;
+                                }
+                            });
+                            if !可复用 {
+                                break;
+                            }
+                        }
+                        while 请求组.join_next().await.is_some() {}
                     }
                 });
             }
         }
     };
 
+    let _ = 停收通知.send(true);
     if let Some(宿主) = 宿主 {
         宿主.停止接单();
     }
@@ -430,7 +484,25 @@ impl RemoteProject {
     }
 
     async fn dispatch(self: &Arc<Self>, peer: &VerifiedPeer, request: RemoteQuery) -> QueryReply {
-        let (project, id) = request.target();
+        let Some((project, id)) = request.target() else {
+            if !self.获准(peer, DeviceCapability::SessionsRead).await {
+                return QueryReply::AccessDenied;
+            }
+            let can_create =
+                self.创建回执.is_some() && self.获准(peer, DeviceCapability::AgentsSpawn).await;
+            let can_run =
+                self.运行宿主.is_some() && self.获准(peer, DeviceCapability::TasksRun).await;
+            if !self.获准(peer, DeviceCapability::SessionsRead).await {
+                return QueryReply::AccessDenied;
+            }
+            return QueryReply::Completed(serde_json::json!({
+                "project": self.project, "canCreate": can_create, "canRun": can_run, "activityAvailable": can_run,
+                "queueAvailable": can_run && self.支持持久排队(),
+                "runtimeSelection": self.运行组合,
+                "plannedExecutionPermission": can_run.then_some("workspaceWrite"),
+                "executionOs": std::env::consts::OS,
+            }));
+        };
         if !合法项目标识(project) || project != self.project {
             return QueryReply::AccessDenied;
         }
@@ -477,7 +549,9 @@ impl RemoteProject {
                 return QueryReply::AccessDenied;
             }
             let 会话获准 = match request {
-                RemoteQuery::Task { .. } | RemoteQuery::Result { .. } => true,
+                RemoteQuery::Task { .. }
+                | RemoteQuery::Result { .. }
+                | RemoteQuery::Activity { .. } => true,
                 RemoteQuery::CancelQueued { .. } => self.由该设备创建(peer, &会话).await,
                 _ => self.由该设备按指定组合创建(peer.device_id(), &会话).await,
             };
@@ -497,6 +571,7 @@ impl RemoteProject {
                 RemoteQuery::CancelQueued { .. } => 宿主.撤回排队(身份).await,
                 RemoteQuery::Task { .. } => 宿主.查询(身份).await,
                 RemoteQuery::Result { offset, .. } => 宿主.结果(身份, offset).await,
+                RemoteQuery::Activity { after, .. } => 宿主.activity(身份, after).await,
                 RemoteQuery::Steer { turn_id, text, .. } => 宿主.插话(身份, turn_id, text).await,
                 RemoteQuery::Cancel { turn_id, .. } => 宿主.取消(身份, turn_id).await,
                 _ => unreachable!(),
@@ -672,23 +747,45 @@ impl RemoteProject {
     }
 
     pub async fn serve_once(self: &Arc<Self>, peer: &VerifiedPeer) -> Result<(), RemoteQueryError> {
-        let (mut send, request) = tokio::time::timeout(IO_TIMEOUT, async {
-            let (send, mut recv) = peer
-                .connection
-                .accept_bi()
-                .await
-                .map_err(RemoteQueryError::transport)?;
-            let frame = recv
+        let (发送, 接收) = Self::接收请求流(peer).await?;
+        let 请求 = Self::读取请求(接收).await?;
+        self.处理请求(peer, 发送, 请求).await
+    }
+
+    async fn 接收请求流(
+        peer: &VerifiedPeer,
+    ) -> Result<(iroh::endpoint::SendStream, iroh::endpoint::RecvStream), RemoteQueryError> {
+        let 空闲上限 = if peer.支持复用() {
+            复用连接空闲上限
+        } else {
+            IO_TIMEOUT
+        };
+        tokio::time::timeout(空闲上限, peer.connection.accept_bi())
+            .await
+            .map_err(|_| RemoteQueryError::TimedOut)?
+            .map_err(RemoteQueryError::transport)
+    }
+
+    async fn 读取请求(
+        mut 接收: iroh::endpoint::RecvStream,
+    ) -> Result<RemoteQuery, RemoteQueryError> {
+        tokio::time::timeout(IO_TIMEOUT, async {
+            let 帧 = 接收
                 .read_to_end(REQUEST_BYTES)
                 .await
                 .map_err(RemoteQueryError::transport)?;
-            let request = serde_json::from_slice::<RemoteQuery>(&frame)
-                .map_err(|_| RemoteQueryError::InvalidRequest)?;
-            Ok::<_, RemoteQueryError>((send, request))
+            serde_json::from_slice(&帧).map_err(|_| RemoteQueryError::InvalidRequest)
         })
         .await
-        .map_err(|_| RemoteQueryError::TimedOut)??;
+        .map_err(|_| RemoteQueryError::TimedOut)?
+    }
 
+    async fn 处理请求(
+        self: &Arc<Self>,
+        peer: &VerifiedPeer,
+        mut send: iroh::endpoint::SendStream,
+        request: RemoteQuery,
+    ) -> Result<(), RemoteQueryError> {
         let reply = self.dispatch(peer, request).await;
         let payload = encode(&reply, RESPONSE_BYTES)?;
         tokio::time::timeout(IO_TIMEOUT, async {
@@ -708,22 +805,38 @@ impl RemoteProject {
     }
 }
 
+fn 核对公布的任务权限(项目: &Value) -> bool {
+    ["plannedExecutionPermission", "executionPermission"]
+        .into_iter()
+        .all(|字段| match 项目.get(字段) {
+            None | Some(Value::Null) => true,
+            Some(Value::String(权限)) => 权限 != "workspaceWrite" || 项目["canRun"] == true,
+            _ => false,
+        })
+}
+
 pub async fn query(
     peer: &VerifiedPeer,
     request: &RemoteQuery,
 ) -> Result<QueryReply, RemoteQueryError> {
-    let (project, id) = request.target();
-    if !合法项目标识(project) {
-        return Err(RemoteQueryError::InvalidRequest);
-    }
-    let id = id
-        .map(规范会话标识)
-        .transpose()
-        .map_err(|_| RemoteQueryError::InvalidRequest)?;
+    let target = request
+        .target()
+        .map(|(project, id)| {
+            if !合法项目标识(project) {
+                return Err(RemoteQueryError::本地请求无效);
+            }
+            let id = id
+                .map(规范会话标识)
+                .transpose()
+                .map_err(|_| RemoteQueryError::本地请求无效)?;
+            Ok((project, id))
+        })
+        .transpose()?;
     if !request.合法参数() {
-        return Err(RemoteQueryError::InvalidRequest);
+        return Err(RemoteQueryError::本地请求无效);
     }
-    let payload = encode(request, REQUEST_BYTES)?;
+    let payload =
+        encode(request, REQUEST_BYTES).map_err(|_| RemoteQueryError::本地请求无效)?;
     tokio::time::timeout(REMOTE_TIMEOUT, async {
         let (mut send, mut recv) = peer
             .connection
@@ -741,6 +854,18 @@ pub async fn query(
         let reply = serde_json::from_slice::<QueryReply>(&response)
             .map_err(|_| RemoteQueryError::InvalidRequest)?;
         if let QueryReply::Completed(result) = &reply {
+            let Some((project, id)) = target else {
+                return if result["project"].as_str().is_some_and(合法项目标识)
+                    && result["canCreate"].is_boolean()
+                    && result["canRun"].is_boolean()
+                    && result.get("queueAvailable").is_none_or(Value::is_boolean)
+                    && 核对公布的任务权限(result)
+                {
+                    Ok(reply)
+                } else {
+                    Err(RemoteQueryError::InvalidRequest)
+                };
+            };
             if matches!(request, RemoteQuery::Sessions { .. }) {
                 return if 核对会话列表(result, project, id.as_deref()) {
                     Ok(reply)
@@ -787,6 +912,11 @@ pub async fn query(
             }
             if let RemoteQuery::Result { offset, .. } = request
                 && !核对结果页(&result["output"], *offset)
+            {
+                return Err(RemoteQueryError::InvalidRequest);
+            }
+            if let RemoteQuery::Activity { after, .. } = request
+                && !crate::agent_lan_activity::valid_page(&result["activity"], *after)
             {
                 return Err(RemoteQueryError::InvalidRequest);
             }
@@ -925,6 +1055,31 @@ fn 计算目录指纹(工作区: &Handle, 配置域: &Handle) -> io::Result<[u8;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 未识别的预设权限不使项目目录不可用() {
+        assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "executionPermission": "futureMode"})
+        ));
+        assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "executionPermission": "workspaceWrite"})
+        ));
+        assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "plannedExecutionPermission": "workspaceWrite"})
+        ));
+        assert!(核对公布的任务权限(
+            &serde_json::json!({"canRun": false})
+        ));
+        assert!(!核对公布的任务权限(
+            &serde_json::json!({"canRun": false, "executionPermission": "workspaceWrite"})
+        ));
+        assert!(!核对公布的任务权限(
+            &serde_json::json!({"canRun": true, "executionPermission": true})
+        ));
+        assert!(!核对公布的任务权限(
+            &serde_json::json!({"canRun": false, "plannedExecutionPermission": "workspaceWrite"})
+        ));
+    }
+
     use super::*;
 
     #[tokio::test]
@@ -1021,6 +1176,15 @@ mod tests {
         let 第二会话 = "019c0000-0000-7000-8000-000000000014";
         let 第二创建编号 = "019c0000-0000-7000-8000-000000000015";
         let 项目 = Arc::new(打开宿主("old"));
+        assert_eq!(
+            项目.dispatch(&获准设备, RemoteQuery::Projects).await,
+            QueryReply::AccessDenied,
+        );
+        接收信任
+            .set_session_read(&获准设备.device_id(), "demo", true)
+            .unwrap();
+        let 宣告 = 项目.dispatch(&获准设备, RemoteQuery::Projects).await;
+        assert!(matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == true));
         let 创建回执 = 项目.创建回执.as_ref().unwrap();
         for (编号, 会话编号) in [(创建编号, 会话), (第二创建编号, 第二会话)] {
             创建回执
@@ -1051,12 +1215,20 @@ mod tests {
         新组合项目.目录指纹 = None;
         let 新组合项目 = Arc::new(新组合项目);
         assert!(!新组合项目.支持持久排队());
+        let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
+        assert!(
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == true && 值["plannedExecutionPermission"] == "workspaceWrite" && 值.get("executionPermission").is_none())
+        );
         let 撤回 = || RemoteQuery::CancelQueued {
             project: "demo".into(),
             session_id: 会话.into(),
             request_id: 排队编号.into(),
         };
         权限(false);
+        let 宣告 = 新组合项目.dispatch(&获准设备, RemoteQuery::Projects).await;
+        assert!(
+            matches!(宣告, QueryReply::Completed(值) if 值["queueAvailable"] == false && 值["canRun"] == false && 值["plannedExecutionPermission"].is_null())
+        );
         assert_eq!(
             新组合项目.dispatch(&获准设备, 撤回()).await,
             QueryReply::AccessDenied

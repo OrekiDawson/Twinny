@@ -61,6 +61,8 @@
 
 ## 长期规范：Twinny 发行补充
 
+Twinny 自有代码采用 MIT。发行包锁定并内嵌官方 Codex CLI 和 App Server，以及核实具体发行产物允许再分发的 Kodus CLI。保留各组件的许可证、版权、NOTICE 与依赖声明，核对来源、版本、摘要、兼容性、更新及回滚。Kodus CLI 及腾讯官方 openclaw-weixin TS 接入所需 Node.js 随锁版本、经许可核验的私有运行时隔离交付，Kodus 服务端和 Twinny 自有 Node Sidecar 不进入发行包。Git 与 GitHub CLI 由系统包管理器或官方渠道安装，分别验证工具可执行和 gh 认证。待核实再分发许可的产物不得入包。
+
 - 安装包、便携包及普通发行归档由 GitHub Releases 自动发行。OCI 由可信主干的独立发布作业推送 GHCR，镜像摘要、架构和验收关联同一产品版本及来源提交。版本引用不可覆盖，共享标签按同渠道顺序单独推广。npm/pnpm 可用于构建，历史 npm 版本保留。发行重试和恢复按[发行恢复](../发行恢复.md)执行。
 
 ## 依赖维护
@@ -70,6 +72,8 @@
 允许经签名和来源核验、仅改变同生态锁文件的低风险补丁按同一 HEAD 自动合并。CI/Rust/Socket 和许可审查按实际来源核验。Kody 维护覆盖未知或失败时保持门禁；对于已证明缺作者许可证的适用 Dependabot PR，单独记录审查不适用。普通 PR 的 Kody 要求继续执行，避免改变整个 Ruleset 的绕过范围。实际观察机器人发起、额度准入、拒绝伪造身份、失败门禁及合并。
 
 ## 阶段任务：CI/CD 与真实验收
+
+正式 CI/CD 仅构建、测试和发布 Windows x64、Linux x64 与 macOS Apple Silicon（ARM64）。Windows/Linux 同为 P0，macOS 为 P1。Windows 主安装资产为签名的独立 MSIX，使用 AppInstaller 主包更新入口并保留 ZIP／7z。Linux OCI 发布 linux/amd64。保留既有发布及用户从源码编译其他架构的能力。
 
 
 现在启用 CD，不等待 Rust 或 GUI 完成；main 合并立即触发 CD（push 或等效机制），纯文档/任务书可快速判定无需发行。

@@ -54,6 +54,8 @@ pub enum 联络错误 {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct 会话摘要 {
     pub(crate) id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    title: Option<String>,
     provider: Option<String>,
     model: Option<String>,
     #[serde(rename = "observation")]
@@ -123,6 +125,23 @@ impl Codex运行组合 {
         参数["modelProvider"] = json!(self.provider);
         参数["model"] = json!(self.model);
         参数["config"] = json!({"model_reasoning_effort":self.reasoning_effort});
+    }
+
+    pub(crate) fn 设置轮次参数(&self, 参数: &mut Value) {
+        参数["model"] = json!(self.model);
+        参数["effort"] = json!(self.reasoning_effort);
+        // The official collaboration settings take precedence over legacy overrides.
+        参数["collaborationMode"] = crate::codex::plan_interaction::官方协作模式(
+            false,
+            &self.model,
+            Some(&self.reasoning_effort),
+        );
+    }
+
+    pub(crate) fn 匹配活动设置(&self, 设置: &Value) -> bool {
+        设置["modelProvider"] == self.provider
+            && 设置["model"] == self.model
+            && 设置["effort"] == self.reasoning_effort
     }
 }
 
@@ -307,6 +326,7 @@ impl 项目范围 {
         .await?;
         let 元数据 = &响应["thread"];
         if 元数据["id"].as_str() != Some(标识)
+            || crate::codex::thread_catalog::is_subagent(元数据)
             || !匹配会话项目(&元数据["cwd"], &self.工作目录)
         {
             return Err(联络错误::SessionUnavailable);
@@ -470,6 +490,9 @@ fn 文本(值: &Value, 上限: usize) -> Option<&str> {
 }
 
 fn 解析会话(元数据: &Value) -> Option<会话摘要> {
+    if crate::codex::thread_catalog::is_subagent(元数据) {
+        return None;
+    }
     let 会话标识 = 规范会话标识(元数据["id"].as_str()?).ok()?;
     let 观测状态 = match 元数据.pointer("/status/type").and_then(Value::as_str) {
         Some("notLoaded") => 会话观测::Stored,
@@ -480,6 +503,7 @@ fn 解析会话(元数据: &Value) -> Option<会话摘要> {
     };
     Some(会话摘要 {
         id: 会话标识,
+        title: 文本(&元数据["name"], 160).map(str::to_owned),
         provider: 文本(&元数据["modelProvider"], 256).map(str::to_owned),
         model: 文本(&元数据["model"], 256).map(str::to_owned),
         观测状态,
@@ -545,6 +569,15 @@ mod tests {
             替换.as_object_mut().unwrap().remove(字段);
             assert!(核对(&替换).is_err());
         }
+        // thread/resume 的回执并不保证下一轮继续使用该推理档位。
+        let mut 轮次 = json!({"threadId":"会话","input":[]});
+        组合.设置轮次参数(&mut 轮次);
+        assert_eq!(
+            轮次,
+            json!({"threadId":"会话","input":[],"model":"fixture-model","effort":"xhigh",
+                "collaborationMode":{"mode":"default","settings":{"model":"fixture-model",
+                    "reasoning_effort":"xhigh","developer_instructions":null}}})
+        );
     }
 
     #[test]

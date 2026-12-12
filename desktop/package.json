@@ -1,0 +1,39 @@
+{
+  "name": "twinny-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "generate:theme": "node generate-theme.mjs",
+    "generate:icons": "node generate-brand-icons.mjs",
+    "prepare:fonts": "node prepare-gui-fonts.mjs",
+    "predev": "npm run prepare:fonts",
+    "prebuild": "npm run prepare:fonts && node generate-theme.mjs --check && node generate-brand-icons.mjs --check",
+    "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
+    "build": "tsc --noEmit && vite build",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.0.0",
+    "hast-util-to-string": "3.0.1",
+    "katex": "0.16.47",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "react-markdown": "10.1.0",
+    "rehype-highlight": "7.0.2",
+    "rehype-katex": "7.0.1",
+    "rehype-raw": "7.0.0",
+    "rehype-sanitize": "6.0.0",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0"
+  },
+  "devDependencies": {
+    "@material/material-color-utilities": "0.3.0",
+    "@tauri-apps/cli": "^2.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.0"
+  }
+}

@@ -13,8 +13,15 @@ pub mod model_catalog;
 pub mod plan_interaction;
 pub mod provider_switch;
 pub mod thread;
+pub mod thread_catalog;
 pub mod tool_call_integrity;
 pub mod turn;
+#[path = "会话导入.rs"]
+pub mod 会话导入;
+#[path = "会话轮次锁.rs"]
+pub mod 会话轮次锁;
+#[path = "执行摘要.rs"]
+pub mod 执行摘要;
 #[path = "重试状态.rs"]
 pub mod 重试状态;
 #[path = "重试配置.rs"]

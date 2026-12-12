@@ -71,6 +71,63 @@ pub fn 上游重试状态(参数: &Value, 引擎将重试: bool) -> Value {
     })
 }
 
+pub fn 已完成模型响应(轮次: &Value) -> bool {
+    轮次["status"] == "completed"
+        && 有完成时间(轮次)
+        && 轮次["items"].as_array().is_some_and(|条目| {
+            条目.iter().any(|项| {
+                项["type"] == "agentMessage"
+                    && 项["text"]
+                        .as_str()
+                        .is_some_and(|内容| !内容.trim().is_empty())
+            })
+        })
+}
+
+pub fn 会话供应商故障(轮次: &Value, 会话已继续: bool) -> Value {
+    let mut 故障 = 上游重试状态(轮次, false);
+    let 已执行工具 = 轮次["items"].as_array().is_some_and(|条目| {
+        条目.iter().any(|项| {
+            matches!(
+                项["type"].as_str(),
+                Some(
+                    "commandExecution"
+                        | "fileChange"
+                        | "mcpToolCall"
+                        | "dynamicToolCall"
+                        | "collabAgentToolCall"
+                )
+            )
+        })
+    });
+    let 单一输入 = 轮次["items"]
+        .as_array()
+        .is_some_and(|条目| 条目.len() == 1 && 条目[0]["type"] == "userMessage");
+    let 可恢复原因 = matches!(
+        故障["reason"].as_str(),
+        Some("rateLimited" | "temporarilyUnavailable" | "connectionFailed" | "streamDisconnected")
+    );
+    let 可保留草稿 = 单一输入
+        && 轮次["status"] == "failed"
+        && 有完成时间(轮次)
+        && (可恢复原因
+            || matches!(故障["httpStatusCode"].as_u64(), Some(401..=404))
+            || 故障["reason"] == "modelUnavailable");
+    故障["impact"] = json!(if 已执行工具 {
+        "toolsMayHaveRun"
+    } else {
+        "unfinished"
+    });
+    故障["canRetryDraft"] = json!(可保留草稿 && 可恢复原因 && !会话已继续);
+    故障["preserveDraft"] = json!(可保留草稿);
+    故障["recovered"] = json!(会话已继续 && 可恢复原因);
+    故障
+}
+
+fn 有完成时间(轮次: &Value) -> bool {
+    轮次["completedAt"].as_i64().is_some_and(|时间| 时间 > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
