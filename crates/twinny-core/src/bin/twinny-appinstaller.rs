@@ -144,6 +144,10 @@ fn 执行(输出: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 fn main() -> ExitCode {
     let 参数: Vec<_> = std::env::args_os().skip(1).collect();
+    if 参数.len() == 1 && 参数[0] == "--protocol-version" {
+        println!("2");
+        return ExitCode::SUCCESS;
+    }
     let [输出] = 参数.as_slice() else {
         eprintln!("用法：twinny-appinstaller <暂存文件路径>");
         return ExitCode::FAILURE;

@@ -25,6 +25,13 @@ if ([IO.Path]::GetExtension($安装包) -ine '.msix' -or [IO.Path]::GetExtension
 if (![IO.File]::Exists($生成器)) {
     throw '未找到生成器。请先运行 cargo build --locked --release -p twinny-core --bin twinny-appinstaller。'
 }
+$协议版本 = & {
+    $PSNativeCommandUseErrorActionPreference = $false
+    '' | & $生成器 --protocol-version 2>$null
+}
+if ($LASTEXITCODE -ne 0 -or @($协议版本).Count -ne 1 -or $协议版本 -cne '2') {
+    throw '更新入口生成器版本不匹配。请重新运行 cargo build --locked --release -p twinny-core --bin twinny-appinstaller。'
+}
 
 function 读取Xml([object]$输入流) {
     $读取设置 = [Xml.XmlReaderSettings]::new()
