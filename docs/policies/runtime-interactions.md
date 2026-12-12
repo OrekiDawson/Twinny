@@ -25,6 +25,10 @@
 
 保留三种现有普通权限，额外提供第四种平台适配的「提升权限」选项，与 Agent 沙箱、审批和完全访问明确区分；普通完全访问仍使用当前系统用户身份。管理员模式仅在用户显式选择且目标设备实际授权后生效，显示待授权、已生效、失效与撤销状态，不改变既有 Thread、Goal 或计时。Linux/macOS 首次使用提供居中 MD3 自绘授权窗口，说明范围、有效期及风险；优先系统原生认证，平台允许时经受保护的本地认证通道提交密码，不使用 Web 内容或模型工具收集；仅保存可撤销系统授权状态，不持久保存原始密码，不进入日志、模型、配置、备份或网络。Windows 优先探测系统原生 Sudo for Windows 的实际支持状态（Windows 11 24H2 及以后，并核实实际系统组件与策略），不得将尚未启用等同于不支持。支持时以原生 Sudo 内联模式为首选：首次使用管理员模式或主动进行工具配置时，语义化说明系统级配置变更及内联风险，经本机用户授权后，对未启用或非内联状态通过受支持的提权流程执行 `sudo config --enable normal`，随后读取真实配置并验证提升身份和标准流；已经是 `normal` 时不重复修改。遵循 [Microsoft 官方文档](https://learn.microsoft.com/zh-cn/windows/advanced-settings/sudo/)。Rust 原生提权桥仍负责受控会话执行、必要的首次配置、持续授权与兼容回退；原生 Sudo 不支持、受系统策略限制、用户拒绝配置或实际运行不兼容时按授权使用桥并显示原因。内联不是免 UAC，不绕过系统授权，不修改其他安全策略；隔离特权控制台、IPC 与标准输入输出，防止其他会话或低权限进程借用，不承诺未验证的无人值守能力。GUI、模型通信、配置和普通运行时保持普通用户，特权命令走目标设备上的受控本地桥，按用户、会话、设备、操作范围和有效期校验，维持标准流、退出码、取消、进程树回收及无黑框。授权范围内连续执行无需重复弹窗，失效重新授权；撤销停止后续特权执行并按实际结果报告。其他会话、子 Agent、个人助理或远程节点不自动继承，远程不传输密码；重启必须重新核实系统授权，不能伪造管理员状态。
 
+## Shell 运行时
+
+Windows 在受管 App Server 的进程边界依次探测 Twinny 的 PowerShell 7、独立安装的 PowerShell 7 和 Windows PowerShell。选择结果通过 App Server 自己的 PATH 生效，支持 `CODEX_POWERSHELL_PATH` 的 Codex 版本还收到相同程序的绝对路径。既有进程管理保留标准流、退出码和取消。Linux 和 macOS 继续使用宿主原生 Shell。正式安装候选须在未安装 ChatGPT Desktop 和 Codex Desktop 的 Windows 环境验收。[Codex 0.174.0](https://github.com/openai/codex/blob/rust-v0.174.0/codex-rs/shell-command/src/shell_detect.rs) · [上游实现](https://github.com/openai/codex/blob/main/codex-rs/shell-command/src/shell_detect.rs)
+
 ## 事件及业务证据
 
 - 使用共同 Rust 事件分发和请求生命周期绑定会话、轮次、请求与子操作。覆盖多个并行请求、去重、结束、取消、过期和断线恢复。未确认结果不自动重试。遇到未知请求安全降级，不将原始 JSON、ANSI 或 CLI 字符菜单交给普通用户。

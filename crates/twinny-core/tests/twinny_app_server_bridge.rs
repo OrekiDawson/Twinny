@@ -134,7 +134,13 @@ fn main() {
    let home = std::env::var("CODEX_HOME").unwrap_or_default();
    let args: Vec<_> = std::env::args().collect();
    let hook = args.iter().any(|arg| arg.contains("test-hook-command"));
-   writeln!(out, "{{\"method\":\"test/environment\",\"params\":{{\"inherited\":{},\"explicit\":{},\"hook\":{}}}}}", home == "inherited-home", std::path::Path::new(&home).ends_with("explicit-home"), hook).unwrap();
+   let path = std::env::var_os("PATH").unwrap_or_default();
+   let managed_shell = std::env::var_os("CODEX_POWERSHELL_PATH").is_some_and(|value| {
+    let program = std::path::Path::new(&value);
+    program.is_absolute() && program.is_file()
+     && std::env::split_paths(&path).next().as_deref() == program.parent()
+   });
+   writeln!(out, "{{\"method\":\"test/environment\",\"params\":{{\"inherited\":{},\"explicit\":{},\"hook\":{},\"managedShell\":{}}}}}", home == "inherited-home", std::path::Path::new(&home).ends_with("explicit-home"), hook, managed_shell).unwrap();
   } else if line.contains("test/flood") {
    let payload = "x".repeat(4096);
    for n in 0..2048 { writeln!(out, "{{\"method\":\"test/flood\",\"params\":{{\"n\":{n},\"payload\":\"{payload}\"}}}}").unwrap(); }
@@ -1359,6 +1365,7 @@ fn 启动配置(
             "test-hook-command",
         ]);
     }
+    command.env("CODEX_POWERSHELL_PATH", "inherited-powershell.exe");
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -1397,6 +1404,7 @@ fn 子进程继承或显式覆盖环境并接收_hook() {
         assert_eq!(params["inherited"], !显式配置);
         assert_eq!(params["explicit"], 显式配置);
         assert_eq!(params["hook"], 显式配置);
+        assert_eq!(params["managedShell"], cfg!(windows));
         桥.send(json!({"type":"close"}));
         assert!(桥.child.wait().unwrap().success());
         drop(桥);

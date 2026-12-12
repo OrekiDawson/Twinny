@@ -23,6 +23,9 @@ pub mod command_router;
 pub mod process;
 #[path = "供应商目录.rs"]
 pub mod provider_catalog;
+#[cfg(windows)]
+#[path = "Shell运行时.rs"]
+mod shell_runtime;
 
 #[path = "个人助理目录.rs"]
 pub mod personal_workspace;
