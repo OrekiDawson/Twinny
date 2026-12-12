@@ -16,13 +16,16 @@ export async function 读取模型目录(参数: object, signal: AbortSignal): P
   const request = crypto.getRandomValues(new Uint32Array(1))[0];
   const started = new Channel<null>();
   const cancel = () => { void invoke("cancel_composer_models", { request }).catch(() => {}); };
+  let finished = false;
   started.onmessage = () => {
+    if (finished) return;
     if (signal.aborted) cancel();
     else signal.addEventListener("abort", cancel, { once: true });
   };
   try {
     return await invoke<ModelCatalog>("composer_models", { ...参数, request, started });
   } finally {
+    finished = true;
     signal.removeEventListener("abort", cancel);
   }
 }

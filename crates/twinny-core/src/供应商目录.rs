@@ -168,6 +168,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn 已配置供应商无需进程且仅返回展示字段() {
+        let mut 随机 = [0; 8];
+        getrandom::fill(&mut 随机).unwrap();
+        let 域 =
+            std::env::temp_dir().join(format!("twinny-provider-{:016x}", u64::from_ne_bytes(随机)));
+        std::fs::create_dir(&域).unwrap();
+        assert!(读取已配置供应商(&域).unwrap().is_empty());
+        let 文件 = 域.join("config.toml");
+        std::fs::write(
+            &文件,
+            r#"
+[model_providers."local.profile"]
+name = "本地供应商"
+wire_api = "responses"
+base_url = "https://example.invalid"
+env_key = "SENSITIVE_ENV"
+"#,
+        )
+        .unwrap();
+        let 展示 = serde_json::to_value(读取已配置供应商(&域).unwrap()).unwrap();
+        assert_eq!(
+            展示,
+            json!([{"id":"local.profile","name":"本地供应商","protocol":"responses"}])
+        );
+        std::fs::write(&文件, "[malformed").unwrap();
+        assert!(读取已配置供应商(&域).is_err());
+        std::fs::remove_file(文件).unwrap();
+        std::fs::remove_dir(域).unwrap();
+    }
+
+    #[test]
     fn 默认使用公开端点且不会指定模型或凭据() {
         let 候选 = 生成供应商预览("kimiarena", "", None, None).unwrap();
         assert_eq!(候选.name, "kimi的赛车小铺");

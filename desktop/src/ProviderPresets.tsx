@@ -29,6 +29,7 @@ export function ProviderPresets({ labels, retryLabels }: { labels: Labels; retry
   const [busy, setBusy] = useState(false);
   const [configured, setConfigured] = useState<ConfiguredProvider[] | null>(null);
   const [configuredUnavailable, setConfiguredUnavailable] = useState(false);
+  const [configuredRequest, setConfiguredRequest] = useState(0);
   const [advancedProvider, setAdvancedProvider] = useState<string | null>(null);
   const preset = presets.find(item => item.id === selected);
 
@@ -38,12 +39,17 @@ export function ProviderPresets({ labels, retryLabels }: { labels: Labels; retry
       catalog => { if (active) setPresets(catalog.providers); },
       () => { if (active) setError("unavailable"); },
     );
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
     invoke<ConfiguredProvider[]>("configured_providers").then(
       providers => { if (active) setConfigured(providers); },
       () => { if (active) setConfiguredUnavailable(true); },
     );
     return () => { active = false; };
-  }, []);
+  }, [configuredRequest]);
 
   function select(id: string) {
     const next = presets.find(item => item.id === id);
@@ -76,7 +82,13 @@ export function ProviderPresets({ labels, retryLabels }: { labels: Labels; retry
   return <>
     <section aria-label={labels.configured}>
       <h2>{labels.configured}</h2>
-      {configuredUnavailable ? <p role="status">{labels.configuredUnavailable}</p>
+      {configuredUnavailable ? <div className="settings-actions">
+        <p role="status">{labels.configuredUnavailable}</p>
+        <button type="button" className="quiet-button" onClick={() => {
+          setConfiguredUnavailable(false);
+          setConfiguredRequest(last => last + 1);
+        }}>{retryLabels.retry}</button>
+      </div>
         : configured === null ? <p role="status">{labels.configuredLoading}</p>
         : configured.length === 0 ? <p>{labels.configuredEmpty}</p>
         : configured.map(item => <details key={item.id} className="settings-disclosure"
