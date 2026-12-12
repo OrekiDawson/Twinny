@@ -2,6 +2,8 @@
 
 mod about;
 mod appearance;
+#[path = "会话活动.rs"]
+mod 会话活动;
 mod approval;
 mod attachments;
 mod firewall;
@@ -374,6 +376,8 @@ struct HistoryEntry {
     attachments: Vec<attachments::AttachedText>,
     #[serde(skip_serializing_if = "Option::is_none")]
     plan_target: Option<计划执行目标>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<会话活动::活动展示>,
 }
 
 struct TurnRegistry {
@@ -525,12 +529,18 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
     if id != expected_id { return Err("invalid_response"); }
     let turns = thread.get("turns").and_then(Value::as_array).ok_or("invalid_response")?;
     let mut entries = Vec::new();
+    let mut 活动预算 = 512 * 1024;
     let mut subagent_events = Vec::new();
     let 最近成功 = turns.iter().rposition(twinny_core::codex::重试状态::已完成模型响应);
     for (位置, turn) in turns.iter().enumerate() {
         if let Some(items) = turn.get("items").and_then(Value::as_array) {
             for item in items {
                 subagent_events.extend(subagents::events(item, id));
+                if let Some(activity) = 会话活动::活动展示::从条目(item, &mut 活动预算) {
+                    entries.push(HistoryEntry { kind: "activity".into(), text: String::new(), problem: None,
+                        attachments: Vec::new(), plan_target: None, activity: Some(activity) });
+                    continue;
+                }
                 let kind = item.get("type").and_then(Value::as_str).unwrap_or("");
                 let text = match kind {
                     "userMessage" => 用户消息文本(item),
@@ -550,13 +560,13 @@ fn parse_history(value: Value, expected_id: &str) -> Result<SessionHistory, &'st
                             item_id: item_id.to_owned(),
                         })
                     } else { None };
-                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments, plan_target });
+                    entries.push(HistoryEntry { kind: kind.into(), text: prompt.to_owned(), problem: None, attachments, plan_target, activity: None });
                 }
             }
         }
         if turn.get("error").is_some_and(Value::is_object) {
             let problem = twinny_core::codex::重试状态::会话供应商故障(turn, 最近成功.is_some_and(|之后| 之后 > 位置));
-            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new(), plan_target: None });
+            entries.push(HistoryEntry { kind: "error".into(), text: String::new(), problem: Some(problem), attachments: Vec::new(), plan_target: None, activity: None });
         }
     }
     Ok(SessionHistory {
@@ -749,26 +759,45 @@ struct LiveEvent {
     plan: Option<PlanProgress>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     subagents: Vec<subagents::SubagentEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<会话活动::活动展示>,
 }
 
 fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<LiveEvent> {
     if event.pointer("/params/threadId").and_then(Value::as_str) != Some(thread_id) { return None; }
     let method = event.get("method").and_then(Value::as_str)?;
     if let Some(plan) = plan_interaction::匹配计划进度(event, thread_id, turn_id) {
-        return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind: "plan_progress", item_id: None, text: None, approval: None, plan: Some(plan), subagents: Vec::new() });
+        return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind: "plan_progress", item_id: None, text: None, approval: None, plan: Some(plan), subagents: Vec::new(), activity: None });
     }
-    if matches!(method, "item/started" | "item/completed")
-        && event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id)
-    {
-        let subagents = subagents::events(event.pointer("/params/item")?, thread_id);
+    let 同一轮次 = event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id);
+    if matches!(method, "item/started" | "item/completed") && 同一轮次 {
+        let 条目 = event.pointer("/params/item")?;
+        let subagents = subagents::events(条目, thread_id);
         if !subagents.is_empty() {
             return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(),
-                kind: "subagents", item_id: None, text: None, approval: None, plan: None, subagents });
+                kind: "subagents", item_id: None, text: None, approval: None, plan: None, subagents, activity: None });
+        }
+        let mut 余量 = 48 * 1024;
+        if let Some(activity) = 会话活动::活动展示::从条目(条目, &mut 余量) {
+            let 编号 = 条目["id"].as_str().filter(|编号| !编号.is_empty() && 编号.len() <= 1024)?;
+            return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(),
+                kind: "activity", item_id: Some(编号.into()), text: None, approval: None, plan: None,
+                subagents: Vec::new(), activity: Some(activity) });
         }
     }
+    if method == "turn/diff/updated" && 同一轮次 {
+        let 差异 = event.pointer("/params/diff")?.as_str()?;
+        return Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(),
+            kind: "activity", item_id: None, text: None, approval: None, plan: None,
+            subagents: Vec::new(), activity: Some(会话活动::活动展示::轮次差异(差异)) });
+    }
     let (kind, item_id, text) = match method {
-        "item/agentMessage/delta" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id) =>
+        "item/agentMessage/delta" if 同一轮次 =>
             ("delta", Some(event.pointer("/params/itemId")?.as_str()?.to_owned()), Some(event.pointer("/params/delta")?.as_str()?.to_owned())),
+        "item/commandExecution/outputDelta" if 同一轮次 => {
+            let 编号 = event.pointer("/params/itemId")?.as_str().filter(|编号| !编号.is_empty() && 编号.len() <= 1024)?;
+            ("command_output", Some(编号.into()), Some(event.pointer("/params/delta")?.as_str()?.to_owned()))
+        }
         "error" if event.pointer("/params/turnId").and_then(Value::as_str) == Some(turn_id)
             && event.pointer("/params/willRetry").and_then(Value::as_bool) == Some(true) => ("retry_wait", None, None),
         "turn/completed" if completed_turn(event, thread_id, turn_id) => {
@@ -778,7 +807,7 @@ fn live_notification(event: &Value, thread_id: &str, turn_id: &str) -> Option<Li
         },
         _ => return None,
     };
-    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text, approval: None, plan: None, subagents: Vec::new() })
+    Some(LiveEvent { thread_id: thread_id.into(), turn_id: turn_id.into(), kind, item_id, text, approval: None, plan: None, subagents: Vec::new(), activity: None })
 }
 
 fn is_approval(value: &Value) -> bool {
@@ -1108,7 +1137,7 @@ async fn 运行已绑定轮次(
     lease.record_turn(&turn_id).map_err(|_| "result_unknown")?;
     let (_登记, mut 中断请求) = 中断.登记(id, &turn_id)?;
     let 通知 = |kind, approval| emit(LiveEvent {
-        thread_id: id.to_owned(), turn_id: turn_id.clone(), kind, item_id: None, text: None, approval, plan: None, subagents: Vec::new()
+        thread_id: id.to_owned(), turn_id: turn_id.clone(), kind, item_id: None, text: None, approval, plan: None, subagents: Vec::new(), activity: None,
     });
     通知("running", None);
     let mut 已结束 = false;
@@ -1468,6 +1497,29 @@ mod tests {
         assert_ne!(读取前, registry.核验就绪版本("remote-session").unwrap());
         drop(registry);
         std::fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    fn 会话活动保留真实命令与差异且限制诊断范围() {
+        let command = json!({"type":"commandExecution","id":"c","command":"echo Twinny",
+            "status":"failed","exitCode":7,"aggregatedOutput":"命令输出"});
+        let tool = json!({"type":"mcpToolCall","id":"m","status":"completed","tool":"get_document",
+            "arguments":{"key":"do-not-project"}, "result":{"content":[{"type":"text","text":"readable"}],"_meta":"private"}});
+        let files = json!({"type":"fileChange","status":"completed","changes":[{"path":"sample.txt","diff":"+修改"}]});
+        let history = parse_history(json!({"result":{"thread":{"id":"s","turns":[{"items":[command,tool,files]}]}}}), "s").unwrap();
+        let 记录 = serde_json::to_value(&history).unwrap();
+        assert_eq!(记录["entries"][0]["activity"]["exitCode"], 7);
+        assert_eq!(记录["entries"][0]["activity"]["output"], "命令输出");
+        assert_eq!(记录["entries"][1]["activity"]["output"], "readable");
+        assert_eq!(记录["entries"][2]["activity"]["files"][0]["diff"], "+修改");
+        assert!(!记录.to_string().contains("do-not-project"));
+        assert!(!记录.to_string().contains("private"));
+
+        let delta = json!({"method":"item/commandExecution/outputDelta","params":{"threadId":"s","turnId":"t","itemId":"c","delta":"内容"}});
+        assert!(live_notification(&delta, "s", "other").is_none());
+        let live = live_notification(&delta, "s", "t").unwrap();
+        assert_eq!(live.kind, "command_output");
+        assert_eq!(live.text.as_deref(), Some("内容"));
     }
 
     #[test]

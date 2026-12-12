@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import { strict as assert } from "node:assert";
 import { 合并子Agent状态, updateLive, 合并远端会话页, 合并远端活动, 读取远端任务记录, 远端任务重试键, 远端访问被拒绝, 远端工作区权限,
-  type LiveEvent, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
+  type LiveEvent, type 执行活动, type 远端活动记录, type 远端活动页, type 远端任务页 } from "../src/live.ts";
 
 test("远端权限只在新版执行端确认当前轮次启动后标为已确认", () => {
   const 预设 = { plannedExecutionPermission: "workspaceWrite" };
@@ -38,6 +38,26 @@ test("repeated reconnect events update one status and preserve pending approval"
   const approval = { ...waiting, status: labels.approval };
   assert.equal(updateLive(approval, event, labels), approval);
   assert.equal(updateLive(waiting, { ...event, kind: "terminal", text: "interrupted" }, labels).status, labels.interrupted);
+});
+
+test("真实命令输出在其条目累积并以最终快照为准", () => {
+  const 文案 = { running: "running", approval: "approval", completed: "", failed: "failed", interrupted: "interrupted" };
+  const 命令: 执行活动 = { kind: "command", status: "running", label: "echo hello", output: null,
+    exitCode: null, files: [], truncated: false };
+  const 通知: LiveEvent = { thread_id: "s", turn_id: "t", kind: "activity", item_id: "c", text: null, activity: 命令 };
+  let 状态 = updateLive({ status: "", items: {} }, 通知, 文案);
+  const 增量: LiveEvent = { thread_id:"s", turn_id:"t", kind:"command_output", item_id:"c", text:"一段" };
+  状态 = updateLive(状态, 增量, 文案);
+  状态 = updateLive(状态, { ...增量, text: "输出" }, 文案);
+  assert.deepEqual(状态.items["activity:item:c"], { ...命令, output: "一段输出" });
+  const 完成: 执行活动 = { ...命令, status:"completed", exitCode:0, output:"完整输出" };
+  状态 = updateLive(状态, { ...通知, activity: 完成 }, 文案);
+  assert.deepEqual(Object.values(状态.items), [完成]);
+  assert.equal(updateLive(状态, 增量, 文案), 状态);
+  const 差异: 执行活动 = { ...命令, kind:"diff", output:"+行" };
+  状态 = updateLive(状态, { ...通知, item_id:null, activity: 差异 }, 文案);
+  状态 = updateLive(状态, { ...通知, item_id:null, activity: { ...差异, output:null } }, 文案);
+  assert.deepEqual(Object.values(状态.items), [完成]);
 });
 
 test("轮询重新读取远端任务首页并更新第九轮", async () => {

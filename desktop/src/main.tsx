@@ -5,7 +5,7 @@ import { createRoot } from "react-dom/client";
 import { containsComposingInput, isCompositionKey, observeInputComposition } from "./composition";
 import messages from "./messages.json";
 import { 合并子Agent状态, 合并远端活动, updateLive, type LiveEvent, type LiveApproval, type LiveState, type SubagentEvent,
-  type 远端活动记录, type 远端活动页 } from "./live";
+  type 执行活动, type 远端活动记录, type 远端活动页 } from "./live";
 import { reviewField } from "./review";
 import { SettingsPage, settingsPages, type SettingsPage as SettingsCategory } from "./SettingsPage";
 import { settingsPaint, settingsTiming } from "./settingsTiming";
@@ -25,6 +25,7 @@ import { LanFirstUse } from "./NetworkSettings";
 import { SourceControl } from "./SourceControl";
 import { SubagentPanel } from "./SubagentPanel";
 import { 使用侧栏偏好, 侧栏分隔条 } from "./工作台侧栏";
+import { 按活动分组, 会话活动组 } from "./会话执行活动";
 import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
@@ -64,7 +65,7 @@ type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUns
 type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
   can_send: boolean; permission?: SessionPermission | null; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
   planning: boolean; executable_plan: PlanTarget | null; subagent_events?: SubagentEvent[];
-  entries: { kind: string; text: string; plan_target?: PlanTarget; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
+  entries: { kind: string; text: string; activity?: 执行活动; plan_target?: PlanTarget; problem?: ProviderProblem; attachments?: { name: string; text: string }[] }[] };
 function readSettingsRoute(): SettingsCategory | null {
   const path = location.hash;
   if (path === "#/settings") return "appearance";
@@ -384,6 +385,8 @@ function App() {
   }, [待审批]);
   const [lastLive, setLive] = useState<LiveState>({ status: "", items: {} });
   const live = visibleTurn?.live ?? lastLive;
+  const 历史条目 = history?.entries;
+  const 历史分组 = useMemo(() => 按活动分组(历史条目 ?? [], 条目 => 条目.activity), [历史条目]);
   const [goal, setGoal] = useState<SessionGoal | null>(null);
   const [goalState, setGoalState] = useState<"idle" | "loading" | "loaded" | "error">("idle");
   const [goalMode, setGoalMode] = useState(false);
@@ -550,6 +553,7 @@ function App() {
       if (!仍为当前会话()) return;
       清除只读历史状态();
       setHistory(已核验);
+      setLive({ status: "", items: {} });
       setTurnError(null);
     }
     catch { if (仍为当前会话()) setTurnError("turnUnknown"); }
@@ -725,7 +729,9 @@ function App() {
         reportAttachmentError(error);
         return;
       }
-      setLive({ status: "", items: {} });
+      const 已见活动 = 状态 === "turnUnknown" || 状态 === "approvalUnhandled" ? runningTurns.current.get(chat.id)?.live.items : undefined;
+      setLive({ status: "", items: Object.fromEntries(Object.entries(已见活动 ?? {}).map(([键, 条目]) =>
+        [键, typeof 条目 !== "string" && 条目.status === "running" ? { ...条目, status: "unknown" as const } : 条目])) });
       setTurnError(状态);
     } finally {
       settled = true;
@@ -1550,7 +1556,11 @@ function App() {
             <h1 className="conversation-title" title={chatTitle}>{chatTitle}</h1>
             {forkedChat === history.id && <p className="conversation-live" role="status">{t.resumedBranchStatus}</p>}
             {history.recovered_turn_status && <p role="status">{t.recoveredStatus} · {reviewField(history.recovered_turn_status, locale)}</p>}
-            {history.entries.length > 0 ? <ol className="messages">{history.entries.map((entry, index) => <li key={index} data-kind={entry.kind}>
+            {history.entries.length > 0 ? <ol className="messages">{历史分组.map(分组 => {
+              const index = 分组.开始;
+              if ("活动" in 分组) return <li key={index}><会话活动组 活动={分组.活动} 文案={t.executionActivity} /></li>;
+              const entry = 分组.原项;
+              return <li key={index} data-kind={entry.kind}>
               {!entry.problem && entry.kind !== "plan" && <span className="sr-only">{entry.kind === "userMessage" ? t.user : t.assistant}</span>}
               {entry.kind !== "plan" && entry.text && <p className="message">{entry.text}</p>}
               {entry.kind === "plan" && <SessionPlan labels={t.planControl} text={entry.text}
@@ -1571,7 +1581,7 @@ function App() {
                 <summary title={file.name}><span className="message-attachment-label"><Icon name="attachFile" /><span>{file.name}</span></span></summary>
                 <pre dir="auto">{file.text}</pre>
               </details>)}
-            </li>)}</ol> : 只读历史状态?.id === history.id ? (
+            </li>; })}</ol> : 只读历史状态?.id === history.id ? (
               只读历史状态.加载中 ? <p role="status">{t.historyLoading}</p> : <div>
                 <p role="alert">{t.historyFailed}</p>
                 <button type="button" className="quiet-button"
@@ -1592,7 +1602,9 @@ function App() {
                   run: () => void 提交审批(待审批.can_decline ? "decline" : "cancel"),
                 } : undefined} />
             </section>}
-            {Object.entries(live.items).map(([id, value]) => <p className="message" key={id}>{value}</p>)}
+            {按活动分组(Object.entries(live.items), ([, 值]) => typeof 值 === "string" ? undefined : 值).map(分组 =>
+              "活动" in 分组 ? <会话活动组 key={"activity:" + 分组.开始} 活动={分组.活动} 文案={t.executionActivity} />
+                : <p className="message" key={分组.原项[0]}>{分组.原项[1] as string}</p>)}
             {turnError === "turnBusy" && !visibleTurn && 本机接收活动?.会话 === history.id
               && <会话活动列表 活动={本机接收活动.记录} 文案={t.networkWorkspace} />}
             {planProgress && <SessionPlan labels={t.planControl} progress={planProgress} running={!!活动轮次} />}

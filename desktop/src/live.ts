@@ -2,8 +2,14 @@ import type { PlanProgress } from "./SessionPlan";
 
 export type LiveApproval = { request_id: string | number; kind: "command" | "files"; details: string | null; cwd: string | null; can_accept: boolean; can_decline: boolean; can_cancel: boolean };
 export type SubagentEvent = { id: string; spawn: boolean; name: string | null; task: string | null; status: string | null; progress: string | null };
-export type LiveEvent = { thread_id: string; turn_id: string; kind: string; item_id: string | null; text: string | null; approval?: LiveApproval; plan?: PlanProgress; subagents?: SubagentEvent[] };
-export type LiveState = { status: string; items: Record<string, string> };
+export type 执行活动 = {
+  kind: "command" | "files" | "tool" | "diff";
+  status: "running" | "completed" | "failed" | "declined" | "unknown";
+  label: string | null; output: string | null; exitCode: number | null;
+  files: { path: string; diff: string | null }[]; truncated: boolean;
+};
+export type LiveEvent = { thread_id: string; turn_id: string; kind: string; item_id: string | null; text: string | null; approval?: LiveApproval; plan?: PlanProgress; subagents?: SubagentEvent[]; activity?: 执行活动 };
+export type LiveState = { status: string; items: Record<string, string | 执行活动> };
 
 export function 合并子Agent状态(
   之前: ReadonlyMap<string, SubagentEvent>, 事件: readonly SubagentEvent[],
@@ -168,7 +174,37 @@ async function 扫描任务页(
 }
 
 export function updateLive(previous: LiveState, event: LiveEvent, labels: { running: string; approval: string; completed: string; failed: string; interrupted: string }): LiveState {
-  if (event.kind === "delta" && event.item_id && event.text !== null) return { ...previous, items: { ...previous.items, [event.item_id]: (previous.items[event.item_id] || "") + event.text } };
+  if (event.kind === "delta" && event.item_id && event.text !== null) {
+    const 原文 = Object.hasOwn(previous.items, event.item_id) ? previous.items[event.item_id] : undefined;
+    return { ...previous, items: { ...previous.items, [event.item_id]: (typeof 原文 === "string" ? 原文 : "") + event.text } };
+  }
+  if (event.kind === "activity" && event.activity) {
+    const 键 = event.activity.kind === "diff" ? "activity:diff" : "activity:item:" + event.item_id;
+    const 已有 = previous.items[键];
+    if (event.activity.kind === "diff" && event.activity.output === null) {
+      if (!已有) return previous;
+      const 条目 = { ...previous.items };
+      delete 条目[键];
+      return { ...previous, items: 条目 };
+    }
+    if (已有 && typeof 已有 !== "string" && 已有.status !== "running" && event.activity.status === "running") return previous;
+    const 活动 = event.activity.kind === "command" && event.activity.output === null && 已有 && typeof 已有 !== "string"
+      ? { ...event.activity, output: 已有.output, truncated: event.activity.truncated || 已有.truncated }
+      : event.activity;
+    return { ...previous, items: { ...previous.items, [键]: 活动 } };
+  }
+  if (event.kind === "command_output" && event.item_id && event.text) {
+    const 键 = "activity:item:" + event.item_id;
+    const 活动 = previous.items[键];
+    if (!活动 || typeof 活动 === "string" || 活动.kind !== "command" || 活动.status !== "running") return previous;
+    const 全部 = (活动.output ?? "") + event.text;
+    const 上限 = 16 * 1024;
+    let 起点 = Math.max(全部.length - 上限, 0);
+    if (起点 && /[\uDC00-\uDFFF]/.test(全部[起点])) 起点 += 1;
+    return { ...previous, items: { ...previous.items, [键]: {
+      ...活动, output: 全部.slice(起点), truncated: 活动.truncated || 起点 > 0,
+    } } };
+  }
   if (event.kind === "running") return { ...previous, status: labels.running };
   if (event.kind === "retry_wait" && previous.status !== labels.approval) return { ...previous, status: "providerRetryWaiting" };
   if (event.kind === "approval") return { ...previous, status: labels.approval };
