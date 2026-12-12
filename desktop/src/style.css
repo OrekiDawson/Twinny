@@ -57,6 +57,7 @@ button.project-row, button.session, button.navigation-item { display: block; wid
 button[aria-pressed="true"], button[aria-current] { background: var(--surface-selected); color: var(--on-surface-selected); }
 button:is(.project-row, .session, .navigation-item)[aria-current] { font-weight: var(--weight-medium); }
 .conversation { flex: 1; position: relative; min-height: 0; background: var(--surface); container-type: inline-size; }
+.conversation:has(> .conversation-content) { overflow: clip; }
 .workspace-empty { width: min(100% - 2 * var(--space-4), 760px); margin: clamp(48px, 18vh, 180px) auto var(--space-8); }
 .workspace-empty h1 { text-align: center; font-size: var(--text-display); font-weight: var(--weight-medium); margin-block-end: var(--space-6); overflow-wrap: anywhere; }
 .conversation-progress { text-align: center; }
