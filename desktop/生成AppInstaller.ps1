@@ -62,29 +62,51 @@ $描述 = @"
   <UpdateSettings><OnLaunch HoursBetweenUpdateChecks="12" /></UpdateSettings>
 </AppInstaller>
 "@
-$暂存 = Join-Path (Split-Path -Parent $输出) ([IO.Path]::GetRandomFileName())
+# Keep the current-version check and replacement in the same cross-process lock.
+$摘要算法 = [Security.Cryptography.SHA256]::Create()
 try {
-    [IO.File]::WriteAllText($暂存, $描述, [Text.UTF8Encoding]::new($false))
-    if ([IO.File]::Exists($输出)) {
-        if ([IO.File]::ReadAllText($输出) -ceq $描述) {
-            Get-FileHash -LiteralPath $输出 -Algorithm SHA256
-            return
-        }
-        $现有流 = [IO.File]::OpenRead($输出)
-        try { $现有清单 = 读取Xml $现有流 } finally { $现有流.Dispose() }
-        $现有包 = $现有清单.DocumentElement.SelectSingleNode("*[local-name()='MainPackage']")
-        if (!$现有包 -or $现有清单.DocumentElement.GetAttribute('Uri') -cne $更新入口.AbsoluteUri -or
-            $现有包.GetAttribute('Name') -cne $身份.GetAttribute('Name') -or
-            $现有包.GetAttribute('Publisher') -cne $身份.GetAttribute('Publisher') -or
-            $现有包.GetAttribute('ProcessorArchitecture') -ne 'x64' -or
-            [version]$版本 -le [version]$现有包.GetAttribute('Version')) {
-            throw '现有更新入口的身份、地址或版本与新包不兼容。'
-        }
-        [IO.File]::Replace($暂存, $输出, [NullString]::Value)
-    } else {
-        [IO.File]::Move($暂存, $输出)
-    }
+    $路径摘要 = [BitConverter]::ToString($摘要算法.ComputeHash(
+        [Text.Encoding]::UTF8.GetBytes($输出.ToUpperInvariant()))).Replace('-', '')
 } finally {
-    if ([IO.File]::Exists($暂存)) { [IO.File]::Delete($暂存) }
+    $摘要算法.Dispose()
 }
-Get-FileHash -LiteralPath $输出 -Algorithm SHA256
+$发布锁 = [Threading.Mutex]::new($false, "Global\Twinny.AppInstaller.$路径摘要")
+$已取得发布锁 = $false
+try {
+    try {
+        $已取得发布锁 = $发布锁.WaitOne([TimeSpan]::FromSeconds(30))
+    } catch [Threading.AbandonedMutexException] {
+        # A previous publisher exited. Recheck the actual file while holding the lock.
+        $已取得发布锁 = $true
+    }
+    if (!$已取得发布锁) { throw '另一个进程正在生成此更新入口，请稍后重试。' }
+    $暂存 = Join-Path (Split-Path -Parent $输出) ([IO.Path]::GetRandomFileName())
+    try {
+        [IO.File]::WriteAllText($暂存, $描述, [Text.UTF8Encoding]::new($false))
+        if ([IO.File]::Exists($输出)) {
+            if ([IO.File]::ReadAllText($输出) -ceq $描述) {
+                Get-FileHash -LiteralPath $输出 -Algorithm SHA256
+                return
+            }
+            $现有流 = [IO.File]::OpenRead($输出)
+            try { $现有清单 = 读取Xml $现有流 } finally { $现有流.Dispose() }
+            $现有包 = $现有清单.DocumentElement.SelectSingleNode("*[local-name()='MainPackage']")
+            if (!$现有包 -or $现有清单.DocumentElement.GetAttribute('Uri') -cne $更新入口.AbsoluteUri -or
+                $现有包.GetAttribute('Name') -cne $身份.GetAttribute('Name') -or
+                $现有包.GetAttribute('Publisher') -cne $身份.GetAttribute('Publisher') -or
+                $现有包.GetAttribute('ProcessorArchitecture') -ne 'x64' -or
+                [version]$版本 -le [version]$现有包.GetAttribute('Version')) {
+                throw '现有更新入口的身份、地址或版本与新包不兼容。'
+            }
+            [IO.File]::Replace($暂存, $输出, [NullString]::Value)
+        } else {
+            [IO.File]::Move($暂存, $输出)
+        }
+    } finally {
+        if ([IO.File]::Exists($暂存)) { [IO.File]::Delete($暂存) }
+    }
+    Get-FileHash -LiteralPath $输出 -Algorithm SHA256
+} finally {
+    if ($已取得发布锁) { $发布锁.ReleaseMutex() }
+    $发布锁.Dispose()
+}
