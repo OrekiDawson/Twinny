@@ -980,7 +980,27 @@ impl 活动线程 {
 struct 活动聊天(tokio::sync::Mutex<HashMap<String, 活动线程>>);
 
 #[derive(Default)]
-struct 模型目录查询(tokio::sync::Mutex<()>);
+struct 模型目录查询(Mutex<HashMap<u32, Option<tokio::sync::oneshot::Sender<()>>>>);
+
+impl 模型目录查询 {
+    fn 登记(&self, 编号: u32) -> Result<tokio::sync::oneshot::Receiver<()>, &'static str> {
+        let mut 请求 = self.0.lock().map_err(|_| "modelListUnavailable")?;
+        if 请求.len() >= 4 || 请求.contains_key(&编号) {
+            return Err("modelListUnavailable");
+        }
+        let (发送, 接收) = tokio::sync::oneshot::channel();
+        请求.insert(编号, Some(发送));
+        Ok(接收)
+    }
+
+    fn 取消(&self, 编号: u32) {
+        if let Ok(mut 请求) = self.0.lock()
+            && let Some(发送) = 请求.get_mut(&编号).and_then(Option::take)
+        {
+            let _ = 发送.send(());
+        }
+    }
+}
 
 #[cfg(test)]
 fn 测试运行程序() -> &'static std::path::Path {
@@ -992,9 +1012,34 @@ async fn composer_models(
     id: Option<String>, scope: Option<ChatScope>, parent: Option<PathBuf>, window: tauri::WebviewWindow,
     运行时: tauri::State<'_, 活动聊天>, appearance: tauri::State<'_, appearance::Appearance>,
     gate: tauri::State<'_, 模型目录查询>, domain: tauri::State<'_, 运行域>,
+    request: u32, started: Channel<()>,
 ) -> Result<ModelCatalog, &'static str> {
     attachments::check_window(&window)?;
-    let _request = gate.0.try_lock().map_err(|_| "modelListUnavailable")?;
+    let cancelled = gate.登记(request)?;
+    let result = if started.send(()).is_ok() {
+        tokio::select! {
+            _ = cancelled => Err("modelListCancelled"),
+            result = 读取输入区模型(id, scope, parent, &运行时, &appearance, &domain) => result,
+        }
+    } else {
+        Err("modelListCancelled")
+    };
+    if let Ok(mut 请求) = gate.0.lock() { 请求.remove(&request); }
+    result
+}
+
+#[tauri::command]
+fn cancel_composer_models(window: tauri::WebviewWindow, gate: tauri::State<'_, 模型目录查询>, request: u32)
+    -> Result<(), &'static str> {
+    attachments::check_window(&window)?;
+    gate.取消(request);
+    Ok(())
+}
+
+async fn 读取输入区模型(
+    id: Option<String>, scope: Option<ChatScope>, parent: Option<PathBuf>,
+    运行时: &活动聊天, appearance: &appearance::Appearance, domain: &运行域,
+) -> Result<ModelCatalog, &'static str> {
     let (path, profile, program, model) = if let Some(id) = id {
         let active = 运行时.0.lock().await;
         let thread = active.get(&id).ok_or("modelListUnavailable")?;
@@ -1002,7 +1047,7 @@ async fn composer_models(
         (thread.工作目录.clone(), thread.配置域.clone(), thread.程序.clone(), Some(model))
     } else {
         let path = match scope {
-            Some(ChatScope::Project { directory }) => chat_scope_directory(ChatScope::Project { directory }, &domain).await?,
+            Some(ChatScope::Project { directory }) => chat_scope_directory(ChatScope::Project { directory }, domain).await?,
             Some(ChatScope::PersonalAssistant) => {
                 personal_workspace::个人助理目录::独立配置域(&domain.配置域目录).工作目录
             }
@@ -1494,6 +1539,23 @@ async fn list_sessions(cursor: Option<String>, domain: tauri::State<'_, 运行�
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 取消模型查询只停止对应请求() {
+        let gate = super::模型目录查询::default();
+        let mut 甲 = gate.登记(11).unwrap();
+        let mut 乙 = gate.登记(22).unwrap();
+        assert!(gate.登记(11).is_err());
+        gate.取消(11);
+        assert!(甲.try_recv().is_ok());
+        assert!(matches!(
+            乙.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        ));
+        let _丙 = gate.登记(33).unwrap();
+        let _丁 = gate.登记(44).unwrap();
+        assert!(gate.登记(55).is_err());
+    }
+
     #[test]
     fn 本机会话与接收端共享轮次锁并保留其他会话可用性() {
         use super::*;
@@ -2116,7 +2178,7 @@ fn main() {
             #[cfg(windows)]
             desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, respond_to_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, #[cfg(windows)] windows_session_sandbox::windows_session_sandbox_state, #[cfg(windows)] windows_session_sandbox::configure_windows_session_sandbox, network::paired_devices, 网络设置::network_proxy_settings, 网络设置::save_network_proxy_settings, 网络设置::start_update_connection_test, 网络设置::cancel_update_connection_test, network::agent_query, network::local_agent_activity, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_system_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, new_chat, resume_session, refresh_session_history, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, copy_message_code, paste_composer_text, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, respond_to_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, #[cfg(windows)] windows_session_sandbox::windows_session_sandbox_state, #[cfg(windows)] windows_session_sandbox::configure_windows_session_sandbox, network::paired_devices, 网络设置::network_proxy_settings, 网络设置::save_network_proxy_settings, 网络设置::start_update_connection_test, 网络设置::cancel_update_connection_test, network::agent_query, network::local_agent_activity, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_system_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, cancel_composer_models, new_chat, resume_session, refresh_session_history, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, copy_message_code, paste_composer_text, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

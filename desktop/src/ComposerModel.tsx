@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
+import { Channel, invoke } from "@tauri-apps/api/core";
 import { Icon } from "./Icon";
 import { isCompositionKey } from "./composition";
 import type messages from "./messages.json";
@@ -11,6 +12,21 @@ export type ModelCatalog = { provider: string | null; configuredModel: string | 
     supportedReasoningEfforts: { reasoningEffort: string }[] }[] };
 type CatalogState = { status: "loading" } | { status: "error" } | { status: "ready"; catalog: ModelCatalog };
 
+export async function 读取模型目录(参数: object, signal: AbortSignal): Promise<ModelCatalog> {
+  const request = crypto.getRandomValues(new Uint32Array(1))[0];
+  const started = new Channel<null>();
+  const cancel = () => { void invoke("cancel_composer_models", { request }).catch(() => {}); };
+  started.onmessage = () => {
+    if (signal.aborted) cancel();
+    else signal.addEventListener("abort", cancel, { once: true });
+  };
+  try {
+    return await invoke<ModelCatalog>("composer_models", { ...参数, request, started });
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
 export function 模型显示名称(编号: string) {
   return 编号.replace(/^gpt-(\d+(?:\.\d+)?)(?:-(sol|luna|terra))?$/i, (_, 版本: string, 变体?: string) =>
     `GPT-${版本}${变体 ? " " + 变体[0].toUpperCase() + 变体.slice(1) : ""}`);
@@ -18,7 +34,7 @@ export function 模型显示名称(编号: string) {
 
 export function ComposerModel({ labels, disabled, active, selection, effective, load, select, openSettings, triggerRef }: {
   labels: Labels; disabled: boolean; active: boolean; selection: ModelChoice | null; effective: ModelChoice | null;
-  load: () => Promise<ModelCatalog>; select: (selection: ModelChoice | null) => void;
+  load: (signal: AbortSignal) => Promise<ModelCatalog>; select: (selection: ModelChoice | null) => void;
   openSettings: () => void;
   triggerRef?: React.RefObject<HTMLButtonElement | null>;
 }) {
@@ -28,7 +44,7 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
   const internalTrigger = useRef<HTMLButtonElement>(null);
   const trigger = triggerRef ?? internalTrigger;
   const panel = useRef<HTMLDivElement>(null);
-  const previous = useRef(0);
+  const pending = useRef<AbortController | null>(null);
   const panelId = useId();
   const [catalog, setCatalog] = useState<ModelCatalog | null>(null);
   const 读取目录 = useRef(load);
@@ -38,54 +54,62 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
   const effortText = (effort: string) => labels.efforts[effort as keyof Labels["efforts"]] ?? effort;
 
   async function refresh() {
-    const request = ++previous.current;
+    pending.current?.abort();
+    const request = new AbortController();
+    pending.current = request;
     setState({ status: "loading" });
     try {
-      const catalog = await 读取目录.current();
-      if (previous.current === request) {
+      const catalog = await 读取目录.current(request.signal);
+      if (!request.signal.aborted) {
         setCatalog(catalog);
         setState({ status: "ready", catalog });
       }
     } catch {
-      if (previous.current === request) setState({ status: "error" });
+      if (!request.signal.aborted) setState({ status: "error" });
+    } finally {
+      if (pending.current === request) pending.current = null;
     }
   }
-  useEffect(() => {
-    if (!active) void refresh();
-    return () => { previous.current++; };
-  }, [active]);
+  function close() {
+    pending.current?.abort();
+    setOpen(false);
+  }
+  useEffect(() => () => pending.current?.abort(), []);
   useEffect(() => {
     if (!open) return;
     function outside(event: PointerEvent) {
-      if (event.target instanceof Node && !target.current?.contains(event.target)) setOpen(false);
+      if (event.target instanceof Node && !target.current?.contains(event.target)) close();
     }
     document.addEventListener("pointerdown", outside);
     return () => document.removeEventListener("pointerdown", outside);
   }, [open]);
 
   function toggle() {
-    if (!open && state?.status !== "loading") void refresh();
-    setOpen(!open);
+    if (open) close();
+    else {
+      setOpen(true);
+      void refresh();
+    }
   }
 
   const 实际模型 = active ? effective?.model : modelId;
   const 显示名称 = catalog?.models.find(item => item.model === 实际模型)?.displayName;
   const name = 显示名称 || (实际模型 ? 模型显示名称(实际模型) : labels.choose);
   const selectedEffort = active ? effective?.effort
-    : selection ? selection.effort ?? chosen?.defaultReasoningEffort : catalog?.configuredEffort;
+    : selection ? selection.effort ?? chosen?.defaultReasoningEffort : effective?.effort ?? catalog?.configuredEffort;
   const effort = selectedEffort ? effortText(selectedEffort) : "";
   const 配置选择 = catalog?.catalogUnconfirmed && catalog.configuredModel
     ? { provider: catalog.provider, model: catalog.configuredModel, effort: catalog.configuredEffort } : null;
   const 配置名称 = 配置选择
     ? [模型显示名称(配置选择.model), 配置选择.effort && effortText(配置选择.effort)].filter(Boolean).join(" · ") : "";
   return <div className="composer-model" ref={target}
-    onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}
+    onBlur={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) close(); }}
     onKeyDown={event => {
       if (!open || isCompositionKey(event.nativeEvent)) return;
       if (event.key === "Escape") {
         event.preventDefault();
         event.stopPropagation();
-        setOpen(false);
+        close();
         trigger.current?.focus();
       } else if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         const items = Array.from(panel.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? []);
@@ -152,7 +176,7 @@ export function ComposerModel({ labels, disabled, active, selection, effective, 
       <div className="composer-model-settings">
         <button type="button" className="quiet-button icon-label" onClick={() => {
           trigger.current?.focus({ preventScroll: true });
-          setOpen(false);
+          close();
           openSettings();
         }}>
           <Icon name="providers" />

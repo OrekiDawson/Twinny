@@ -14,7 +14,7 @@ import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
 import { 消息提交提示, 消息输入框 } from "./消息输入框";
 import { 上下文菜单区域 } from "./上下文菜单";
-import { ComposerModel, type ModelCatalog, type ModelChoice } from "./ComposerModel";
+import { ComposerModel, 读取模型目录, type ModelChoice } from "./ComposerModel";
 import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
 import { SessionPlan, type PlanProgress } from "./SessionPlan";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
@@ -1395,7 +1395,7 @@ function App() {
     labels={t.composerModel} disabled={composerBusy || !(history?.can_send ?? canSend)} active={!!history}
     selection={modelSelection} triggerRef={modelTrigger} openSettings={() => openSettings("models")}
     effective={显示模型}
-    load={() => invoke<ModelCatalog>("composer_models", { id: history?.id ?? null, scope: modelScope, parent: draftProjectRoot })}
+    load={signal => 读取模型目录({ id: history?.id ?? null, scope: modelScope, parent: draftProjectRoot }, signal)}
     select={choice => {
       setModelOverride(choice ? { context: modelContext, choice } : null);
       setModelProblem(null);
