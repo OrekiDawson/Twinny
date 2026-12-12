@@ -527,6 +527,17 @@ function App() {
     setGoalProblem(null);
     promptInput.current?.focus();
   }
+  const 已自动复核 = useRef<string | null>(null);
+  useEffect(() => {
+    if (turnError !== "turnUnknown" && turnError !== "approvalUnhandled") {
+      已自动复核.current = null;
+      return;
+    }
+    if (!history || opening || runningTurns.current.has(history.id) || 已自动复核.current === history.id) return;
+    已自动复核.current = history.id;
+    void recoverTurn();
+  }, [history?.id, opening, turnError, visibleTurn]);
+
   async function recoverTurn() {
     if (!history || opening) return;
     const id = history.id;
@@ -716,6 +727,11 @@ function App() {
       const 状态 = (error === "resume_guard_unavailable" || error === "project_in_use") ? "sendUnavailable" : error === "assistant_permission_changed" ? "assistantPermissionChanged" : error === "turn_busy" ? "turnBusy" : error === "approval_unhandled" ? "approvalUnhandled" : error === "result_unknown" || error === "cleanup_failed" ? "turnUnknown" : "turnFailed";
       if (状态 === "approvalUnhandled" || 状态 === "turnUnknown") 待核验发送.current.set(chat.id, draft);
       if (selectedChat.current !== chat.id) return;
+      if (error === "resume_guard_unavailable") {
+        setHistory(目前 => 目前?.id === chat.id ? { ...目前, can_send: false } : 目前);
+        setResumeProblem("resumeFailed");
+        return;
+      }
       if (error === "plan_unavailable" || error === "plan_changed") {
         setPlanProblem(error === "plan_changed" ? "changed" : "unavailable");
         return;
@@ -788,7 +804,8 @@ function App() {
   }
 
   async function openSession(id: string) {
-    if (selectedChat.current === id && 正在核验会话.current.has(id)) return;
+    if (selectedChat.current === id && (正在核验会话.current.has(id) || 正在恢复会话.current.has(id))) return;
+    待恢复发送.current = null;
     const 代次 = ++打开会话代次.current;
     const 仍在打开 = () => selectedChat.current === id && 打开会话代次.current === 代次;
     selectedChat.current = id;
@@ -935,15 +952,23 @@ function App() {
     return () => { 仍在观察 = false; window.clearTimeout(定时器); };
   }, [观察会话编号, 待刷新会话历史, opening, networkOpen, sourceOpen, settingsPage]);
 
-  async function reconnectChat() {
-    if (!history || !scope || busy || history.can_send) return;
+  const 正在恢复会话 = useRef(new Set<string>());
+  const 待恢复发送 = useRef<{ id: string; text: string } | null>(null);
+  async function reconnectChat(直接发送?: string) {
+    if (!history || !scope || busy || history.can_send || 正在恢复会话.current.has(history.id)) return;
     const id = history.id;
+    const 代次 = 打开会话代次.current;
+    const 仍在会话 = () => selectedChat.current === id && 打开会话代次.current === 代次;
     const confirmed = resumeTarget;
+    if (直接发送) 待恢复发送.current = { id, text: 直接发送 };
+    const 草稿 = 待恢复发送.current?.id === id ? 待恢复发送.current : null;
+    正在恢复会话.current.add(id);
     setResumeProblem(null);
     setResumeTarget(null);
     setOpening(true);
     try {
       const reconnected = await invoke<ReconnectResult>("reconnect_session", { id, scope, confirmed, locale });
+      if (!仍在会话()) return;
       if (reconnected.status === "confirm") {
         setResumeTarget(reconnected.target);
         return;
@@ -959,9 +984,18 @@ function App() {
         setForkedChat(branch.id);
       }
       setTurnError(null);
+      if (草稿 && 待恢复发送.current === 草稿) {
+        待恢复发送.current = null;
+        if (reconnected.history.id === id && !reconnected.history.planning) {
+          void sendTurn(reconnected.history, 草稿.text);
+        }
+      }
       requestAnimationFrame(() => promptInput.current?.focus());
     } catch (error) {
-      if (error === "result_unknown" || error === "cleanup_failed") setTurnError("turnUnknown");
+      if (!仍在会话()) return;
+      if (草稿 && 待恢复发送.current === 草稿) 待恢复发送.current = null;
+      if (error === "turn_busy") setTurnError("turnBusy");
+      else if (error === "result_unknown" || error === "cleanup_failed") setTurnError("turnUnknown");
       else if (error === "resume_provider_changed") setResumeProblem("resumeProviderChanged");
       else if (error === "resume_provider_model_required") setResumeProblem("resumeProviderModelRequired");
       else if (error === "resume_fork_pending" || error === "resume_fork_empty") setResumeProblem("resumeForkPending");
@@ -973,10 +1007,12 @@ function App() {
       else if (error === "resume_goal_active") setResumeProblem("resumeGoalActive");
       else setResumeProblem("resumeFailed");
     } finally {
-      setOpening(false);
+      正在恢复会话.current.delete(id);
+      if (打开会话代次.current === 代次) setOpening(false);
     }
   }
   function clearChat(保留草稿 = false) {
+    待恢复发送.current = null;
     ++打开会话代次.current;
     清除只读历史状态();
     if (!保留草稿) setPlanMode(false);
@@ -1376,6 +1412,7 @@ function App() {
     }} />;
 
   function 更新草稿(文字: string) {
+    待恢复发送.current = null;
     当前待核验草稿.current = null;
     setPrompt(文字);
   }
@@ -1389,6 +1426,7 @@ function App() {
     {modelControl}
   </Composer>;
 
+  const 可随发送恢复 = !!scope && !archived && !turnError && !resumeTarget && !resumeProblem;
   const 会话输入 = history && <>
           {goal && <SessionGoalBar key={history.id} goal={goal} labels={t} locale={locale}
             disabled={composerBusy || !!turnError} readOnly={!history.can_send} stale={goalState === "error"}
@@ -1400,18 +1438,22 @@ function App() {
               onClick={() => void refreshGoal(history.id)}>{t.goalRefresh}</button>}
           </div>}
           {goal && goalMode && <p className="goal-load-error" role="status">{t.goalControl.existingDraft}</p>}
-          <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send} attachments={attachmentControls}
-            reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem || opening || !history.entries.at(-1)?.problem || history.entries.at(-1)?.problem?.recovered) ? {
+          <Composer 文案={t} 草稿={prompt} 更新草稿={更新草稿} 操作中={composerBusy} 正在打开={opening || !!visibleTurn && !visibleTurn.started} 支持发送={history.can_send || 可随发送恢复} attachments={attachmentControls}
+            reconnect={scope && !archived && !history.can_send && !turnError && (resumeTarget || resumeProblem) ? {
               run: () => void reconnectChat(),
-              action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.reconnectChat,
-              cancel: resumeTarget ? () => { setResumeTarget(null); promptInput.current?.focus(); } : undefined,
+              action: resumeTarget?.fork ? t.confirmForkChat : resumeTarget ? t.confirmResumeChat : t.retryHistory,
+              cancel: resumeTarget ? () => { 待恢复发送.current = null; setResumeTarget(null); promptInput.current?.focus(); } : undefined,
               message: resumeTarget ? (resumeTarget.fork ? t.resumeForkContext : t.resumeContext).replace("{provider}", resumeTarget.provider).replace("{model}", resumeTarget.model).replace("{receiver}", resumeTarget.receiver)
                 : opening ? t.reconnectingChat : resumeProblem ? t[resumeProblem] : undefined,
             } : undefined}
             goalMode={goalMode} selectGoal={history.can_send && !goal && !turnError ? chooseGoalMode : undefined} cancelGoal={cancelGoalMode}
             planMode={planMode} selectPlan={!turnError && goal?.status !== "active" ? choosePlanMode : undefined} cancelPlan={() => setPlanMode(false)}
             发送受限={!!turnError || !!visiblePendingPermission || visiblePermissionProblem === "unconfirmed" || (goalMode && (!!goal || goalState !== "loaded"))} 新聊天={false} 输入框={promptInput}
-            发送={() => void (goalMode ? saveDraftGoal(history.id, prompt) : sendTurn(history, prompt))}
+            发送={() => {
+              if (goalMode) void saveDraftGoal(history.id, prompt);
+              else if (history.can_send) void sendTurn(history, prompt);
+              else if (可随发送恢复) void reconnectChat(prompt);
+            }}
             停止={活动轮次 && !停止不可重试 ? () => void 停止当前轮次(history.id, 活动轮次) : undefined} 等待停止={停止已请求}>
             {scope?.mode === "project" && history.can_send && !archived && !turnError &&
               <div className="composer-permission">

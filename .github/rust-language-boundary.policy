@@ -158,6 +158,7 @@
     "desktop/src/SessionGoal.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/ReviewPanel.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/ReviewMarkdown.tsx": "桌面界面展示与 Tauri 交互边界",
+    "desktop/src/Markdown内容.tsx": "共享 Markdown、代码块和数学公式的桌面渲染",
     "desktop/src/RetrySettings.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/ResetSettingButton.tsx": "桌面界面展示与 Tauri 交互边界",
     "desktop/src/ProviderPresets.tsx": "桌面界面展示与 Tauri 交互边界",

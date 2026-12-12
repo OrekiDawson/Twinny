@@ -1213,6 +1213,7 @@ impl 运行宿主 {
         let mut 投影节拍 = tokio::time::interval(Duration::from_millis(350));
         投影节拍.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut 已发送投影 = 0;
+        let mut 运行设置已核实 = false;
         let mut 编号 = 7;
         let mut 待确认: Option<待确认控制> = None;
         let mut 待中断: Option<等待中断终态> = None;
@@ -1324,12 +1325,19 @@ impl 运行宿主 {
                     if let Some((_, 活动)) = self.活动.lock().await.活动流.back()
                         && let Some(mut 快照) = 活动.本机快照(&身份.会话, 轮次, &mut 已发送投影)
                     {
-                        快照["runtimeSelection"] = json!(运行组合);
+                        if 运行设置已核实 {
+                            快照["runtimeSelection"] = json!(运行组合);
+                        }
                         本机投影.send_replace(Some(快照));
                     }
                 }
                 事件 = 引擎.next_event() => match 事件 {
                     Ok(AppServerEvent::Notification(通知)) => {
+                        if 通知["method"] == "thread/settings/updated"
+                            && 通知["params"]["threadId"] == 身份.会话
+                        {
+                            运行设置已核实 = 运行组合.匹配活动设置(&通知["params"]["threadSettings"]);
+                        }
                         if let Some((_, activity)) = self.活动.lock().await.活动流.back_mut() {
                             activity.record(&通知, &身份.会话, 轮次);
                         }

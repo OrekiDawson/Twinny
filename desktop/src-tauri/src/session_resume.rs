@@ -67,6 +67,7 @@ pub(crate) async fn reconnect_session(
     } else {
         " (branch)"
     };
+    let 授权目录 = domain.配置域目录.join("会话接收方授权");
     let result = reconnect(
         &mut process,
         &id,
@@ -75,6 +76,7 @@ pub(crate) async fn reconnect_session(
         confirmed,
         &lease,
         分支名称后缀,
+        &授权目录,
     )
     .await;
     let (mut history, branch_title) = match result {
@@ -118,6 +120,7 @@ async fn reconnect(
     confirmed: Option<ResumeTarget>,
     lease: &TurnLease<'_>,
     分支名称后缀: &str,
+    授权目录: &Path,
 ) -> Result<ReconnectResult, &'static str> {
     let directory = cwd.to_str().ok_or("directory_invalid")?;
     let mut dispatched = false;
@@ -172,7 +175,9 @@ async fn reconnect(
             target.binding = format!("{:x}", Sha256::digest(history_binding));
             target.fork = true;
         }
-        if confirmed.as_ref() != Some(&target) {
+        let 明确授权 = confirmed.as_ref() == Some(&target);
+        let 授权路径 = 授权目录.join(format!("{}.approved", target.binding));
+        if !明确授权 && (fork || !授权路径.is_file()) {
             return Ok(ReconnectResult::Confirm { target });
         }
         #[cfg(windows)]
@@ -260,6 +265,15 @@ async fn reconnect(
         history.permission = 个人助理权限::从线程回执读取(result, cwd);
         history.planning = result.pointer("/collaborationMode/mode").and_then(Value::as_str) == Some("plan");
         lease.complete()?;
+        if 明确授权 && !fork {
+            // Only a successful, explicitly approved resume creates this scoped receipt.
+            if let Err(错误) = std::fs::create_dir_all(授权目录)
+                .and_then(|()| std::fs::OpenOptions::new().write(true).create_new(true).open(授权路径))
+                && 错误.kind() != std::io::ErrorKind::AlreadyExists
+            {
+                eprintln!("Twinny 保存会话接收方授权失败：{:?}", 错误.kind());
+            }
+        }
         Ok(ReconnectResult::Connected { history, branch_title })
     }).await;
     result.unwrap_or_else(|_| {
@@ -340,7 +354,8 @@ fn resume_target(id: &str, provider: &str, model: &str, config: &Value) -> Optio
     {
         return None;
     }
-    let identity = serde_json::to_vec(&(id, provider, model, base)).ok()?;
+    // Bind effective authenticated routing as well as the visible endpoint.
+    let identity = serde_json::to_vec(&(id, provider, model, config)).ok()?;
     Some(ResumeTarget {
         provider: provider.to_owned(),
         model: model.to_owned(),
@@ -420,6 +435,11 @@ mod tests {
         let first = resume_target("a", "provider", "model", &base).unwrap();
         assert_eq!(first.receiver, "https://example.test/v1");
         assert!(resume_target("b", "provider", "model", &base).is_some_and(|other| other != first));
+        let changed_auth = json!({"base_url":"https://example.test/v1","env_key":"OTHER_KEY"});
+        assert!(
+            resume_target("a", "provider", "model", &changed_auth)
+                .is_some_and(|other| other != first)
+        );
         let changed = json!({"base_url":"https://example.test/v2"});
         assert!(
             resume_target("a", "provider", "model", &changed).is_some_and(|other| other != first)

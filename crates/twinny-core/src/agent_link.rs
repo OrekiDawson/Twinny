@@ -130,6 +130,18 @@ impl Codex运行组合 {
     pub(crate) fn 设置轮次参数(&self, 参数: &mut Value) {
         参数["model"] = json!(self.model);
         参数["effort"] = json!(self.reasoning_effort);
+        // The official collaboration settings take precedence over legacy overrides.
+        参数["collaborationMode"] = crate::codex::plan_interaction::官方协作模式(
+            false,
+            &self.model,
+            Some(&self.reasoning_effort),
+        );
+    }
+
+    pub(crate) fn 匹配活动设置(&self, 设置: &Value) -> bool {
+        设置["modelProvider"] == self.provider
+            && 设置["model"] == self.model
+            && 设置["effort"] == self.reasoning_effort
     }
 }
 
@@ -562,7 +574,9 @@ mod tests {
         组合.设置轮次参数(&mut 轮次);
         assert_eq!(
             轮次,
-            json!({"threadId":"会话","input":[],"model":"fixture-model","effort":"xhigh"})
+            json!({"threadId":"会话","input":[],"model":"fixture-model","effort":"xhigh",
+                "collaborationMode":{"mode":"default","settings":{"model":"fixture-model",
+                    "reasoning_effort":"xhigh","developer_instructions":null}}})
         );
     }
 
