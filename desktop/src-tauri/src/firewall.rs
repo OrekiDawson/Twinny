@@ -1,4 +1,4 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -24,8 +24,16 @@ enum Status {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct State {
     status: Status,
-    can_open_settings: bool,
+    settings_target: Option<SettingsTarget>,
     show_setup: bool,
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum SettingsTarget {
+    #[cfg(windows)]
+    Network,
+    Firewall,
 }
 
 #[tauri::command]
@@ -37,11 +45,24 @@ pub async fn lan_firewall_state(window: tauri::WebviewWindow) -> Result<State, &
 }
 
 #[tauri::command]
-pub async fn open_lan_firewall_settings(window: tauri::WebviewWindow) -> Result<(), &'static str> {
+pub(crate) async fn open_lan_system_settings(
+    window: tauri::WebviewWindow,
+    target: SettingsTarget,
+) -> Result<(), &'static str> {
     crate::attachments::check_window(&window)?;
-    tauri::async_runtime::spawn_blocking(open)
-        .await
-        .map_err(|_| "firewall_unavailable")?
+    match target {
+        #[cfg(windows)]
+        SettingsTarget::Network => {
+            use tauri_plugin_opener::OpenerExt;
+            window
+                .opener()
+                .open_url("ms-settings:network-status", None::<&str>)
+                .map_err(|_| "network_settings_unavailable")
+        }
+        SettingsTarget::Firewall => tauri::async_runtime::spawn_blocking(open_firewall)
+            .await
+            .map_err(|_| "firewall_unavailable")?,
+    }
 }
 
 #[cfg(windows)]
@@ -53,7 +74,11 @@ fn read() -> State {
     State {
         show_setup: matches!(status, Status::PrivateRuleMissing),
         status,
-        can_open_settings: true,
+        settings_target: match status {
+            Status::PrivateNetworkRequired => Some(SettingsTarget::Network),
+            Status::ServiceMissing => None,
+            _ => Some(SettingsTarget::Firewall),
+        },
     }
 }
 
@@ -131,7 +156,7 @@ fn check_windows() -> Option<Status> {
 }
 
 #[cfg(windows)]
-fn open() -> Result<(), &'static str> {
+fn open_firewall() -> Result<(), &'static str> {
     use std::os::windows::process::CommandExt;
     let system = std::env::var_os("SystemRoot").ok_or("firewall_settings_unavailable")?;
     let control = std::path::PathBuf::from(system)
@@ -175,7 +200,7 @@ fn read() -> State {
         } else {
             Status::Unverified
         },
-        can_open_settings: firewall_config().is_some(),
+        settings_target: firewall_config().map(|_| SettingsTarget::Firewall),
         show_setup: false,
     }
 }
@@ -190,7 +215,7 @@ fn firewall_config() -> Option<std::path::PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-fn open() -> Result<(), &'static str> {
+fn open_firewall() -> Result<(), &'static str> {
     std::process::Command::new(firewall_config().ok_or("firewall_settings_unavailable")?)
         .spawn()
         .map(|_| ())
@@ -201,12 +226,12 @@ fn open() -> Result<(), &'static str> {
 fn read() -> State {
     State {
         status: Status::Unverified,
-        can_open_settings: false,
+        settings_target: None,
         show_setup: false,
     }
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn open() -> Result<(), &'static str> {
+fn open_firewall() -> Result<(), &'static str> {
     Err("firewall_settings_unavailable")
 }

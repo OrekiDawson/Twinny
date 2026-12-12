@@ -161,8 +161,10 @@
       "service": "Twinny LAN collaboration service",
       "description": "Discover other devices, sync sessions, and develop together.",
       "checking": "Checking firewall status…",
-      "openSystem": "Open system firewall settings",
-      "openFailed": "Couldn’t open the system firewall settings.",
+      "systemSettings": {
+        "network": { "open": "Open network settings", "failed": "Couldn’t open Windows network settings." },
+        "firewall": { "open": "Open firewall settings", "failed": "Couldn’t open the system firewall settings." }
+      },
       "diagnostics": "Connection diagnostics",
       "guidance": "Allow only Twinny’s collaboration service on your trusted local network. Leave public-network access off. You can use local sessions without allowing network collaboration.",
       "setup": "Set up local network",
@@ -170,7 +172,7 @@
       "states": {
         "privateRulePresent": "A matching inbound rule was found for private networks. Confirm connectivity with a paired device.",
         "privateRuleMissing": "The Twinny private-network rule was not found.",
-        "privateNetworkRequired": "Connect to a private network to allow collaboration.",
+        "privateNetworkRequired": "Connect to a trusted private network. If you trust the current network, you can set its profile to Private in Windows Settings.",
         "inboundBlocked": "The system blocks incoming connections on the private network.",
         "firewallDisabled": "The system reports that its firewall is disabled on the private network.",
         "serviceMissing": "This installation doesn’t include the LAN receiver.",
@@ -934,8 +936,10 @@
       "service": "Twinny 局域网协作服务",
       "description": "发现其他设备、同步会话及协同开发。",
       "checking": "正在检查防火墙状态…",
-      "openSystem": "打开系统防火墙设置",
-      "openFailed": "无法打开系统防火墙设置。",
+      "systemSettings": {
+        "network": { "open": "打开网络设置", "failed": "无法打开 Windows 网络设置。" },
+        "firewall": { "open": "打开防火墙设置", "failed": "无法打开系统防火墙设置。" }
+      },
       "diagnostics": "连接诊断",
       "guidance": "只在信任的局域网内允许 Twinny 协作服务。保持公共网络访问关闭。选择暂不授权时，仍可使用本机会话。",
       "setup": "设置局域网",
@@ -943,7 +947,7 @@
       "states": {
         "privateRulePresent": "已找到匹配的专用网络入站规则。请与已配对设备验证连接。",
         "privateRuleMissing": "未找到 Twinny 的专用网络规则。",
-        "privateNetworkRequired": "请连接专用网络后设置局域网协作。",
+        "privateNetworkRequired": "请连接受信任的专用网络。如果信任当前网络，可在 Windows 设置中将其配置文件改为「专用」。",
         "inboundBlocked": "系统已阻止专用网络的入站连接。",
         "firewallDisabled": "系统报告专用网络的防火墙当前已关闭。",
         "serviceMissing": "此安装未包含局域网接收服务。",

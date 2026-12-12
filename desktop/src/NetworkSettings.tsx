@@ -3,7 +3,8 @@ import { useEffect, useState } from "react";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"]["lanFirewall"];
-type FirewallState = { status: keyof Labels["states"]; canOpenSettings: boolean; showSetup: boolean };
+type SettingsTarget = keyof Labels["systemSettings"];
+type FirewallState = { status: keyof Labels["states"]; settingsTarget: SettingsTarget | null; showSetup: boolean };
 
 function useFirewallState() {
   const [state, setState] = useState<FirewallState | null>(null);
@@ -32,14 +33,15 @@ function useFirewallState() {
 export function NetworkSettings({ labels }: { labels: Labels }) {
   const { state, failed } = useFirewallState();
   const [opening, setOpening] = useState(false);
-  const [openError, setOpenError] = useState(false);
-  async function openSystem() {
+  const [openError, setOpenError] = useState<SettingsTarget | null>(null);
+  const target = failed ? null : state?.settingsTarget;
+  async function openSystem(target: SettingsTarget) {
     setOpening(true);
-    setOpenError(false);
+    setOpenError(null);
     try {
-      await invoke("open_lan_firewall_settings");
+      await invoke("open_lan_system_settings", { target });
     } catch {
-      setOpenError(true);
+      setOpenError(target);
     } finally {
       setOpening(false);
     }
@@ -50,10 +52,10 @@ export function NetworkSettings({ labels }: { labels: Labels }) {
         <strong>{labels.service}</strong>
         <p role="status">{failed ? labels.states.unverified : state ? labels.states[state.status] : labels.checking}</p>
       </div>
-      {state?.canOpenSettings && <button type="button" className="quiet-button" disabled={opening}
-        onClick={() => void openSystem()}>{labels.openSystem}</button>}
+      {target && <button type="button" className="quiet-button" disabled={opening}
+        onClick={() => void openSystem(target)}>{labels.systemSettings[target].open}</button>}
     </div>
-    {openError && <p role="alert">{labels.openFailed}</p>}
+    {openError === target && target && <p role="alert">{labels.systemSettings[target].failed}</p>}
     <details>
       <summary>{labels.diagnostics}</summary>
       <p>{labels.description}</p>
