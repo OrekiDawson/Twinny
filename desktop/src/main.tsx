@@ -107,6 +107,7 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
   const 可以发送 = 支持发送 && !操作中 && !发送受限 && !!草稿.trim() && (!goalMode || [...草稿.trim()].length <= 4000);
   const 主操作名称 = 停止 ? (等待停止 ? t.stoppingTurn : t.stopTurn) : goalMode ? t.goalControl.saveGoal : t.send;
   const 提交名称 = 支持发送 && !停止 ? 主操作名称 : undefined;
+  const 继续入口 = !支持发送 && reconnect && !reconnect.cancel;
   return <form className="composer" onSubmit={event => {
     event.preventDefault();
     if (!containsComposingInput(event.currentTarget) && !停止 && 可以发送) 发送();
@@ -140,21 +141,21 @@ function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, �
             planLabel={t.planControl.mode} pickPlan={planMode ? undefined : selectPlan} />}
           {工具区}
         </div>
-        <消息提交提示 提交名称={提交名称} 换行名称={t.composerNewLine}>
+        {继续入口 ? <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.run}>{reconnect.action}</button>
+          : <消息提交提示 提交名称={提交名称} 换行名称={t.composerNewLine}>
           <button className="primary-button composer-action" type={停止 ? "button" : "submit"}
             disabled={停止 ? 等待停止 : !可以发送} aria-label={主操作名称} title={停止 ? 主操作名称 : undefined} onClick={停止}>
             <Icon name={停止 ? "stop" : goalMode ? "goal" : "send"} />
           </button>
-        </消息提交提示>
+        </消息提交提示>}
       </div>
     </div>
-    {!支持发送 && <div className="composer-status" id="composer-availability">
+    {!支持发送 && <div className="composer-status" id="composer-availability" hidden={!!继续入口 && !reconnect.message}>
       {(reconnect?.message || !reconnect) && <span role="status">{reconnect?.message ?? t.sendUnavailable}</span>}
-      {reconnect && <div className="composer-resume-actions">
-        {reconnect.cancel ? <DialogActions dangerous focusDismiss
+      {reconnect?.cancel && <div className="composer-resume-actions">
+        <DialogActions dangerous focusDismiss
           confirm={{ label: reconnect.action, disabled: 操作中, run: reconnect.run }}
           dismiss={{ label: t.cancelResumeChat, disabled: 操作中, run: reconnect.cancel }} />
-          : <button type="button" className="quiet-button" disabled={操作中} onClick={reconnect.run}>{reconnect.action}</button>}
       </div>}
     </div>}
   </form>;
@@ -1344,7 +1345,8 @@ function App() {
     ? 本机接收活动.模型 : null;
   const 显示模型 = 其他进程正在运行
     ? 当前活动模型
-    : history?.model_settings ?? null;
+    : history?.model_settings && !history.can_send ? { ...history.model_settings, effort: null }
+      : history?.model_settings ?? null;
   const modelControl = <ComposerModel key={modelContext}
     labels={t.composerModel} disabled={composerBusy || !(history?.can_send ?? canSend)} active={!!history}
     selection={modelSelection} triggerRef={modelTrigger} openSettings={() => openSettings("models")}
