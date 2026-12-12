@@ -18,21 +18,8 @@ export interface UploadLarkImageParams {
   contentType?: string;
 }
 
-export interface UploadLarkFileParams {
-  filePath: string;
-  fileName?: string;
-  fileType?: string;
-  contentType?: string;
-  durationMs?: number;
-}
-
 export interface UploadedLarkImage {
   imageKey: string;
-  raw: unknown;
-}
-
-export interface UploadedLarkFile {
-  fileKey: string;
   raw: unknown;
 }
 
@@ -83,32 +70,6 @@ export class LarkFileDownloader {
       throw new Error("Lark image upload response did not include image_key");
     }
     return { imageKey, raw };
-  }
-
-  async uploadFile(params: UploadLarkFileParams): Promise<UploadedLarkFile> {
-    const fileName = sanitizeFileName(params.fileName ?? path.basename(params.filePath));
-    const body = await fs.readFile(params.filePath);
-    const raw = await this.options.openApiClient.uploadMultipart(
-      "/im/v1/files",
-      {
-        file_type: params.fileType ?? larkFileTypeForFileName(fileName),
-        file_name: fileName,
-        duration: params.durationMs
-      },
-      [
-        {
-          fieldName: "file",
-          fileName,
-          body,
-          contentType: params.contentType ?? contentTypeForFileName(fileName)
-        }
-      ]
-    );
-    const fileKey = extractNestedString(raw, "data", "file_key");
-    if (!fileKey) {
-      throw new Error("Lark file upload response did not include file_key");
-    }
-    return { fileKey, raw };
   }
 }
 
@@ -208,28 +169,6 @@ function contentTypeForFileName(fileName: string): string | undefined {
       return "text/plain";
     default:
       return undefined;
-  }
-}
-
-function larkFileTypeForFileName(fileName: string): string {
-  switch (path.extname(fileName).toLowerCase()) {
-    case ".opus":
-      return "opus";
-    case ".mp4":
-      return "mp4";
-    case ".pdf":
-      return "pdf";
-    case ".doc":
-    case ".docx":
-      return "doc";
-    case ".xls":
-    case ".xlsx":
-      return "xls";
-    case ".ppt":
-    case ".pptx":
-      return "ppt";
-    default:
-      return "stream";
   }
 }
 
