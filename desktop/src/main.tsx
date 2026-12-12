@@ -64,7 +64,7 @@ type RunningTurn = {
   approvalSubmitting: boolean;
   approvalFailed: boolean;
 };
-type AttachmentError = "attachmentLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
+type AttachmentError = "attachmentLimit" | "attachmentStorageLimit" | "attachmentTooLarge" | "attachmentUnsupported" | "attachmentUnavailable";
 type History = { id: string; status: string | null; recovered_turn_status: string | null; recovered_draft_matches: boolean;
   can_send: boolean; permission?: SessionPermission | null; preserve_draft: boolean; model_settings: ModelChoice | null; model_selection_applied: boolean | null;
   planning: boolean; executable_plan: PlanTarget | null; subagent_events?: SubagentEvent[];
@@ -458,7 +458,7 @@ function App() {
     }
   }
   function reportAttachmentError(error: unknown) {
-    setAttachmentError(error === "attachmentLimit" || error === "attachmentTooLarge" ||
+    setAttachmentError(error === "attachmentLimit" || error === "attachmentStorageLimit" || error === "attachmentTooLarge" ||
       error === "attachmentUnsupported" ? error : "attachmentUnavailable");
   }
   function addDraftAttachments(files: DraftAttachment[]) {
@@ -497,7 +497,9 @@ function App() {
   const attachmentControls = {
     files: draftAttachments, error: attachmentError, surface: composerSurface,
     pick: () => void editAttachments(async () => {
-      addDraftAttachments(await invoke<DraftAttachment[]>("pick_attachments", { title: t.attachFiles }));
+      addDraftAttachments(await invoke<DraftAttachment[]>("pick_attachments", {
+        title: t.attachFiles, existing: draftAttachments.map(file => file.id),
+      }));
     }),
     remove: (id: number) => void editAttachments(async () => {
       await invoke("remove_attachments", { ids: [id] });
@@ -510,7 +512,9 @@ function App() {
     if (!(history ? history.can_send : canSend) || (窄窗口 && navigationVisible) ||
         !composerSurface.current?.contains(document.elementFromPoint(x, y))) return;
     void editAttachments(async () => {
-      addDraftAttachments(await invoke<DraftAttachment[]>("attach_drop", { id }));
+      addDraftAttachments(await invoke<DraftAttachment[]>("attach_drop", {
+        id, existing: draftAttachments.map(file => file.id),
+      }));
     });
   };
   useEffect(() => {
@@ -1374,7 +1378,9 @@ function App() {
     启动目标正在打开.current = true;
     setPicking(true);
     try {
-      const target = await invoke<{ directory: string; attachments: DraftAttachment[]; attachment_error: AttachmentError | null } | null>("open_launch_target");
+      const target = await invoke<{ directory: string; attachments: DraftAttachment[]; attachment_error: AttachmentError | null } | null>(
+        "open_launch_target", { existing: draftAttachments.map(file => file.id) },
+      );
       if (!target) return;
       rememberProject(target.directory);
       setDestination("project:" + target.directory);

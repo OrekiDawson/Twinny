@@ -45,6 +45,7 @@ pub fn launch_pending(
 pub async fn open_launch_target(
     window: WebviewWindow,
     queue: State<'_, 启动队列>,
+    existing: Vec<u32>,
 ) -> Result<Option<已打开目标>, &'static str> {
     if window.label() != "main" {
         return Err("invalid_window");
@@ -74,7 +75,7 @@ pub async fn open_launch_target(
         let 目录 = twinny_core::project_directory::核验项目与助理隔离(目录, &assistant.工作目录)
             .map_err(crate::directory_error)?;
         let (attachments, attachment_error) = match 文件 {
-            Some(文件) => match window.state::<DraftAttachments>().attach(vec![文件]) {
+            Some(文件) => match window.state::<DraftAttachments>().attach(vec![文件], &existing) {
                 Ok(attachments) => (attachments, None),
                 Err(error) => (Vec::new(), Some(error)),
             },

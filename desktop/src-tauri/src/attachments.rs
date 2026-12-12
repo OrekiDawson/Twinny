@@ -8,6 +8,7 @@ use twinny_core::workspace_file::read_workspace_file;
 
 const MAX_FILES: usize = 8;
 const MAX_BYTES: usize = 32 * 1024;
+const MAX_RETAINED_FILES: usize = 64;
 const FILE_SECTION: &str = "\n\nAttached UTF-8 files (JSON):\n";
 
 #[derive(Clone, Serialize)]
@@ -41,10 +42,15 @@ impl Draft {
 }
 
 impl DraftAttachments {
-    pub fn attach(&self, paths: Vec<PathBuf>) -> Result<Vec<Attachment>, &'static str> {
+    pub fn attach(
+        &self,
+        paths: Vec<PathBuf>,
+        existing: &[u32],
+    ) -> Result<Vec<Attachment>, &'static str> {
         if paths.len() > MAX_FILES {
             return Err("attachmentLimit");
         }
+        validate_ids(existing)?;
         let mut unique = HashSet::new();
         let mut files = paths
             .into_iter()
@@ -54,16 +60,30 @@ impl DraftAttachments {
         let mut display_paths = HashSet::new();
         files.retain(|(path, _, _)| display_paths.insert(path.clone()));
         let mut draft = self.0.lock().map_err(|_| "attachmentUnavailable")?;
+        let selected_paths = existing
+            .iter()
+            .map(|id| {
+                let (file, _) = draft.files.get(id).ok_or("attachmentUnavailable")?;
+                Ok((file.path.clone(), file.clone()))
+            })
+            .collect::<Result<BTreeMap<_, _>, &'static str>>()?;
         let new_count = files
             .iter()
-            .filter(|(path, _, _)| !draft.files.values().any(|(file, _)| &file.path == path))
+            .filter(|(path, _, _)| !selected_paths.contains_key(path))
             .count();
-        if draft.files.len() + new_count > MAX_FILES {
+        if existing.len() + new_count > MAX_FILES {
             return Err("attachmentLimit");
         }
+        if draft.files.len() + new_count > MAX_RETAINED_FILES {
+            return Err("attachmentStorageLimit");
+        }
+        draft
+            .next
+            .checked_add(new_count as u32)
+            .ok_or("attachmentUnavailable")?;
         let mut selected = Vec::with_capacity(files.len());
         for (path, name, text) in files {
-            if let Some((file, _)) = draft.files.values().find(|(file, _)| file.path == path) {
+            if let Some(file) = selected_paths.get(&path) {
                 selected.push(file.clone());
                 continue;
             }
@@ -87,9 +107,7 @@ impl DraftAttachments {
         if ids.is_empty() {
             return Ok(text.to_owned());
         }
-        if ids.len() > MAX_FILES || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
-            return Err("attachmentLimit");
-        }
+        validate_ids(ids)?;
         let draft = self.0.lock().map_err(|_| "attachmentUnavailable")?;
         let files = ids
             .iter()
@@ -104,6 +122,13 @@ impl DraftAttachments {
         let files = serde_json::to_string(&files).map_err(|_| "attachmentUnavailable")?;
         Ok(format!("{text}{FILE_SECTION}{files}"))
     }
+}
+
+fn validate_ids(ids: &[u32]) -> Result<(), &'static str> {
+    if ids.len() > MAX_FILES || ids.iter().collect::<HashSet<_>>().len() != ids.len() {
+        return Err("attachmentLimit");
+    }
+    Ok(())
 }
 
 pub fn split_attached_text(text: &str) -> (&str, Vec<AttachedText>) {
@@ -186,6 +211,7 @@ fn visible_path(path: &Path, parent: &Path, full_path: &str, name: &str) -> (Str
 pub async fn pick_attachments(
     window: WebviewWindow,
     title: String,
+    existing: Vec<u32>,
 ) -> Result<Vec<Attachment>, &'static str> {
     check_window(&window)?;
     tokio::task::spawn_blocking(move || {
@@ -202,14 +228,18 @@ pub async fn pick_attachments(
             .into_iter()
             .map(|path| path.into_path().map_err(|_| "attachmentUnavailable"))
             .collect::<Result<Vec<_>, _>>()?;
-        window.state::<DraftAttachments>().attach(paths)
+        window.state::<DraftAttachments>().attach(paths, &existing)
     })
     .await
     .map_err(|_| "attachmentUnavailable")?
 }
 
 #[tauri::command]
-pub async fn attach_drop(window: WebviewWindow, id: u32) -> Result<Vec<Attachment>, &'static str> {
+pub async fn attach_drop(
+    window: WebviewWindow,
+    id: u32,
+    existing: Vec<u32>,
+) -> Result<Vec<Attachment>, &'static str> {
     check_window(&window)?;
     tokio::task::spawn_blocking(move || {
         let state = window.state::<DraftAttachments>();
@@ -220,7 +250,7 @@ pub async fn attach_drop(window: WebviewWindow, id: u32) -> Result<Vec<Attachmen
                 _ => None,
             }
         };
-        paths.map_or_else(|| Ok(Vec::new()), |paths| state.attach(paths))
+        paths.map_or_else(|| Ok(Vec::new()), |paths| state.attach(paths, &existing))
     })
     .await
     .map_err(|_| "attachmentUnavailable")?
@@ -287,7 +317,7 @@ mod tests {
         std::fs::write(&file, "原文\n第二行").unwrap();
 
         let state = DraftAttachments::default();
-        let selected = state.attach(vec![file.clone(), file.clone()]).unwrap();
+        let selected = state.attach(vec![file.clone(), file.clone()], &[]).unwrap();
         assert_eq!(selected.len(), 1);
         assert_eq!(selected[0].name, "需求 草稿.md");
         assert!(selected[0].path.len() > 260);
@@ -307,18 +337,56 @@ mod tests {
 
         std::fs::write(&file, [0, 0xff]).unwrap();
         assert!(matches!(
-            state.attach(vec![file.clone()]),
+            state.attach(vec![file.clone()], &[]),
             Err("attachmentUnsupported")
         ));
         std::fs::write(&file, vec![b'x'; MAX_BYTES + 1]).unwrap();
         assert!(matches!(
-            state.attach(vec![file.clone()]),
+            state.attach(vec![file.clone()], &[]),
             Err("attachmentTooLarge")
         ));
         assert!(matches!(
-            state.attach(vec![directory]),
+            state.attach(vec![directory], &[]),
             Err("attachmentUnavailable")
         ));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn independent_drafts_keep_distinct_snapshots_for_the_same_file() {
+        let root = std::env::temp_dir().join(format!("twinny-附件隔离-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("共享路径.txt");
+        std::fs::write(&file, "草稿 A 选择时的内容").unwrap();
+        let state = DraftAttachments::default();
+        let first = state.attach(vec![file.clone()], &[]).unwrap()[0].id;
+
+        std::fs::write(&file, "草稿 B 选择时的内容").unwrap();
+        let repeat = state.attach(vec![file.clone()], &[first]).unwrap()[0].id;
+        let second = state.attach(vec![file.clone()], &[]).unwrap()[0].id;
+        assert_eq!(repeat, first);
+        assert_ne!(second, first);
+        let first_prompt = state.prepare("A", &[first]).unwrap();
+        assert_eq!(
+            split_attached_text(&first_prompt).1[0].text,
+            "草稿 A 选择时的内容"
+        );
+        state.discard(&[first]).unwrap();
+        assert_eq!(state.prepare("A", &[first]), Err("attachmentUnavailable"));
+        let second_prompt = state.prepare("B", &[second]).unwrap();
+        assert_eq!(
+            split_attached_text(&second_prompt).1[0].text,
+            "草稿 B 选择时的内容"
+        );
+
+        for _ in 1..MAX_RETAINED_FILES {
+            state.attach(vec![file.clone()], &[]).unwrap();
+        }
+        assert!(matches!(
+            state.attach(vec![file.clone()], &[]),
+            Err("attachmentStorageLimit")
+        ));
+        assert_eq!(state.attach(vec![file], &[second]).unwrap()[0].id, second);
         std::fs::remove_dir_all(root).unwrap();
     }
 }
