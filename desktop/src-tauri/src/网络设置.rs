@@ -69,12 +69,16 @@ pub(crate) struct 测试结果 {
 }
 
 async fn 探测(proxy: 网络代理) -> Result<u16, &'static str> {
-    let 构建器 = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(4))
-        .timeout(Duration::from_secs(9))
-        .redirect(reqwest::redirect::Policy::none())
-        .user_agent("Twinny");
-    let 客户端 = 客户端(构建器, &proxy)?.build().map_err(|_| "unavailable")?;
+    let 客户端 = tokio::task::spawn_blocking(move || {
+        let 构建器 = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(4))
+            .timeout(Duration::from_secs(9))
+            .redirect(reqwest::redirect::Policy::none())
+            .user_agent("Twinny");
+        客户端(构建器, &proxy)?.build().map_err(|_| "unavailable")
+    })
+    .await
+    .map_err(|_| "unavailable")??;
     let 响应 = 客户端.get(更新探测地址).send().await.map_err(|错误| {
         if 错误.is_timeout() {
             "timeout"
@@ -105,7 +109,9 @@ pub(crate) fn start_update_connection_test(
             网络代理::Direct => "direct",
             网络代理::Custom { .. } => "custom",
         };
-        let 结果 = 探测(proxy).await;
+        let 结果 = tokio::time::timeout(Duration::from_secs(10), 探测(proxy))
+            .await
+            .unwrap_or(Err("timeout"));
         let _ = result.send(测试结果 {
             target: 更新探测地址,
             mode: 方式,
