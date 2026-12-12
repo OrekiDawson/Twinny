@@ -455,7 +455,8 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
           <div className="setting-controls">
             <SettingsSelect id="new-chat-permission" label={labels.sessionPermission.defaultTitle} menuTitle={labels.sessionPermission.approvalTitle}
               description="new-chat-permission-description" disabled={!appearance || saving}
-              value={appearance?.newChatPermission ?? ""} currentLabel={labels.sessionPermission.readOnly}
+              value={appearance?.newChatPermission ?? ""}
+              currentLabel={appearance?.newChatPermission === "autoReview" ? labels.sessionPermission.autoReview : undefined}
               options={权限选项}
               onChange={value => {
                 if (value === "administrator") 打开提权配置();

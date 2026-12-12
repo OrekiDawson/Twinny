@@ -1,5 +1,15 @@
 import { useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 
+export function 新建会话工作区({ 欢迎语, 输入, children }: { 欢迎语: string; 输入: ReactNode; children?: ReactNode }) {
+  return <div className="会话工作区 新建会话工作区">
+    <div className="新建会话内容">
+      <h1 dir="auto">{欢迎语}</h1>
+      {输入}
+      {children}
+    </div>
+  </div>;
+}
+
 export function 会话工作区({ 标题, 标题操作, 输入, 会话, 更新, 最新消息, 消息流, children }: {
   标题: string; 标题操作?: ReactNode; 输入?: ReactNode; 会话?: string;
   更新?: unknown; 最新消息: string; 消息流?: RefObject<HTMLDivElement | null>; children: ReactNode;

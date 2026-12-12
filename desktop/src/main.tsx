@@ -28,7 +28,7 @@ import { SubagentPanel } from "./SubagentPanel";
 import { 使用侧栏偏好, 侧栏分隔条 } from "./工作台侧栏";
 import { 按活动分组, 会话活动组 } from "./会话执行活动";
 import { Markdown内容 } from "./Markdown内容";
-import { 会话工作区 } from "./会话工作区";
+import { 会话工作区, 新建会话工作区 } from "./会话工作区";
 import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
@@ -340,6 +340,7 @@ function App() {
     return () => window.clearTimeout(timeout);
   }, [trayStatus]);
   const [prompt, setPrompt] = useState("");
+  const [欢迎序号, 设置欢迎序号] = useState(() => Math.floor(Math.random() * t.welcome.length));
   const promptInput = useRef<HTMLTextAreaElement>(null);
   const modelTrigger = useRef<HTMLButtonElement>(null);
   const 待核验发送 = useRef(new Map<string, TurnDraft>());
@@ -1127,6 +1128,8 @@ function App() {
 
   function showNewChat() {
     if (busy) return;
+    const 间隔 = 1 + Math.floor(Math.random() * (t.welcome.length - 1));
+    设置欢迎序号(上次 => (上次 + 间隔) % t.welcome.length);
     setNetworkOpen(false);
     setSourceOpen(false);
     clearChat();
@@ -1403,18 +1406,18 @@ function App() {
     value: 权限,
     label: 权限 === "administrator" ? 提权界面.label : t.sessionPermission[权限],
     summary: t.sessionPermission.modeDetails[权限],
-    icon: 权限 === "autoReview" ? "assistant" as const : 权限 === "workspaceWrite" ? "plan" as const
+    icon: 权限 === "readOnly" || 权限 === "workspaceWrite" ? "plan" as const
       : 权限 === "administrator" ? "settings" as const : "openProject" as const,
     tone: 权限 === "administrator" ? "danger" as const : 权限 === "fullAccess" ? "caution" as const : undefined,
   }));
   const draftPermissionControl = scope?.mode !== "personalAssistant" && <SettingsSelect
     id="draft-session-permission" label={t.sessionPermission.title} menuTitle={t.sessionPermission.approvalTitle} value={draftPermission ?? appearance?.newChatPermission ?? ""}
-    currentLabel={t.sessionPermission.readOnly}
+    currentLabel={draftPermission === null && appearance?.newChatPermission === "autoReview" ? t.sessionPermission.autoReview : undefined}
     disabled={!canSend || busy}
     options={权限选项}
     onChange={value => {
       if (value === "administrator") 显示授权引导(true);
-      else if (value === "workspaceWrite" || value === "autoReview" || value === "fullAccess") setDraftPermission(value);
+      else if (value === "readOnly" || value === "workspaceWrite" || value === "fullAccess") setDraftPermission(value);
     }} />;
 
   function 更新草稿(文字: string) {
@@ -1464,12 +1467,12 @@ function App() {
             {scope?.mode === "project" && history.can_send && !archived && !turnError &&
               <div className="composer-permission">
                 <SettingsSelect id="active-session-permission" label={t.sessionPermission.title} menuTitle={t.sessionPermission.approvalTitle}
-                  value={visiblePendingPermission ?? history.permission ?? ""} currentLabel={history.permission === "readOnly" ? t.sessionPermission.readOnly : undefined}
+                  value={visiblePendingPermission ?? history.permission ?? ""} currentLabel={history.permission === "autoReview" ? t.sessionPermission.autoReview : undefined}
                   disabled={visiblePermissionApplying}
                   options={权限选项}
                   onChange={value => {
                     if (value === "administrator") { 显示授权引导(true); return; }
-                    if (value !== "workspaceWrite" && value !== "autoReview" && value !== "fullAccess") return;
+                    if (value !== "readOnly" && value !== "workspaceWrite" && value !== "fullAccess") return;
                     if (runningTurns.current.has(history.id)) {
                       if (value === history.permission) pendingPermissions.current.delete(history.id);
                       else pendingPermissions.current.set(history.id, value);
@@ -1646,11 +1649,11 @@ function App() {
             onOpen={id => void openSession(id)}
             onHistory={() => { setNavigationVisible(true); setSearchVisible(true); }} />
           </会话工作区>
-          : !history && !historyError && <会话工作区 标题={t.welcome} 输入={firstComposer} 最新消息={t.latestMessages}>
+          : !history && !historyError && <新建会话工作区 欢迎语={t.welcome[欢迎序号 % t.welcome.length]} 输入={firstComposer}>
             {!scope && <LanFirstUse labels={t.lanFirewall} setup={() => openSettings("devices")} />}
             {opening && <p className="conversation-progress" role="status">{t.historyLoading}</p>}
             {trayStatus && <p className="conversation-progress" role="status">{t.runningEmpty}</p>}
-          </会话工作区>}
+          </新建会话工作区>}
         {historyError && <会话工作区 标题={t.sessions} 最新消息={t.latestMessages}>
           <p role="alert">{t.historyFailed}</p>
           <button className="quiet-button" onClick={showNewChat}>{t.newChat}</button>
