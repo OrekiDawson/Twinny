@@ -436,16 +436,19 @@ impl AppServerProcess {
         let 工作目录 =
             std::path::absolute(working_directory.as_ref()).map_err(AppServerError::Spawn)?;
         // 相对可执行路径交给底层进程 API，保持既有平台解析语义。
-        let 网络 = crate::network_proxy::网络设置::读取().map_err(AppServerError::Spawn)?;
-        let mut 配置 = 网络
-            .codex()
-            .进程(ProcessSpec::new(binary.as_ref(), &工作目录).args(app_server_args()));
         #[cfg(windows)]
-        {
-            let 路径 =
-                crate::shell_runtime::子进程路径(binary.as_ref()).map_err(AppServerError::Spawn)?;
-            配置 = 配置.env("PATH", 路径);
-        }
+        let 引擎 = binary.as_ref().to_path_buf();
+        let 配置 = ProcessSpec::new(binary.as_ref(), &工作目录).args(app_server_args());
+        let mut 配置 = tokio::task::spawn_blocking(move || {
+            let 网络 = crate::network_proxy::网络设置::读取()?;
+            let 配置 = 网络.codex().进程(配置);
+            #[cfg(windows)]
+            let 配置 = 配置.env("PATH", crate::shell_runtime::子进程路径(&引擎)?);
+            Ok::<_, std::io::Error>(配置)
+        })
+        .await
+        .map_err(|错误| AppServerError::Spawn(std::io::Error::other(错误)))?
+        .map_err(AppServerError::Spawn)?;
         if let Some(命令) = hook_command {
             配置 = 配置.args(["-c", "features.hooks=true"])
                 .arg("-c")

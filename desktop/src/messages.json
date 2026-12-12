@@ -692,7 +692,9 @@
       "test": "Test connection", "reset": "Restore default", "retry": "Retry", "connected": "The update service responded.",
       "invalid": "Enter an HTTP, HTTPS or SOCKS5 proxy address with a port when required.",
       "unavailable": "Couldn’t load or save proxy settings.", "timeout": "The update connection timed out.",
-      "connection": "Couldn’t connect to the update service.", "service": "The update service rejected the request."
+      "connection": "Couldn’t connect to the update service.", "service": "The update service returned an unexpected response.",
+      "rateLimited": "The update service is rate limiting requests. Try again later.",
+      "serviceUnavailable": "The update service is temporarily unavailable. Try again later."
     },
     "settingsPages": {
       "models": "Models",
@@ -1494,7 +1496,9 @@
       "test": "测试连接", "reset": "恢复默认", "retry": "重试", "connected": "更新服务已响应。",
       "invalid": "请输入有效的 HTTP、HTTPS 或 SOCKS5 代理地址，必要时填写端口。",
       "unavailable": "无法读取或保存代理设置。", "timeout": "连接更新服务超时。",
-      "connection": "无法连接更新服务。", "service": "更新服务拒绝了请求。"
+      "connection": "无法连接更新服务。", "service": "更新服务返回了异常响应。",
+      "rateLimited": "更新服务请求过多，请稍后重试。",
+      "serviceUnavailable": "更新服务暂时不可用，请稍后重试。"
     },
     "settingsPages": {
       "models": "模型",

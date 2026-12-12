@@ -25,6 +25,14 @@ type 连接结果 = { target: string; mode: 代理模式; elapsedMs: number; sta
   error: "timeout" | "connection" | "unavailable" | "invalid_address" | null };
 type 连接测试 = { request: number; mode: 代理模式; started: Promise<void> };
 
+function 连接反馈({ status, error }: 连接结果): keyof Labels["proxy"] {
+  if (error) return error === "invalid_address" ? "invalid" : error;
+  if (status === 429) return "rateLimited";
+  if (status !== null && status >= 500) return "serviceUnavailable";
+  if (status !== null && status >= 200 && status < 300) return "connected";
+  return "service";
+}
+
 function 代理设置({ 文案: t, 可见 }: { 文案: Labels["proxy"]; 可见: boolean }) {
   const [配置, 设置配置] = useState<代理配置 | null>(null);
   const [服务, 设置服务] = useState<keyof 代理配置>("default");
@@ -99,8 +107,7 @@ function 代理设置({ 文案: t, 可见 }: { 文案: Labels["proxy"]; 可见: 
       if (测试任务.current?.request !== request) return;
       测试任务.current = null;
       设置测试中(null);
-      设置测试回执({ 结果: result, 反馈: result.error === "invalid_address" ? "invalid" : result.error ??
-        (result.status !== null && result.status >= 200 && result.status < 300 ? "connected" : "service") });
+      设置测试回执({ 结果: result, 反馈: 连接反馈(result) });
     };
     const started = invoke<void>("start_update_connection_test", { proxy, request, result: channel });
     测试任务.current = { request, mode: proxy.mode, started };
