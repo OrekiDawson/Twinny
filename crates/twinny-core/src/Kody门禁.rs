@@ -245,8 +245,9 @@ fn 汇总意见(
             let 行号 = 条目["original_line"]
                 .as_u64()
                 .or_else(|| 条目["line"].as_u64());
+            let 所属首评 = 条目["in_reply_to_id"].as_u64();
             let 线程状态 = if 类别 == "inline" {
-                match 条目["in_reply_to_id"].as_u64() {
+                match 所属首评 {
                     Some(首评) => 线程首评.get(&首评).copied(),
                     None => 条目["node_id"].as_str().and_then(|标识| 线程.get(标识)),
                 }
@@ -283,13 +284,13 @@ fn 汇总意见(
                 条目["path"].as_str().unwrap_or(""),
                 提交,
                 行号,
-                if 类别 == "comment" {
+                if 类别 == "comment" || 所属首评.is_some() {
                     条目["id"].as_u64()
                 } else {
                     None
                 },
             );
-            if 类别 != "comment" {
+            if 类别 != "comment" && 所属首评.is_none() {
                 唯一候选
                     .entry(标题)
                     .and_modify(|候选| {
@@ -686,8 +687,12 @@ mod tests {
         let 行内评论 = |编号, 节点: &str, 首评: Option<u64>| {
             json!({
                 "id": 编号, "node_id": 节点, "in_reply_to_id": 首评, "html_url": 节点,
-                "body": format!("<!-- kody-codereview -->\n**{节点}**"),
-                "path": "src/check.rs", "commit_id": "current",
+                "body": if 首评.is_some() {
+                    "![high](severity_level-high-x)\n<!-- kody-codereview -->\n**同名意见**"
+                } else {
+                    "![low](severity_level-low-x)\n<!-- kody-codereview -->\n**同名意见**"
+                },
+                "path": "src/check.rs", "line": 17, "commit_id": "current",
                 "user": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}
             })
         };
@@ -713,6 +718,8 @@ mod tests {
             .unwrap();
         assert_eq!(已解决回复["resolution"], "resolved");
         assert_eq!(已解决回复["threadOutdated"], false);
+        assert_eq!(已解决回复["severity"], "high");
+        assert!(证据.iter().any(|意见| 意见["url"] == "resolved-root"));
         let 未能关联 = 证据
             .iter()
             .find(|意见| 意见["url"] == "uncorrelated-reply")
