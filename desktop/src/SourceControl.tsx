@@ -1,11 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { SettingsSelect } from "./SettingsSelect";
 import { projectName } from "./ProjectPicker";
 import { PlatformUX } from "./DialogActions";
 import { 项目路径显示 } from "./platformUx";
 import { containsComposingInput } from "./composition";
+import { use上下文菜单, 复制上下文文本 } from "./上下文菜单";
 import type messages from "./messages.json";
 
 type Labels = typeof messages["en-US"]["sourceControl"];
@@ -23,6 +24,16 @@ type 本地导航 = {
   branches: { name: string; current: boolean; worktree: string | null }[];
   worktrees: { directory: string; branch: string | null; current: boolean; unavailable: boolean }[];
 };
+
+function FileListRow({ path, diffLabel, showDiff, children }: {
+  path: string; diffLabel: string; showDiff?: () => Promise<void>; children: ReactNode;
+}) {
+  const menu = use上下文菜单<HTMLLIElement>((_, text) => [
+    { label: text.copyPath, run: () => 复制上下文文本(path) },
+    ...(showDiff ? [{ label: diffLabel, run: showDiff }] : []),
+  ]);
+  return <li tabIndex={-1} onContextMenu={menu.onContextMenu} onKeyDown={menu.onKeyDown}>{children}</li>;
+}
 
 export function SourceControl({ directory, labels, 项目执行中, 打开工作树, 分支变更回调 }: {
   directory: string | null; labels: Labels; 项目执行中: boolean;
@@ -205,7 +216,8 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
             {groups.filter(group => group.files.length > 0).map(group => <section key={group.title}>
               <h2>{group.title}</h2>
               {group.title === labels.unverifiedChanges && <p className="settings-path">{labels.unverifiedChangesHint}</p>}
-              <ul className="source-file-list">{group.files.map(file => <li key={file.path}>
+              <ul className="source-file-list">{group.files.map(file => <FileListRow key={file.path} path={file.path}
+                diffLabel={labels.diff} showDiff={!busy && !file.path.endsWith("/") ? () => showDiff(file.path, group.staged) : undefined}>
                 <span dir="auto">{file.from ? file.from + " → " : ""}{file.path}</span>
                 <div className="network-actions">
                   {!file.path.endsWith("/") && <button type="button" className="quiet-button" disabled={busy}
@@ -217,7 +229,7 @@ export function SourceControl({ directory, labels, 项目执行中, 打开工作
                     {group.staged ? labels.unstage : labels.stage}
                   </button>
                 </div>
-              </li>)}</ul>
+              </FileListRow>)}</ul>
             </section>)}
             {groups[0].files.length > 0 && <form className="composer" onSubmit={event => {
               event.preventDefault();

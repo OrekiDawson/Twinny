@@ -42,7 +42,7 @@ export function 会话活动组({ 活动, 文案 }: { 活动: 执行活动[]; �
   const 执行中 = 活动.some(条目 => 条目.status === "running");
   const 未确认 = 活动.some(条目 => 条目.kind !== "diff" && 条目.status === "unknown");
   return <details className="执行活动">
-    <summary {...菜单}><span className="执行活动标题">
+    <summary onContextMenu={菜单.onContextMenu} onKeyDown={菜单.onKeyDown}><span className="执行活动标题">
       {摘要}
       {异常 > 0 && <small className="执行活动异常">{文案.issueCount.replace("{count}", String(异常))}</small>}
       {执行中 && <small>{文案.statuses.running}</small>}
@@ -69,7 +69,7 @@ export function 会话执行活动({ 活动, 文案 }: {
     return <div className="执行活动">{标题}</div>;
   }
   return <details className="执行活动">
-    <summary {...菜单}>{标题}</summary>
+    <summary onContextMenu={菜单.onContextMenu} onKeyDown={菜单.onKeyDown}>{标题}</summary>
     {活动.exitCode !== null && <small>{文案.exitCode.replace("{code}", String(活动.exitCode))}</small>}
     {活动.label && <pre dir="auto">{活动.label}</pre>}
     {活动.output && <pre dir={活动.kind === "diff" ? "ltr" : "auto"}>{活动.output}</pre>}

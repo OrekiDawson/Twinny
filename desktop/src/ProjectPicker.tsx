@@ -13,9 +13,9 @@ export function projectName(directory: string) {
 }
 
 export function ProjectPicker({
-  labels, value, projects, busy, select, browse, name, root, defaultRoot, chooseRoot, save,
+  labels, value, projects, projectLabel = projectName, busy, select, browse, name, root, defaultRoot, chooseRoot, save,
 }: {
-  labels: Labels; value: string; projects: string[]; busy: boolean;
+  labels: Labels; value: string; projects: string[]; projectLabel?: (directory: string) => string; busy: boolean;
   select: (value: string) => void; browse: () => void;
   name: string; root: string | null; defaultRoot: string | null;
   chooseRoot: () => Promise<string | null>; save: (name: string, root: string | null) => void;
@@ -93,11 +93,11 @@ export function ProjectPicker({
       }
     }}>
     <button type="button" ref={button} className="quiet-button icon-label project-picker-trigger"
-      aria-label={labels.chatDestination + " · " + (selectedPath ? projectName(selectedPath) : labels.newProject)}
+      aria-label={labels.chatDestination + " · " + (selectedPath ? projectLabel(selectedPath) : labels.newProject)}
       aria-expanded={open} aria-controls={open ? panelId : undefined} title={selectedPath ? 项目路径显示(selectedPath, 平台) : labels.chatDestination}
       disabled={busy} onClick={() => setOpen(!open)}
       onKeyDown={event => { if (!open && event.key === "ArrowDown") { event.preventDefault(); setOpen(true); } }}>
-      <Icon name="project" /><span className="button-label">{selectedPath ? projectName(selectedPath) : labels.newProject}</span>
+      <Icon name="project" /><span className="button-label">{selectedPath ? projectLabel(selectedPath) : labels.newProject}</span>
       <Icon name="expand" />
     </button>
     {open && <div className="project-picker-menu" id={panelId} ref={panel}>
@@ -115,7 +115,7 @@ export function ProjectPicker({
         {projects.map(directory => <button type="button" className="quiet-button icon-label"
           key={directory} disabled={busy} aria-current={directory === selectedPath ? "true" : undefined}
           title={项目路径显示(directory, 平台)} onClick={() => pick("project:" + directory)}>
-          <Icon name="project" /><span className="button-label">{projectName(directory)}</span>
+          <Icon name="project" /><span className="button-label">{projectLabel(directory)}</span>
         </button>)}
       </div>}
     </div>}

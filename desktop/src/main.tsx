@@ -13,13 +13,13 @@ import { Icon } from "./Icon";
 import { TitleBarButtons, TitleBarMenu, useTitleBarLayout } from "./TitleBar";
 import { ComposerAdd } from "./ComposerAdd";
 import { 消息提交提示, 消息输入框 } from "./消息输入框";
-import { 上下文菜单区域 } from "./上下文菜单";
+import { 上下文菜单区域, use上下文菜单, 复制上下文文本 } from "./上下文菜单";
 import { ComposerModel, 读取模型目录, type ModelChoice } from "./ComposerModel";
 import { SessionGoalBar, type GoalChange, type SessionGoal } from "./SessionGoal";
 import { SessionPlan, type PlanProgress } from "./SessionPlan";
 import { ProviderFailure, type ProviderProblem } from "./ProviderFailure";
 import { ProjectPicker, projectName } from "./ProjectPicker";
-import { ProjectActions } from "./ProjectActions";
+import { ProjectActions, ProjectMenuDialog } from "./ProjectActions";
 import { AssistantWorkspace } from "./AssistantWorkspace";
 import { NetworkWorkspace, 会话活动列表 } from "./NetworkWorkspace";
 import { LanFirstUse } from "./NetworkSettings";
@@ -33,7 +33,7 @@ import { SettingsSelect } from "./SettingsSelect";
 import type { ProjectRepositories } from "./ReviewPanel";
 import { useAppearance, useShowReadyWindow, type Locale, type SessionPermission } from "./theme";
 import { DialogActions, PlatformUX, showConfirmation } from "./DialogActions";
-import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, 去重项目路径, 项目路径显示, type DesktopPlatform } from "./platformUx";
+import { absoluteProjectPath, desktopPlatform, elevationPresentation, sessionPermissionModes, 去重项目路径, 项目路径显示, 项目路径标识, type DesktopPlatform } from "./platformUx";
 import { ElevationSetupDialog } from "./NativeSudoDiagnostics";
 import "./style.css";
 
@@ -90,6 +90,37 @@ function 读取项目列表(配置域: string, 平台: DesktopPlatform): string[
 function 保存项目列表(配置域: string, 项目: string[]) {
   try { localStorage.setItem(项目存储键(配置域), JSON.stringify(项目)); }
   catch { /* 当前窗口仍保留项目。 */ }
+}
+
+function 读取项目标记(配置域: string): Map<string, string | null> {
+  const 标记 = new Map<string, string | null>();
+  try {
+    const 已存: unknown = JSON.parse(localStorage.getItem(项目存储键(配置域) + ".metadata") ?? "[]");
+    if (Array.isArray(已存)) {
+      for (const 项 of 已存) {
+        if (Array.isArray(项) && typeof 项[0] === "string" && (项[1] === null || typeof 项[1] === "string")) {
+          标记.set(项[0], 项[1]);
+        }
+      }
+    }
+  } catch { /* 无有效标记时使用项目目录名。 */ }
+  return 标记;
+}
+
+function SessionRow({ title, current, running, busy, labels, open, stop }: {
+  title: string; current: boolean; running: boolean; busy: boolean; labels: Labels;
+  open: () => void; stop?: () => Promise<void>;
+}) {
+  const menu = use上下文菜单<HTMLButtonElement>((_, text) => [
+    { label: text.openSession, run: open, disabled: busy },
+    { label: text.copy, run: () => 复制上下文文本(title) },
+    ...(stop ? [{ label: labels.stopTurn, run: stop }] : []),
+  ]);
+  return <li><button type="button" className="session" title={title}
+    aria-current={current ? "true" : undefined} aria-disabled={busy || undefined} aria-haspopup="menu"
+    onContextMenu={menu.onContextMenu} onKeyDown={menu.onKeyDown} onClick={() => { if (!busy) open(); }}>
+    {title}{running && <span className="sr-only"> {labels.turnRunning}</span>}
+  </button></li>;
 }
 
 function Composer({ 文案: t, 草稿, 更新草稿, 操作中, 正在打开, 支持发送, 发送受限, 新聊天, 首条提示, children: 工具区, 发送, 输入框, 停止, 等待停止, attachments, goalMode, selectGoal, cancelGoal, planMode, selectPlan, cancelPlan, reconnect }: {
@@ -293,6 +324,8 @@ function App() {
   const 当前配置域 = useRef<string | null>(null);
   const 当前项目列表 = useRef<string[]>([]);
   const [projects, setProjects] = useState<string[]>([]);
+  const [项目标记, 设置项目标记] = useState(() => new Map<string, string | null>());
+  const [项目对话框, 设置项目对话框] = useState<{ directory: string; mode: "rename" | "settings" | "remove" } | null>(null);
   const [picking, setPicking] = useState(false);
   const [等待打开启动目标, 设置等待打开启动目标] = useState(false);
   const 启动目标正在打开 = useRef(false);
@@ -1124,6 +1157,31 @@ function App() {
     当前项目列表.current = 新项目列表;
     setProjects(新项目列表);
     if (配置域) 保存项目列表(配置域, 新项目列表);
+    if (配置域 && 项目标记.get(项目路径标识(directory, platform)) === null) 保存项目标记(directory, "");
+  }
+
+  function 项目显示名称(directory: string) {
+    return 项目标记.get(项目路径标识(directory, platform)) || projectName(directory);
+  }
+
+  function 保存项目标记(directory: string, 标记: string | null) {
+    const 配置域 = 当前配置域.current;
+    if (!配置域) throw new Error("profile_unavailable");
+    const 下一版 = new Map(项目标记);
+    const pathKey = 项目路径标识(directory, platform);
+    if (标记 === "") 下一版.delete(pathKey);
+    else 下一版.set(pathKey, 标记);
+    localStorage.setItem(项目存储键(配置域) + ".metadata", JSON.stringify([...下一版]));
+    设置项目标记(下一版);
+  }
+
+  function 从项目列表移除(directory: string) {
+    保存项目标记(directory, null);
+    const 保留 = 当前项目列表.current.filter(项目 => 项目 !== directory);
+    当前项目列表.current = 保留;
+    setProjects(保留);
+    if (当前配置域.current) 保存项目列表(当前配置域.current, 保留);
+    if (!scope && destination === `project:${directory}`) setDestination("new");
   }
 
   function showNewChat() {
@@ -1295,8 +1353,11 @@ function App() {
         setPlatform(当前平台);
         const 待保存项目 = 当前项目列表.current;
         当前配置域.current = value.profile;
+        const 标记 = 读取项目标记(value.profile);
+        设置项目标记(标记);
         当前项目列表.current = 去重项目路径(
-          [...待保存项目, ...读取项目列表(value.profile, 当前平台), ...value.imported_projects], 当前平台,
+          [...待保存项目, ...读取项目列表(value.profile, 当前平台), ...value.imported_projects]
+            .filter(directory => 标记.get(项目路径标识(directory, 当前平台)) !== null), 当前平台,
         );
         setProjects(当前项目列表.current);
         if (待保存项目.length) 保存项目列表(value.profile, 当前项目列表.current);
@@ -1376,7 +1437,7 @@ function App() {
     setDestination(value);
   };
   const destinationControl = scope?.mode !== "personalAssistant" && <ProjectPicker labels={t}
-    value={draftTarget} projects={projects} busy={busy} select={chooseDestination} browse={() => void pickProject(true)}
+    value={draftTarget} projects={projects} projectLabel={项目显示名称} busy={busy} select={chooseDestination} browse={() => void pickProject(true)}
     name={draftProjectName} root={draftProjectRoot} defaultRoot={appearance?.projectRoot ?? null}
     chooseRoot={chooseProjectRoot} save={(name, root) => {
       setDraftProjectName(name);
@@ -1575,15 +1636,22 @@ function App() {
             disabled={busy || !!活动轮次} onClick={() => void openLaunchTarget()}>
             <Icon name="openProject" /><span className="button-label">{t.openLaunchTarget}</span>
           </button>}
-          {projects.length > 0 && <ul className="project-list">{projects.map(directory => <li key={directory}>
-            <button type="button" className="project-row icon-label" title={项目路径显示(directory, platform)} aria-current={project === directory ? "true" : undefined}
-              disabled={busy} onClick={() => openScope({ mode: "project", directory })}>
-              <Icon name="project" filled={project === directory} /><span className="button-label">{projectName(directory)}</span>
-            </button>
-            {project === directory && !networkOpen &&
-              <ProjectActions label={t.projectActions.replace("{project}", projectName(directory))}
-                reviewLabel={t.review} reviewVisible={reviewVisible} onReview={toggleProjectReview} />}
-          </li>)}</ul>}
+          {projects.length > 0 && <ul className="project-list">{projects.map(directory =>
+            <ProjectActions key={directory} name={项目显示名称(directory)} directory={项目路径显示(directory, platform)}
+              selected={project === directory} labels={t.projectMenu} actionLabel={t.projectActions.replace("{project}", 项目显示名称(directory))}
+              blocked={busy} canEdit={!!当前配置域.current} desktopActions={platform !== "other"}
+              open={() => openScope({ mode: "project", directory })}
+              newChat={() => {
+                showNewChat();
+                setDestination(`project:${directory}`);
+                if (窄窗口) setNavigationVisible(false);
+              }}
+              openFolder={() => invoke("open_project_location", { directory, terminal: false })}
+              openTerminal={() => invoke("open_project_location", { directory, terminal: true })}
+              edit={details => 设置项目对话框({ directory, mode: details ? "settings" : "rename" })}
+              remove={() => 设置项目对话框({ directory, mode: "remove" })}
+              review={project === directory && !networkOpen ? { label: t.review, toggle: toggleProjectReview } : undefined} />
+          )}</ul>}
         </nav>
         {!networkOpen && scope && (!assistantHome || searchVisible || archived) && <div className="chat-navigation">
           <div className="workspace-heading">
@@ -1607,17 +1675,17 @@ function App() {
               }} />
           </div>
           {sessions && sessionRows.length === 0 && (!history || archived || query) && <p className="navigation-status">{query ? t.noSearchResults : archived ? t.noArchivedChats : t.sessionEmpty}</p>}
-          {sessionRows.length > 0 && <ul className="chat-list">{sessionRows.map(chat => <li key={chat.id}>
-            <button className="session" aria-current={history?.id === chat.id ? "true" : undefined}
-              title={chat.preview || t.sessionUntitled}
-              disabled={busy} onClick={() => {
+          {sessionRows.length > 0 && <ul className="chat-list">{sessionRows.map(chat => {
+            const running = runningTurns.current.get(chat.id);
+            const turn = running?.turnId;
+            return <SessionRow key={chat.id} title={chat.preview || t.sessionUntitled} current={history?.id === chat.id}
+              running={!!running} busy={busy} labels={t} open={() => {
                 if (窄窗口) setNavigationVisible(false);
                 setSourceOpen(false);
                 void openSession(chat.id);
-              }}>{chat.preview || t.sessionUntitled}
-                {runningTurns.current.has(chat.id) && <span className="sr-only"> {t.turnRunning}</span>}
-              </button>
-          </li>)}</ul>}
+              }} stop={turn && !running?.stopRequested && !running?.stopUnavailable
+                ? () => 停止当前轮次(chat.id, turn) : undefined} />;
+          })}</ul>}
           {loadingSessions && <p className="navigation-status" role="status">{t.sessionLoading}</p>}
           {sessionError && <button className="quiet-button icon-label" disabled={busy} onClick={() => void refreshSessions(scope)}><Icon name="refresh" />{t.refresh}</button>}
           {nextCursor && <button className="quiet-button" disabled={busy} onClick={() => void refreshSessions(scope, nextCursor)}>{t.loadMore}</button>}
@@ -1753,6 +1821,11 @@ function App() {
     </div>
     {授权引导 && <ElevationSetupDialog presentation={提权界面} labels={t.sessionPermission.elevation}
       sudoLabels={t.nativeSudo} dismiss={() => 显示授权引导(false)} />}
+    {项目对话框 && <ProjectMenuDialog name={项目显示名称(项目对话框.directory)}
+      directory={项目路径显示(项目对话框.directory, platform)} mode={项目对话框.mode}
+      labels={t.projectMenu} dismiss={() => 设置项目对话框(null)}
+      save={name => 保存项目标记(项目对话框.directory, name === projectName(项目对话框.directory) ? "" : name)}
+      remove={() => 从项目列表移除(项目对话框.directory)} />}
     {quitConfirmation && <QuitConfirmation labels={t} dismiss={() => setQuitConfirmation(false)} />}
   </div></上下文菜单区域></PlatformUX.Provider>;
 }

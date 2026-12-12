@@ -9,7 +9,7 @@ import type messages from "./messages.json";
 type 文案 = typeof messages["en-US"]["contextMenu"];
 type 操作 = { label: string; run: () => void | Promise<void>; keys?: readonly string[]; disabled?: boolean };
 type 菜单状态 = { items: 操作[]; origin: HTMLElement; x: number; y: number };
-const 菜单环境 = createContext<{ open: (menu: 菜单状态) => void; labels: 文案 } | null>(null);
+const 菜单环境 = createContext<{ open: (menu: 菜单状态) => void; labels: 文案; origin: HTMLElement | null } | null>(null);
 
 export function 上下文菜单区域({ labels, children }: { labels: 文案; children: ReactNode }) {
   const [state, setState] = useState<菜单状态 | null>(null);
@@ -51,7 +51,7 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
     setState(null);
     state?.origin.focus({ preventScroll: true });
   }
-  return <菜单环境.Provider value={{ open: menu => { setFailed(false); setState(menu); }, labels }}>
+  return <菜单环境.Provider value={{ open: menu => { setFailed(false); setState(menu); }, labels, origin: state?.origin ?? null }}>
     {children}
     {state && createPortal(<div ref={popup} role="menu" aria-label={labels.title} className="context-menu"
       onContextMenu={event => { event.preventDefault(); event.stopPropagation(); }}
@@ -88,15 +88,22 @@ export function 上下文菜单区域({ labels, children }: { labels: 文案; ch
 
 export function use上下文菜单<T extends HTMLElement>(选项: (origin: T, labels: 文案) => 操作[]) {
   const 环境 = useContext(菜单环境);
+  function openAt(origin: T, point?: { x: number; y: number }) {
+    if (!环境) return false;
+    const items = 选项(origin, 环境.labels);
+    if (!items.some(item => !item.disabled)) return false;
+    const anchor = origin.getBoundingClientRect();
+    环境.open({ items, origin, x: point?.x ?? anchor.left, y: point?.y ?? anchor.bottom });
+    return true;
+  }
   function show(event: MouseEvent<T> | KeyboardEvent<T>, x: number, y: number) {
-    if (!环境 || event.defaultPrevented) return;
-    const items = 选项(event.currentTarget, 环境.labels);
-    if (!items.some(item => !item.disabled)) return;
+    if (event.defaultPrevented || !openAt(event.currentTarget, { x, y })) return;
     event.preventDefault();
     event.stopPropagation();
-    环境.open({ items, origin: event.currentTarget, x, y });
   }
   return {
+    openAt,
+    origin: 环境?.origin,
     onContextMenu(event: MouseEvent<T>) {
       const anchor = event.currentTarget.getBoundingClientRect();
       const hasPointer = event.clientX !== 0 || event.clientY !== 0;

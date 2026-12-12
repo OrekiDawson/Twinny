@@ -290,6 +290,61 @@ async fn open_data_location(window: tauri::WebviewWindow, domain: tauri::State<'
 }
 
 #[tauri::command]
+async fn open_project_location(
+    window: tauri::WebviewWindow, domain: tauri::State<'_, 运行域>, directory: PathBuf, terminal: bool,
+) -> Result<(), &'static str> {
+    use tauri_plugin_opener::OpenerExt;
+    attachments::check_window(&window)?;
+    let 路径 = chat_scope_directory(ChatScope::Project { directory }, &domain).await?;
+    let 路径 = appearance::项目根目录显示路径(路径);
+    if terminal {
+        let 命令 = tokio::task::spawn_blocking(move || 项目终端命令(&路径))
+            .await.map_err(|_| "terminal_unavailable")??;
+        return tokio::process::Command::from(命令).spawn()
+            .map(|_| ()).map_err(|_| "terminal_unavailable");
+    }
+    tokio::task::spawn_blocking(move || {
+        let 路径 = 路径.to_str().ok_or("directory_invalid")?;
+        window.opener().open_path(路径, None::<&str>).map_err(|_| "directory_unavailable")
+    }).await.map_err(|_| "directory_unavailable")?
+}
+
+fn 项目终端命令(路径: &std::path::Path) -> Result<std::process::Command, &'static str> {
+    use std::process::Command;
+    #[cfg(windows)]
+    let mut 命令 = {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NEW_CONSOLE;
+        let 系统 = std::env::var_os("SystemRoot").map(PathBuf::from)
+            .filter(|路径| 路径.is_absolute()).ok_or("terminal_unavailable")?;
+        let mut 命令 = Command::new(系统.join("System32/WindowsPowerShell/v1.0/powershell.exe"));
+        命令.creation_flags(CREATE_NEW_CONSOLE).arg("-NoLogo");
+        命令
+    };
+    #[cfg(target_os = "linux")]
+    let mut 命令 =
+        if std::path::Path::new("/usr/bin/konsole").is_file() {
+            let mut 终端 = Command::new("/usr/bin/konsole");
+            终端.arg("--workdir").arg(路径);
+            终端
+        } else if std::path::Path::new("/usr/bin/gnome-terminal").is_file() {
+            let mut 终端 = Command::new("/usr/bin/gnome-terminal");
+            终端.arg("--working-directory").arg(路径);
+            终端
+        } else {
+            Command::new("/usr/bin/x-terminal-emulator")
+        };
+    #[cfg(target_os = "macos")]
+    let mut 命令 = {
+        let mut 命令 = Command::new("/usr/bin/open");
+        命令.args(["-a", "Terminal", "--"]).arg(路径);
+        命令
+    };
+    命令.current_dir(路径);
+    Ok(命令)
+}
+
+#[tauri::command]
 fn request_quit(window: tauri::WebviewWindow) -> Result<(), &'static str> {
     attachments::check_window(&window)?;
     desktop_lifecycle::请求退出(window.app_handle());
@@ -2178,7 +2233,7 @@ fn main() {
             #[cfg(windows)]
             desktop_lifecycle::窗口关闭(窗口, 事件);
         })
-        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, respond_to_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, #[cfg(windows)] windows_session_sandbox::windows_session_sandbox_state, #[cfg(windows)] windows_session_sandbox::configure_windows_session_sandbox, network::paired_devices, 网络设置::network_proxy_settings, 网络设置::save_network_proxy_settings, 网络设置::start_update_connection_test, 网络设置::cancel_update_connection_test, network::agent_query, network::local_agent_activity, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_system_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, cancel_composer_models, new_chat, resume_session, refresh_session_history, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, copy_message_code, paste_composer_text, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
+        .invoke_handler(tauri::generate_handler![desktop_info, data_locations, open_data_location, request_quit, respond_to_quit, privilege::unix_elevation_tools_available, #[cfg(windows)] privilege::windows_sudo_status, #[cfg(windows)] privilege::configure_windows_sudo, #[cfg(windows)] windows_session_sandbox::windows_session_sandbox_state, #[cfg(windows)] windows_session_sandbox::configure_windows_session_sandbox, network::paired_devices, 网络设置::network_proxy_settings, 网络设置::save_network_proxy_settings, 网络设置::start_update_connection_test, 网络设置::cancel_update_connection_test, network::agent_query, network::local_agent_activity, source_control::source_snapshot, source_control::source_local_navigation, source_control::source_open_worktree, source_control::source_github, source_control::source_diff, source_control::source_change, firewall::lan_firewall_state, firewall::open_lan_system_settings, configure_native_menu, window_chrome::update_title_bar, window_chrome::title_bar_action, about::about_info, about::copy_build_diagnostics, about::check_desktop_update, appearance::theme_state, appearance::set_theme_preference, appearance::set_language_preference, appearance::set_project_root, appearance::set_new_chat_permission, appearance::show_ready_window, appearance::record_settings_timing, launch_intent::launch_pending, launch_intent::open_launch_target, open_project_location, attachments::pick_attachments, attachments::attach_drop, attachments::remove_attachments, list_sessions, scoped_chats, pick_project, pick_project_parent, allocate_project, assistant_permission, composer_models, cancel_composer_models, new_chat, resume_session, refresh_session_history, session_resume::reconnect_session, session_permission::update_session_permission, send_turn, interrupt_turn, approval::respond_to_approval, turn_state, recover_turn, read_goal, manage_goal, 配置域导入::native_profiles, 配置域导入::select_native_profile, 配置域导入::import_native_sessions, project_repositories, read_kody, kody_workbench_context, open_external_link, copy_message_code, paste_composer_text, kody_appearance, provider_presets, preview_provider, retry::configured_providers, retry::retry_settings])
         .run(tauri::generate_context!())
         .expect("failed to run Twinny desktop");
 }

@@ -18,7 +18,7 @@ tauri = { version = "2", features = ["dbus"] }
 tauri-plugin-clipboard-manager = "2"
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "2"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["time", "process"] }
 twinny-core = { path = "../../crates/twinny-core", features = ["agent-link-lan"] }
 url = "2"
 

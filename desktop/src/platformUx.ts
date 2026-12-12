@@ -54,15 +54,17 @@ export function absoluteProjectPath(项目路径: string, 目标平台: DesktopP
     : 项目路径.startsWith("/");
 }
 
+export function 项目路径标识(路径: string, 平台: DesktopPlatform): string {
+  if (平台 !== "windows") return 路径;
+  const 盘符路径 = /^(?:\\\\\?\\)?([a-z]):[\\/](.*)$/i.exec(路径);
+  if (!盘符路径 || /[. ](?:[\\/]|$)/.test(盘符路径[2])) return 路径;
+  return 盘符路径[1].toUpperCase() + ":\\" + 盘符路径[2].replaceAll("/", "\\");
+}
+
 export function 去重项目路径(项目: string[], 平台: DesktopPlatform): string[] {
-  if (平台 !== "windows") return [...new Set(项目)];
   const 已知路径 = new Set<string>();
   return 项目.filter(路径 => {
-    const 盘符路径 = /^(?:\\\\\?\\)?([a-z]):[\\/](.*)$/i.exec(路径);
-    let 标识 = 路径;
-    if (盘符路径 && !/[. ](?:[\\/]|$)/.test(盘符路径[2])) {
-      标识 = 盘符路径[1].toUpperCase() + ":\\" + 盘符路径[2].replaceAll("/", "\\");
-    }
+    const 标识 = 项目路径标识(路径, 平台);
     if (已知路径.has(标识)) return false;
     已知路径.add(标识);
     return true;

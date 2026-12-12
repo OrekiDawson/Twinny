@@ -71,7 +71,7 @@ export const Markdown内容 = memo(function Markdown内容({ 正文, 文案, 流
       ...(引用 ? [{ label: 文案.quote, run: () => 引用(可复制文本) }] : []),
     ];
   });
-  return <div className="markdown-content" dir="auto" {...菜单}>
+  return <div className="markdown-content" dir="auto" onContextMenu={菜单.onContextMenu} onKeyDown={菜单.onKeyDown} tabIndex={-1}>
     <Markdown skipHtml={!审查扩展} remarkPlugins={Markdown扩展}
       rehypePlugins={审查扩展 ? [...审查扩展, ...扩展] : 扩展}
       urlTransform={(值, 属性) => 属性 === "src" && !审查扩展 && 值.length <= 1_400_000 && 小型栅格图片.test(值)

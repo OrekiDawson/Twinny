@@ -160,6 +160,7 @@
       "title": "Context menu", "cut": "Cut", "copy": "Copy", "paste": "Paste",
       "undo": "Undo", "redo": "Redo", "selectAll": "Select all",
       "copyMarkdown": "Copy Markdown", "quote": "Quote in reply", "details": "Show details",
+      "openSession": "Open session", "copyPath": "Copy file path",
       "collapse": "Collapse", "failed": "Couldn’t complete the action."
     },
     "lanFirewall": {
@@ -631,6 +632,12 @@
     "assistantSandboxNotReady": "The Windows sandbox is unavailable for restricted assistant sessions.",
     "workingDirectory": "Working directory",
     "openProject": "Open project",
+    "projectMenu": {
+      "newChat": "New session", "openFolder": "Open project folder", "openTerminal": "Open in terminal",
+      "rename": "Rename", "settings": "Project settings", "remove": "Remove from list",
+      "name": "Display name", "save": "Save", "cancel": "Cancel", "saveFailed": "Couldn’t save the project change.",
+      "removeDescription": "Remove “{project}” from the list? Its files and sessions are kept."
+    },
     "openLaunchTarget": "Open requested item",
     "newChat": "New session",
     "runningEmpty": "No tasks are running.",
@@ -955,6 +962,7 @@
       "title": "上下文菜单", "cut": "剪切", "copy": "复制", "paste": "粘贴",
       "undo": "撤销", "redo": "重做", "selectAll": "全选",
       "copyMarkdown": "复制 Markdown", "quote": "引用到输入框", "details": "查看详情",
+      "openSession": "打开会话", "copyPath": "复制文件路径",
       "collapse": "折叠", "failed": "操作未完成。"
     },
     "lanFirewall": {
@@ -1426,6 +1434,12 @@
     "assistantSandboxNotReady": "Windows 沙箱尚未就绪，暂时无法启动受限权限的助理会话。",
     "workingDirectory": "工作目录",
     "openProject": "打开项目",
+    "projectMenu": {
+      "newChat": "新建会话", "openFolder": "打开项目目录", "openTerminal": "在终端中打开",
+      "rename": "重命名", "settings": "项目设置", "remove": "从列表移除",
+      "name": "显示名称", "save": "保存", "cancel": "取消", "saveFailed": "无法保存项目变更。",
+      "removeDescription": "从列表移除「{project}」？项目文件和会话会保留。"
+    },
     "openLaunchTarget": "打开待处理项目或文件",
     "newChat": "新建会话",
     "runningEmpty": "目前没有运行中的任务。",
