@@ -96,22 +96,25 @@ if (![IO.Path]::IsPathRooted($relativeOutput) -and !$relativeOutput.StartsWith('
 
 # 原样保留官方安装布局和附带的第三方材料。校验固定版本后才解包。
 $引擎载荷 = @(
-    @{ Path = $CodexPackage; Sha256 = '046E192BF216EE99937A2FBFEC376446A1AA3FC4983099E5F7B2F037C76B7BEE' }
-    @{ Path = $CodexLicense; Sha256 = 'D17F227E4DF5DA1600391338865CE0F3055211760A36688F816941D58232D8DC' }
-    @{ Path = $CodexNotice; Sha256 = '9D71575ECFD9A843FC1677B0EFB08053C6BA9FD686A0DE1A6F5382FD3C220915' }
+    @{ Name = 'codex.tar.gz'; Path = $CodexPackage; Sha256 = '046E192BF216EE99937A2FBFEC376446A1AA3FC4983099E5F7B2F037C76B7BEE' }
+    @{ Name = 'LICENSE'; Path = $CodexLicense; Sha256 = 'D17F227E4DF5DA1600391338865CE0F3055211760A36688F816941D58232D8DC' }
+    @{ Name = 'NOTICE'; Path = $CodexNotice; Sha256 = '9D71575ECFD9A843FC1677B0EFB08053C6BA9FD686A0DE1A6F5382FD3C220915' }
 )
-foreach ($发行文件 in $引擎载荷) {
-    if (!(Test-Path -LiteralPath $发行文件.Path -PathType Leaf) -or
-        (Get-FileHash -LiteralPath $发行文件.Path -Algorithm SHA256).Hash -cne $发行文件.Sha256) {
-        throw '官方 Codex 0.174.0 Windows x64 发行文件或许可材料的 SHA-256 不匹配。'
-    }
-}
 $暂存输入 = $Stage
 $父目录 = (Resolve-Path -LiteralPath ([IO.Path]::GetDirectoryName($Output))).Path
 $临时根 = Join-Path $父目录 ('.twinny-msix-' + [guid]::NewGuid().ToString('N'))
 $Stage = [IO.Directory]::CreateDirectory((Join-Path $临时根 'payload')).FullName
 $候选包 = Join-Path $临时根 'candidate.msix'
 try {
+    $引擎暂存 = [IO.Directory]::CreateDirectory((Join-Path $临时根 'codex-inputs')).FullName
+    foreach ($发行文件 in $引擎载荷) {
+        $源文件 = (Resolve-Path -LiteralPath $发行文件.Path).Path
+        $快照 = Join-Path $引擎暂存 $发行文件.Name
+        [IO.File]::Copy($源文件, $快照)
+        if ((Get-FileHash -LiteralPath $快照 -Algorithm SHA256).Hash -cne $发行文件.Sha256) {
+            throw '官方 Codex 0.174.0 Windows x64 发行文件或许可材料的 SHA-256 不匹配。'
+        }
+    }
     foreach ($文件 in $allowedFiles) {
         $暂存文件 = Join-Path $Stage $文件
         Copy-Item -LiteralPath (Join-Path $暂存输入 $文件) -Destination $暂存文件
@@ -138,12 +141,13 @@ try {
     $运行时目录 = Join-Path $Stage 'runtime'
     New-Item -Path $运行时目录 -ItemType Directory | Out-Null
     $解包程序 = Join-Path ([Environment]::SystemDirectory) 'tar.exe'
-    & $解包程序 -xf (Resolve-Path -LiteralPath $CodexPackage).Path -C $运行时目录
+    & $解包程序 -xf (Join-Path $引擎暂存 'codex.tar.gz') -C $运行时目录
     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath (Join-Path $运行时目录 'bin/codex.exe') -PathType Leaf)) {
         throw '无法暂存官方 Codex 运行时。'
     }
-    Copy-Item -LiteralPath $CodexLicense -Destination (Join-Path $运行时目录 'LICENSE')
-    Copy-Item -LiteralPath $CodexNotice -Destination (Join-Path $运行时目录 'NOTICE')
+    foreach ($材料 in @('LICENSE', 'NOTICE')) {
+        Copy-Item -LiteralPath (Join-Path $引擎暂存 $材料) -Destination (Join-Path $运行时目录 $材料)
+    }
 
     $graphics = Join-Path $PSScriptRoot 'src-tauri/icons'
     foreach ($name in @('32x32.png', '128x128.png')) {
