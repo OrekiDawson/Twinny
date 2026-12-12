@@ -25,7 +25,7 @@ type 连接结果 = { target: string; mode: 代理模式; elapsedMs: number; sta
   error: "timeout" | "connection" | "unavailable" | "invalid_address" | null };
 type 连接测试 = { request: number; mode: 代理模式; started: Promise<void> };
 
-function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
+function 代理设置({ 文案: t, 可见 }: { 文案: Labels["proxy"]; 可见: boolean }) {
   const [配置, 设置配置] = useState<代理配置 | null>(null);
   const [服务, 设置服务] = useState<keyof 代理配置>("default");
   const [自定义, 设置自定义] = useState(false);
@@ -33,10 +33,12 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
   const [忙碌, 设置忙碌] = useState(false);
   const [反馈, 设置反馈] = useState<keyof Labels["proxy"] | null>(null);
   const [测试中, 设置测试中] = useState<代理模式 | null>(null);
-  const [结果, 设置结果] = useState<连接结果 | null>(null);
+  const [测试回执, 设置测试回执] = useState<{ 反馈: keyof Labels["proxy"]; 结果?: 连接结果 } | null>(null);
   const 测试任务 = useRef<连接测试 | null>(null);
   const 保存锁 = useRef(false);
   const 载入失败 = !配置 && 反馈 === "unavailable";
+  const 当前反馈 = 测试回执?.反馈 ?? 反馈;
+  const 结果 = 测试回执?.结果;
 
   function 加载() {
     if (保存锁.current) return;
@@ -50,12 +52,19 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
   }
   useEffect(() => {
     加载();
+  }, []);
+  useLayoutEffect(() => {
+    if (!可见) {
+      设置测试中(null);
+      设置测试回执(null);
+      return;
+    }
     return () => {
       const 任务 = 测试任务.current;
       测试任务.current = null;
       if (任务) void 任务.started.then(() => invoke("cancel_update_connection_test", { request: 任务.request })).catch(() => {});
     };
-  }, []);
+  }, [可见]);
 
   async function 保存(值: 代理 | null) {
     if (保存锁.current || (!值 && 服务 === "default")) return;
@@ -64,6 +73,7 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
     保存锁.current = true;
     设置忙碌(true);
     设置反馈(null);
+    设置测试回执(null);
     try {
       await invoke("save_network_proxy_settings", { settings: 新配置 });
       设置配置(新配置);
@@ -78,20 +88,19 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
   }
 
   function 测试() {
-    if (!配置 || 保存锁.current || 测试任务.current) return;
+    if (!可见 || !配置 || 保存锁.current || 测试任务.current) return;
     const proxy = 配置.updates ?? 配置.default;
     const request = crypto.getRandomValues(new Uint32Array(1))[0];
     const channel = new Channel<连接结果>();
     设置测试中(proxy.mode);
-    设置结果(null);
+    设置测试回执(null);
     设置反馈(null);
     channel.onmessage = result => {
       if (测试任务.current?.request !== request) return;
       测试任务.current = null;
       设置测试中(null);
-      设置结果(result);
-      设置反馈(result.error === "invalid_address" ? "invalid" : result.error ??
-        (result.status !== null && result.status >= 200 && result.status < 300 ? "connected" : "service"));
+      设置测试回执({ 结果: result, 反馈: result.error === "invalid_address" ? "invalid" : result.error ??
+        (result.status !== null && result.status >= 200 && result.status < 300 ? "connected" : "service") });
     };
     const started = invoke<void>("start_update_connection_test", { proxy, request, result: channel });
     测试任务.current = { request, mode: proxy.mode, started };
@@ -99,7 +108,7 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
       if (测试任务.current?.request !== request) return;
       测试任务.current = null;
       设置测试中(null);
-      设置反馈("unavailable");
+      设置测试回执({ 反馈: "unavailable" });
     });
   }
 
@@ -108,9 +117,10 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
     if (!任务) return;
     测试任务.current = null;
     设置测试中(null);
-    设置反馈("cancelled");
+    const 取消回执 = { 反馈: "cancelled" } as const;
+    设置测试回执(取消回执);
     void 任务.started.then(() => invoke("cancel_update_connection_test", { request: 任务.request })).catch(() => {
-      if (!测试任务.current) 设置反馈("cancelFailed");
+      设置测试回执(当前 => 当前 === 取消回执 ? { 反馈: "cancelFailed" } : 当前);
     });
   }
 
@@ -127,7 +137,7 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
         options={[{ value: "default", label: t.global }, { value: "codex", label: t.codex }, { value: "updates", label: t.updates }]}
         onChange={值 => {
           if (值 !== "default" && 值 !== "codex" && 值 !== "updates") return;
-          设置服务(值); 设置自定义(false); 设置反馈(null);
+          设置服务(值); 设置自定义(false); 设置反馈(null); 设置测试回执(null);
         }} /></div>
     <div className="settings-row"><label htmlFor="proxy-mode">{t.mode}</label>
       <SettingsSelect id="proxy-mode" label={t.mode} value={配置 ? 模式 : ""} disabled={!配置 || 忙碌}
@@ -155,7 +165,8 @@ function 代理设置({ 文案: t }: { 文案: Labels["proxy"] }) {
       </div>
     </div>
     {测试中 && <p role="status">{t.testing.replace("{mode}", t[测试中])}</p>}
-    {反馈 && <p role={反馈 === "saved" || 反馈 === "connected" || 反馈 === "cancelled" ? "status" : "alert"}>{t[反馈]}</p>}
+    {当前反馈 && <p role={当前反馈 === "saved" || 当前反馈 === "connected" || 当前反馈 === "cancelled"
+      ? "status" : "alert"}>{t[当前反馈]}</p>}
     {结果 && <p className="settings-path">{t.testResult.replace("{target}", 结果.target)
       .replace("{mode}", t[结果.mode]).replace("{elapsed}", String(结果.elapsedMs))
       .replace("{status}", 结果.status === null ? t.noHttpStatus : "HTTP " + 结果.status)}</p>}
@@ -489,7 +500,7 @@ export function SettingsPage({ page, selectPage, close, appearance, unavailable,
         {page === "devices" && <NetworkSettings labels={labels.lanFirewall} />}
       </section>
       <section id="proxy" aria-label={labels.proxy.title} hidden={page !== "proxy"}>
-        {(page === "proxy" || 访问过.has("proxy")) && <代理设置 文案={labels.proxy} />}
+        {(page === "proxy" || 访问过.has("proxy")) && <代理设置 文案={labels.proxy} 可见={page === "proxy"} />}
       </section>
       <section id="advanced" aria-label={labels.settingsPages.advanced} hidden={page !== "advanced"}>
         <p className="settings-intro">{labels.retry.description}</p>
