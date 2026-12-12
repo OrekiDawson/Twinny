@@ -26,7 +26,7 @@ use crate::{
     agent_pairing::DeviceId,
     agent_trust::DeviceTrustStore,
     codex::{
-        app_server::{AppServerEvent, AppServerProcess},
+        app_server::{AppServerError, AppServerEvent, AppServerProcess},
         goal_unknown_store::acquire_bounded,
         thread::{
             构造轮次启动, 构造轮次引导, 构造轮次请求, 核对新会话模型设置, 轮次动作, 轮次启动选项,
@@ -1109,7 +1109,7 @@ impl 运行宿主 {
             结果 = self.运行轮次(
                 &项目, &信任, 身份, 文本, &mut 引擎, 控制, 控制终态, 停止, 已尝试启动,
             ) => 结果,
-            _ = 失权.wait_for(|已失权| *已失权) => 状态::OutcomeUnknown,
+            _ = 失权.wait_for(|已失权| *已失权) => 轮次未确认("会话执行租约失效"),
         };
         控制.close();
         let 收尾 = 引擎.terminate_and_wait().await;
@@ -1176,21 +1176,25 @@ impl 运行宿主 {
         运行组合.设置轮次参数(&mut 启动.参数);
         // 发送超时也可能已在运行时生效，越过此边界后禁止自动重排。
         *已尝试启动 = true;
-        let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 6, 启动.方法, 启动.参数)).await
-        else {
-            return 状态::OutcomeUnknown;
+        let 响应 = match timeout(操作时限, 引擎.request(6, 启动.方法, 启动.参数)).await
+        {
+            Ok(Ok(响应)) => 响应,
+            Ok(Err(错误)) => return 轮次未确认(读写错误阶段(&错误)),
+            Err(_) => return 轮次未确认("启动响应超时"),
         };
-        let Some(轮次) = 响应
+        let 结果 = &响应["result"];
+        let Some(轮次) = 结果
             .pointer("/turn/id")
             .and_then(Value::as_str)
             .filter(|值| 合法轮次(值))
         else {
-            return 状态::OutcomeUnknown;
+            return 轮次未确认("启动响应缺少轮次");
         };
-        if 聚合.确认启动(&响应).is_err()
-            || self.更新(身份, 状态::Running(轮次.into())).await.is_err()
-        {
-            return 状态::OutcomeUnknown;
+        if 聚合.确认启动(结果).is_err() {
+            return 轮次未确认("启动响应无法归并");
+        }
+        if self.更新(身份, 状态::Running(轮次.into())).await.is_err() {
+            return 轮次未确认("运行回执写入失败");
         }
         let (本机投影, 待保存投影) = watch::channel(None);
         let 配置域 = 项目.scope.配置域.clone();
@@ -1236,8 +1240,11 @@ impl 运行宿主 {
                 }
                 return 状态::Completed(结果);
             }
-            if 聚合.错误().is_some() || 聚合.工具配对已隔离() {
-                return 状态::OutcomeUnknown;
+            if 聚合.错误().is_some() {
+                return 轮次未确认("运行时报告轮次错误");
+            }
+            if 聚合.工具配对已隔离() {
+                return 轮次未确认("工具事件未成对");
             }
             let 截止 = 待确认.as_ref().map(|项| 项.截止);
             let 中断截止 = 待中断.as_ref().and_then(|项| 项.截止);
@@ -1325,7 +1332,7 @@ impl 运行宿主 {
                         if let Some((_, activity)) = self.活动.lock().await.活动流.back_mut() {
                             activity.record(&通知, &身份.会话, 轮次);
                         }
-                        if 聚合.记录通知(通知).is_err() { return 状态::OutcomeUnknown; }
+                        if 聚合.记录通知(通知).is_err() { return 轮次未确认("运行事件无法归并"); }
                     }
                     Ok(AppServerEvent::Response(响应)) => {
                         if let Some(项) = 待确认.take_if(|项| 响应["id"].as_u64() == Some(项.编号)) {
@@ -1343,13 +1350,35 @@ impl 运行宿主 {
                                 撤权截止.is_some().then_some(控制终态)).await;
                         }
                     }
-                    Ok(AppServerEvent::ServerRequest(_) | AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) | Err(_) => {
-                        return 状态::OutcomeUnknown;
-                    }
+                    Ok(AppServerEvent::ServerRequest(_)) => return 轮次未确认("收到未处理的运行时请求"),
+                    Ok(AppServerEvent::StdoutClosed | AppServerEvent::Exited(_)) => return 轮次未确认("运行时事件流结束"),
+                    Err(错误) => return 轮次未确认(读写错误阶段(&错误)),
                     Ok(_) => {}
                 }
             }
         }
+    }
+}
+
+fn 轮次未确认(阶段: &'static str) -> 状态 {
+    let _ = writeln!(io::stderr().lock(), "Agent Link 轮次结果未确认：{阶段}");
+    状态::OutcomeUnknown
+}
+
+fn 读写错误阶段(错误: &AppServerError) -> &'static str {
+    match 错误 {
+        AppServerError::Remote { .. } => "运行时拒绝请求",
+        AppServerError::服务端请求缺少处理器 { .. } => "请求期间收到未处理的运行时请求",
+        AppServerError::ProcessExited(_) | AppServerError::StdoutClosed { .. } => {
+            "运行时事件流结束"
+        }
+        AppServerError::StreamLineTooLarge { .. } | AppServerError::EventBufferLimit { .. } => {
+            "运行时响应超出事件限制"
+        }
+        AppServerError::Protocol(_) | AppServerError::响应信封无效 { .. } => {
+            "运行时响应格式错误"
+        }
+        _ => "无法读写运行时事件",
     }
 }
 

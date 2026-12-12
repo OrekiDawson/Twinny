@@ -726,7 +726,7 @@ function App() {
   const [本机接收活动, 保存本机接收活动] = useState<本机活动 | null>(null);
   const 本机活动游标 = useRef<本机活动 | null>(null);
   const 观察会话编号 = history?.id;
-  const 等待其他写入方 = turnError === "turnBusy";
+  const 等待其他写入方 = turnError === "turnBusy" || turnError === "turnUnknown";
   useEffect(() => {
     if (!观察会话编号 || opening || networkOpen || sourceOpen || settingsPage !== null) return;
     const id = 观察会话编号;
@@ -768,8 +768,13 @@ function App() {
             本机活动游标.current = 活动;
             保存本机接收活动(活动);
           }
-        } else if (状态 === "unknown" && 已见运行) {
-          setTurnError(之前 => 之前 === "turnBusy" ? "turnUnknown" : 之前);
+        } else if (状态 === "unknown") {
+          已见运行 = true;
+          if (本机活动游标.current?.会话 === id) {
+            本机活动游标.current = null;
+            保存本机接收活动(null);
+          }
+          setTurnError(之前 => 之前 === null || 之前 === "turnBusy" ? "turnUnknown" : 之前);
         } else if (状态 === "ready" && (已见运行 || (已读?.id === id && 已读.revision !== 版本))) {
           const 本地代数 = 本地会话代数.current.get(id) ?? 0;
           let 读取 = 正在读取历史.current.get(id);
@@ -792,7 +797,7 @@ function App() {
           }
           已读会话修订.current = { id, revision: 版本 };
           setHistory(之前 => 之前?.id === id ? 已保存 : 之前);
-          setTurnError(之前 => 之前 === "turnBusy" ? null : 之前);
+          setTurnError(之前 => 之前 === "turnBusy" || 之前 === "turnUnknown" ? null : 之前);
         } else if (状态 === "ready" && 已读?.id !== id) {
           已读会话修订.current = { id, revision: 版本 };
         }
