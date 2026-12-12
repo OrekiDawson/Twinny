@@ -410,13 +410,16 @@ async fn 核对完整(
     });
     // A ref-based compare URL can drift after the review. Only immutable SHA pairs attest its diff.
     let 已审差异 = format!("https://github.com/{仓库}/compare/{基线}...{头}");
-    let 审查通过 = 审查实际成功
+    let 当前差异已审 = 审查实际成功
         && 未解决 == Some(0)
         && !有问题
         && !有待归属
         && !运行中
-        && 当前轮次.is_some_and(|项| 项["compareUrl"] == 已审差异)
-        && 门禁 == Some(门禁证据::检查("success"));
+        && 当前轮次.is_some_and(|项| 项["compareUrl"] == 已审差异);
+    let 审查通过 = 当前差异已审 && 门禁 == Some(门禁证据::检查("success"));
+    let 缺少官方检查 = 当前差异已审 && !matches!(门禁, Some(门禁证据::检查(_)));
+    let 未通过原因 =
+        轮次缺失原因.or_else(|| 缺少官方检查.then_some("missing_official_review_check"));
     let 审查状态 = if 轮次.is_none() {
         "unknown"
     } else if 有问题 {
@@ -425,6 +428,8 @@ async fn 核对完整(
         "running"
     } else if 审查通过 {
         "passed"
+    } else if 缺少官方检查 {
+        "unknown"
     } else if 当前轮次.is_none() && 已审 {
         "stale"
     } else if 有待归属 || 当前轮次.is_some() {
@@ -435,7 +440,7 @@ async fn 核对完整(
     Ok(
         json!({"repository":仓库,"number":编号,"headSha":头,"baseSha":基线,"state":审查状态,
         "kodyGatePassed":审查通过,"knownUnresolved":未解决,"findings":意见,
-        "reason":轮次缺失原因,
+        "reason":未通过原因,
         "executionId":当前轮次.and_then(|项| 项["executionId"].as_str()),
         "trustedSummaries":普通.iter().filter(|项| 官方审查机器人(项)
             && 项["body"].as_str().is_some_and(|正文| 正文.starts_with("## 代码审查已完成")
