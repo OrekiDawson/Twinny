@@ -122,6 +122,40 @@ impl 发布请求 {
     }
 }
 
+fn 执行(输出: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    const 输入上限: u64 = 1024 * 1024;
+    let mut 内容 = Vec::new();
+    io::stdin().take(输入上限 + 1).read_to_end(&mut 内容)?;
+    if 内容.len() as u64 > 输入上限 {
+        return Err("更新入口输入超过大小限制。".into());
+    }
+    let 请求: 发布请求 = serde_json::from_slice(&内容)?;
+    if let Some(描述) = 请求.生成()? {
+        let mut 文件 = OpenOptions::new().create_new(true).write(true).open(输出)?;
+        文件.write_all(描述.as_bytes())?;
+        文件.sync_all()?;
+        println!("generated");
+    } else {
+        println!("unchanged");
+    }
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let 参数: Vec<_> = std::env::args_os().skip(1).collect();
+    let [输出] = 参数.as_slice() else {
+        eprintln!("用法：twinny-appinstaller <暂存文件路径>");
+        return ExitCode::FAILURE;
+    };
+    match 执行(Path::new(输出)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(错误) => {
+            eprintln!("{错误}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -176,39 +210,5 @@ mod tests {
         请求.package.version = "2.0.0.0".into();
         请求.package_uri = "https://user:secret@example.test/twinny.msix".into();
         assert!(请求.生成().is_err());
-    }
-}
-
-fn 执行(输出: &Path) -> Result<(), Box<dyn std::error::Error>> {
-    const 输入上限: u64 = 1024 * 1024;
-    let mut 内容 = Vec::new();
-    io::stdin().take(输入上限 + 1).read_to_end(&mut 内容)?;
-    if 内容.len() as u64 > 输入上限 {
-        return Err("更新入口输入超过大小限制。".into());
-    }
-    let 请求: 发布请求 = serde_json::from_slice(&内容)?;
-    if let Some(描述) = 请求.生成()? {
-        let mut 文件 = OpenOptions::new().create_new(true).write(true).open(输出)?;
-        文件.write_all(描述.as_bytes())?;
-        文件.sync_all()?;
-        println!("generated");
-    } else {
-        println!("unchanged");
-    }
-    Ok(())
-}
-
-fn main() -> ExitCode {
-    let 参数: Vec<_> = std::env::args_os().skip(1).collect();
-    let [输出] = 参数.as_slice() else {
-        eprintln!("用法：twinny-appinstaller <暂存文件路径>");
-        return ExitCode::FAILURE;
-    };
-    match 执行(Path::new(输出)) {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(错误) => {
-            eprintln!("{错误}");
-            ExitCode::FAILURE
-        }
     }
 }
