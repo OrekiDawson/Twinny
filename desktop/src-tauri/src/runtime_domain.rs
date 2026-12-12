@@ -8,8 +8,8 @@ use tauri::Manager;
 use twinny_core::data_directory::核验外部域隔离;
 use twinny_core::{
     data_directory::{
-        准备受管配置域, 准备子目录, 准备数据根, 准备独立目录, 核验配置域名称, 解析设备信任目录,
-        解析配置域根,
+        准备受管配置域, 准备子目录, 准备数据根, 准备独立目录, 受管配置域路径, 核验配置域名称,
+        解析设备信任目录, 解析配置域根,
     },
     project_directory::待建绝对路径,
 };
@@ -63,9 +63,8 @@ impl 运行域 {
         let 强制配置域 = 显式配置域.is_some();
         let 配置域名称 = match 显式配置域 {
             Some(名称) => 名称,
-            None => {
-                读取有效启动配置域(&启动配置文件, &配置域根).unwrap_or_else(|_| "default".into())
-            }
+            None => 读取有效启动配置域(&启动配置文件, &数据目录, &配置域根)
+                .unwrap_or_else(|_| "default".into()),
         };
         if !核验配置域名称(&配置域名称) {
             return Err(
@@ -168,10 +167,12 @@ fn 选择引擎程序(
 }
 
 pub(crate) fn 读取有效启动配置域(
-    配置: &Path, 配置域根: &Path
+    配置: &Path,
+    数据根: &Path,
+    配置域根: &Path,
 ) -> io::Result<String> {
     let 名称 = 读取启动配置域(配置)?;
-    if 可选配置域(配置域根, &名称).is_none() {
+    if 可选配置域(数据根, 配置域根, &名称).is_none() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "所选启动配置域不可用",
@@ -181,6 +182,7 @@ pub(crate) fn 读取有效启动配置域(
 }
 
 pub(crate) fn 可选配置域(
+    数据根: &Path,
     根: &Path,
     名称: &str,
 ) -> Option<Option<twinny_core::codex::会话导入::导入概要>> {
@@ -200,7 +202,7 @@ pub(crate) fn 可选配置域(
             .flatten()
             .map(Some);
     }
-    let 引擎目录 = 目录.join("codex");
+    let 引擎目录 = 受管配置域路径(数据根, 根, 名称, true).ok()?.引擎目录;
     [&引擎目录, &引擎目录.join("sessions")]
         .into_iter()
         .all(|路径| 路径.symlink_metadata().is_ok_and(|属性| 属性.is_dir()))
@@ -299,19 +301,27 @@ mod tests {
             .unwrap()
             .join(format!("twinny-select-managed-{}", std::process::id()));
         fs::create_dir(&目录).unwrap();
-        assert!(可选配置域(&目录, "wowtype").is_none());
-        assert!(可选配置域(&目录, "../unrelated").is_none());
+        assert!(可选配置域(&目录, &目录, "wowtype").is_none());
+        assert!(可选配置域(&目录, &目录, "../unrelated").is_none());
         fs::create_dir_all(目录.join("wowtype/codex/sessions")).unwrap();
-        assert!(可选配置域(&目录, "wowtype").is_some());
+        assert!(可选配置域(&目录, &目录, "wowtype").is_some());
         let 启动 = 目录.join("selection");
         fs::write(
             &启动, "wowtype
 ",
         )
         .unwrap();
-        assert_eq!(读取有效启动配置域(&启动, &目录).unwrap(), "wowtype");
+        assert_eq!(读取有效启动配置域(&启动, &目录, &目录).unwrap(), "wowtype");
+        let 旧域 = 目录.join("existing");
+        fs::create_dir_all(旧域.join("sessions")).unwrap();
+        fs::create_dir(目录.join("legacy")).unwrap();
+        fs::write(目录.join("legacy/旧配置域"), "existing\n").unwrap();
+        fs::write(&启动, "legacy\n").unwrap();
+        assert_eq!(读取有效启动配置域(&启动, &目录, &目录).unwrap(), "legacy");
+        fs::remove_dir(旧域.join("sessions")).unwrap();
+        assert!(读取有效启动配置域(&启动, &目录, &目录).is_err());
         fs::create_dir_all(目录.join("import-invalid/codex/sessions")).unwrap();
-        assert!(可选配置域(&目录, "import-invalid").is_none());
+        assert!(可选配置域(&目录, &目录, "import-invalid").is_none());
         fs::remove_dir_all(目录).unwrap();
     }
 

@@ -1,10 +1,12 @@
 use crate::project_directory::待建绝对路径;
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read, Write},
     path::{Path, PathBuf},
 };
 
 pub(crate) const 设备身份文件: &str = "agent-device-identity.key";
+const 旧配置域绑定文件: &str = "旧配置域";
 
 pub const 数据子目录: [&str; 7] = [
     "sessions", "config", "projects", "skills", "logs", "runtime", "cache",
@@ -55,7 +57,7 @@ pub struct 受管配置域 {
     pub 引擎目录: PathBuf,
 }
 
-fn 受管配置域路径(
+pub fn 受管配置域路径(
     数据根: &Path,
     配置域根: &Path,
     名称: &str,
@@ -69,15 +71,27 @@ fn 受管配置域路径(
     }
     let 目录 = 配置域根.join(名称);
     // 沿用默认域的原生 sessions 和已有自定义数据根、独立域的存放位置。
-    let 引擎目录 = if let Some(旧配置域) = 显式旧配置域(数据根, 名称, 自定义数据根)?
+    let 显式 = 显式旧配置域(名称, 自定义数据根)?;
+    let 已保存 = 读取旧配置域绑定(&目录)?;
+    if let (Some(显式), Some(已保存)) = (&显式, &已保存)
+        && 显式 != 已保存
     {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "named Twinny profile already binds a different engine directory",
+        ));
+    }
+    let 引擎目录 = if let Some(旧目录名) = 已保存.or(显式) {
+        if 名称 == "default" || 名称.starts_with("import-") {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         if 已有目录(&目录.join("codex"))? {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
                 "named Twinny profile already has a managed engine directory",
             ));
         }
-        旧配置域
+        核验已有引擎目录(数据根, &旧目录名)?
     } else if 名称 == "default" && !自定义数据根 {
         数据根.to_path_buf()
     } else {
@@ -88,11 +102,7 @@ fn 受管配置域路径(
     })
 }
 
-fn 显式旧配置域(
-    数据根: &Path,
-    名称: &str,
-    自定义数据根: bool,
-) -> io::Result<Option<PathBuf>> {
+fn 显式旧配置域(名称: &str, 自定义数据根: bool) -> io::Result<Option<String>> {
     let Some(旧目录名) = std::env::var_os("TWINNY_EXISTING_PROFILE") else {
         return Ok(None);
     };
@@ -110,8 +120,55 @@ fn 显式旧配置域(
     if 指定配置域 != 名称 {
         return Ok(None);
     }
-    let 旧目录名 = 旧目录名.to_str().ok_or(io::ErrorKind::InvalidInput)?;
-    核验已有引擎目录(数据根, 旧目录名).map(Some)
+    旧目录名
+        .into_string()
+        .map(Some)
+        .map_err(|_| io::ErrorKind::InvalidInput.into())
+}
+
+fn 读取旧配置域绑定(配置域: &Path) -> io::Result<Option<String>> {
+    核验目录祖先(配置域)?;
+    let 路径 = 配置域.join(旧配置域绑定文件);
+    match 路径.symlink_metadata() {
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Ok(属性) if 属性.is_file() => {}
+        Ok(_) => return Err(io::ErrorKind::InvalidData.into()),
+        Err(错误) => return Err(错误),
+    }
+    let mut 名称 = String::new();
+    fs::File::open(路径)?.take(34).read_to_string(&mut 名称)?;
+    let 名称 = 名称.strip_suffix('\n').ok_or(io::ErrorKind::InvalidData)?;
+    if !核验配置域名称(名称) {
+        return Err(io::ErrorKind::InvalidData.into());
+    }
+    Ok(Some(名称.to_owned()))
+}
+
+fn 写入旧配置域绑定(配置域: &Path, 名称: &str) -> io::Result<()> {
+    if let Some(已保存) = 读取旧配置域绑定(配置域)? {
+        return if 已保存 == 名称 {
+            Ok(())
+        } else {
+            Err(io::ErrorKind::AlreadyExists.into())
+        };
+    }
+    let mut 随机 = [0; 16];
+    getrandom::fill(&mut 随机)
+        .map_err(|错误| io::Error::other(format!("无法生成配置域暂存名：{错误}")))?;
+    let 暂存 = 配置域.join(format!(".旧配置域-{}.tmp", uuid::Uuid::from_bytes(随机)));
+    let mut 文件 = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&暂存)?;
+    let 写入 = writeln!(文件, "{名称}").and_then(|()| 文件.sync_all());
+    drop(文件);
+    let 目标 = 配置域.join(旧配置域绑定文件);
+    #[cfg(windows)]
+    let 发布 = 写入.and_then(|()| crate::持久发布新文件(&暂存, &目标));
+    #[cfg(unix)]
+    let 发布 = 写入.and_then(|()| fs::hard_link(&暂存, &目标));
+    let _ = fs::remove_file(暂存);
+    发布
 }
 
 fn 核验已有引擎目录(数据根: &Path, 旧目录名: &str) -> io::Result<PathBuf> {
@@ -128,13 +185,18 @@ fn 核验已有引擎目录(数据根: &Path, 旧目录名: &str) -> io::Result<
     let 目录 = 根.join(旧目录名);
     核验独立目录(&目录)?;
     let 会话目录 = 目录.join("sessions");
-    if !已有目录(&会话目录)? || 会话目录.canonicalize()? != 会话目录 {
+    if !已有目录(&会话目录)? {
         return Err(io::Error::new(
             io::ErrorKind::NotFound,
             "existing Twinny session directory unavailable",
         ));
     }
-    Ok(目录)
+    let 实际目录 = 目录.canonicalize()?;
+    let 实际会话 = 会话目录.canonicalize()?;
+    if 实际目录.parent() != Some(&根) || 实际会话.parent() != Some(&实际目录) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    Ok(实际目录)
 }
 
 pub fn 准备受管配置域(
@@ -143,10 +205,29 @@ pub fn 准备受管配置域(
     名称: &str,
     自定义数据根: bool,
 ) -> io::Result<受管配置域> {
+    if !核验配置域名称(名称) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
+    let 目录 = 准备独立目录(配置域根.join(名称))?;
+    let 初始化锁 = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(目录.join("初始化.lock"))?;
+    初始化锁.try_lock().map_err(io::Error::from)?;
     let 受管 = 受管配置域路径(数据根, 配置域根, 名称, 自定义数据根)?;
-    let 目录 = 准备独立目录(受管.目录)?;
-    let 引擎目录 = 准备独立目录(受管.引擎目录)?;
-    准备子目录(&引擎目录, "sessions")?;
+    let 显式 = 显式旧配置域(名称, 自定义数据根)?;
+    let 引擎目录 = if let Some(旧目录名) = 显式 {
+        写入旧配置域绑定(&目录, &旧目录名)?;
+        受管.引擎目录
+    } else if 读取旧配置域绑定(&目录)?.is_none() {
+        let 引擎目录 = 准备独立目录(受管.引擎目录)?;
+        准备子目录(&引擎目录, "sessions")?;
+        引擎目录
+    } else {
+        受管.引擎目录
+    };
     Ok(受管配置域 {
         目录, 引擎目录
     })
@@ -345,10 +426,8 @@ mod 测试 {
     fn 旧配置域必须是数据根内的真实目录且沿用历史() {
         let mut 随机 = [0; 8];
         getrandom::fill(&mut 随机).unwrap();
-        let 根 = std::env::temp_dir().join(format!(
-            "twinny-existing-profile-{:016x}",
-            u64::from_le_bytes(随机)
-        ));
+        let 根 =
+            std::env::temp_dir().join(format!("twinny-旧配置域-{:016x}", u64::from_le_bytes(随机)));
         let 旧目录 = 根.join("profile");
         fs::create_dir_all(旧目录.join("sessions")).unwrap();
         fs::write(旧目录.join("sessions/original.jsonl"), b"original").unwrap();
@@ -358,6 +437,25 @@ mod 测试 {
             fs::read(引擎.join("sessions/original.jsonl")).unwrap(),
             b"original"
         );
+        let 配置域根 = 根.join("config/managed-profiles");
+        let 配置域 = 配置域根.join("existing");
+        let 配置域 = 准备独立目录(配置域).unwrap();
+        写入旧配置域绑定(&配置域, "profile").unwrap();
+        写入旧配置域绑定(&配置域, "profile").unwrap();
+        assert!(写入旧配置域绑定(&配置域, "other").is_err());
+        let 重启后 = 受管配置域路径(&根, &配置域根, "existing", true).unwrap();
+        assert_eq!(重启后.引擎目录, 引擎);
+        assert!(!配置域.join("codex").exists());
+        assert!(受管配置域路径(&根, &配置域根, "../other", true).is_err());
+        #[cfg(windows)]
+        {
+            let 大小写目录 = 根.join("MixedCase");
+            fs::create_dir_all(大小写目录.join("Sessions")).unwrap();
+            assert!(
+                核验已有引擎目录(&根, "mixedcase")
+                    .is_ok_and(|目录| 目录 == 大小写目录.canonicalize().unwrap())
+            );
+        }
         for 无效目录 in [
             "config",
             "sessions",

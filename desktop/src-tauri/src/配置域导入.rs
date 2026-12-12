@@ -45,6 +45,7 @@ pub(crate) async fn native_profiles(
     crate::attachments::check_window(&window)?;
     let 当前 = domain.当前配置域.clone();
     let 启动 = domain.启动配置文件.clone();
+    let 数据根 = domain.数据目录.clone();
     let 配置域根 = domain.配置域根.clone();
     let 强制 = domain.强制配置域;
     tokio::task::spawn_blocking(move || {
@@ -61,7 +62,7 @@ pub(crate) async fn native_profiles(
             if 名称 == "default" {
                 continue;
             }
-            let Some(记录) = 可选配置域(&配置域根, &名称) else {
+            let Some(记录) = 可选配置域(&数据根, &配置域根, &名称) else {
                 continue;
             };
             配置域.push(配置域条目 {
@@ -85,7 +86,7 @@ pub(crate) async fn native_profiles(
         let (下次, 需修复) = if 强制 {
             (当前.clone(), false)
         } else {
-            match 读取有效启动配置域(&启动, &配置域根) {
+            match 读取有效启动配置域(&启动, &数据根, &配置域根) {
                 Ok(名称) => (名称, false),
                 Err(_) => (当前.clone(), true),
             }
@@ -115,9 +116,10 @@ pub(crate) async fn select_native_profile(
         return Err("profile_overridden");
     }
     let 根 = domain.配置域根.clone();
+    let 数据根 = domain.数据目录.clone();
     let 启动 = domain.启动配置文件.clone();
     tokio::task::spawn_blocking(move || {
-        if 可选配置域(&根, &id).is_none() {
+        if 可选配置域(&数据根, &根, &id).is_none() {
             return Err("profile_invalid");
         }
         保存启动选择(&启动, &id).map_err(|_| "profile_save_failed")
