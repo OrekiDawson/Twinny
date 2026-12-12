@@ -243,10 +243,14 @@ function App() {
     routeToSettings(null);
     requestAnimationFrame(() => {
       const previous = settingsReturn.current;
-      if (previous?.isConnected) previous.focus({ preventScroll: true });
-      else promptInput.current?.focus({ preventScroll: true });
+      for (const 控件 of [previous, promptInput.current, 设置入口.current]) {
+        if (!控件?.isConnected) continue;
+        控件.focus({ preventScroll: true });
+        if (document.activeElement === 控件) break;
+      }
     });
   }
+  const 设置入口 = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     const update = () => setSettingsPage(readSettingsRoute());
@@ -732,12 +736,12 @@ function App() {
   const [本机接收活动, 保存本机接收活动] = useState<本机活动 | null>(null);
   const 本机活动游标 = useRef<本机活动 | null>(null);
   const 观察会话编号 = history?.id;
-  const 等待其他写入方 = turnError === "turnBusy" || turnError === "turnUnknown";
+  const 待刷新会话历史 = turnError === "turnBusy" || turnError === "turnUnknown";
   useEffect(() => {
     if (!观察会话编号 || opening || networkOpen || sourceOpen || settingsPage !== null) return;
     const id = 观察会话编号;
     let 仍在观察 = true;
-    let 已见运行 = 等待其他写入方;
+    let 已见运行 = 待刷新会话历史;
     let 定时器: number | undefined;
     const 当前会话 = () => 仍在观察 && selectedChat.current === id
       && !runningTurns.current.has(id) && !applyingPermissions.current.has(id);
@@ -815,7 +819,7 @@ function App() {
     }
     void 观察();
     return () => { 仍在观察 = false; window.clearTimeout(定时器); };
-  }, [观察会话编号, 等待其他写入方, opening, networkOpen, sourceOpen, settingsPage]);
+  }, [观察会话编号, 待刷新会话历史, opening, networkOpen, sourceOpen, settingsPage]);
 
   async function reconnectChat() {
     if (!history || !scope || busy || history.can_send) return;
@@ -1361,7 +1365,7 @@ function App() {
         </div>}
         </div>
         <div className="workspace-navigation-footer">
-          <button type="button" className="navigation-item icon-label"
+          <button type="button" className="navigation-item icon-label" ref={设置入口}
             aria-label={t.settings} title={navigationVisible ? undefined : t.settings} onClick={() => openSettings()}>
             <Icon name="settings" />
             {navigationVisible && <span className="button-label">{t.settings}</span>}

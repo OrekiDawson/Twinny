@@ -1,8 +1,9 @@
 use crate::project_directory::待建绝对路径;
 use std::{
-    fs,
+    fs::{self, TryLockError},
     io::{self, Read, Write},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 pub(crate) const 设备身份文件: &str = "agent-device-identity.key";
@@ -209,13 +210,30 @@ pub fn 准备受管配置域(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let 目录 = 准备独立目录(配置域根.join(名称))?;
+    let 受管 = 受管配置域路径(数据根, 配置域根, 名称, 自定义数据根)?;
+    let 显式 = 显式旧配置域(名称, 自定义数据根)?;
+    if 显式.is_none() && 已有目录(&受管.引擎目录.join("sessions"))? {
+        return Ok(受管配置域 {
+            目录,
+            引擎目录: 受管.引擎目录.canonicalize()?,
+        });
+    }
     let 初始化锁 = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .open(目录.join("初始化.lock"))?;
-    初始化锁.try_lock().map_err(io::Error::from)?;
+    let 截止 = Instant::now() + Duration::from_millis(750);
+    loop {
+        match 初始化锁.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) if Instant::now() < 截止 => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(错误) => return Err(错误.into()),
+        }
+    }
     let 受管 = 受管配置域路径(数据根, 配置域根, 名称, 自定义数据根)?;
     let 显式 = 显式旧配置域(名称, 自定义数据根)?;
     let 引擎目录 = if let Some(旧目录名) = 显式 {
@@ -421,6 +439,43 @@ pub fn 准备子目录(父目录: &Path, 名称: &str) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod 测试 {
     use super::*;
+
+    #[test]
+    fn 配置域初始化时等待竞争锁且已有域可直接打开() {
+        let mut 随机 = [0; 8];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "twinny-配置域竞争-{:016x}",
+            u64::from_le_bytes(随机)
+        ));
+        let 配置根 = 根.join("config/managed-profiles");
+        let 配置域 = 配置根.join("example");
+        fs::create_dir_all(&配置域).unwrap();
+        let 锁路径 = 配置域.join("初始化.lock");
+        let 锁 = fs::File::create(&锁路径).unwrap();
+        锁.try_lock().unwrap();
+        std::thread::scope(|范围| {
+            let (发送, 就绪) = std::sync::mpsc::channel();
+            let (根, 配置根) = (&根, &配置根);
+            let 打开 = 范围.spawn(move || {
+                let 结果 = 准备受管配置域(根, 配置根, "example", true);
+                发送.send(结果).unwrap();
+            });
+            assert!(matches!(
+                就绪.recv_timeout(Duration::from_millis(80)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            锁.unlock().unwrap();
+            let 域 = 就绪.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+            打开.join().unwrap();
+            assert!(域.引擎目录.join("sessions").is_dir());
+            锁.try_lock().unwrap();
+            let 重开 = 准备受管配置域(根, 配置根, "example", true).unwrap();
+            assert_eq!(重开.引擎目录, 域.引擎目录);
+        });
+        drop(锁);
+        fs::remove_dir_all(根).unwrap();
+    }
 
     #[test]
     fn 旧配置域必须是数据根内的真实目录且沿用历史() {
