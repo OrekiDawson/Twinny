@@ -182,36 +182,37 @@ export function NetworkWorkspace({ labels: t, elevation, visible, sidebar, 换�
         设置待复核设备(设备 => 设备 && 已配对.has(设备) ? 设备 : null);
         更新拒绝共享的设备(之前 => new Set([...之前].filter(设备 => 已配对.has(设备))));
         let 不可用 = 0;
-        await Promise.all(peers.map(async device => {
+        await Promise.all(peers.map(async 设备 => {
           try {
-            const 项目 = { ...await query<Omit<Project, "device">>(device, { operation: "projects" }), device };
+            const 项目 = { ...await query<Omit<Project, "device">>(设备, { operation: "projects" }), device: 设备 };
             if (!仍在发现()) return;
             setProjects(之前 => {
-              const 位置 = 之前.findIndex(值 => 值.device.deviceId === device.deviceId);
+              const 位置 = 之前.findIndex(值 => 值.device.deviceId === 设备.deviceId);
               return 位置 < 0 ? [...之前, 项目].sort((甲, 乙) => 甲.device.name.localeCompare(乙.device.name))
                 : 之前.map((值, 索引) => 位置 === 索引 ? 项目 : 值);
             });
             更新拒绝共享的设备(之前 => {
-              if (!之前.has(device.deviceId)) return 之前;
+              if (!之前.has(设备.deviceId)) return 之前;
               const 更新 = new Set(之前);
-              更新.delete(device.deviceId);
+              更新.delete(设备.deviceId);
               return 更新;
             });
           } catch (错误) {
             if (!仍在发现()) return;
             ++不可用;
-            setProjects(之前 => 之前.filter(项目 => 项目.device.deviceId !== device.deviceId));
+            setProjects(之前 => 之前.filter(项目 => 项目.device.deviceId !== 设备.deviceId));
             if (远端访问被拒绝(错误)) {
-              更新拒绝共享的设备(之前 => 之前.has(device.deviceId) ? 之前 : new Set([...之前, device.deviceId]));
+              更新拒绝共享的设备(之前 => 之前.has(设备.deviceId) ? 之前 : new Set([...之前, 设备.deviceId]));
             }
           } finally {
-            if (仍在发现()) 设置待复核设备(设备 => 设备 === device.deviceId ? null : 设备);
+            if (仍在发现()) 设置待复核设备(原设备 => 原设备 === 设备.deviceId ? null : 原设备);
           }
         }));
         if (!仍在发现()) return;
         setConnections({ pending: false, paired: peers.length, unavailable: 不可用, failed: false });
       } catch {
         if (仍在发现()) {
+          setProjects([]);
           设置待复核设备(null);
           setConnections({ pending: false, paired: 0, unavailable: 0, failed: true });
         }
