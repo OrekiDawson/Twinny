@@ -483,6 +483,19 @@ input, select, textarea { background: var(--surface-input); color: var(--on-surf
   color: var(--on-surface-variant);
 }
 
+.settings-select-list[data-described] {
+  min-inline-size: min(22rem, calc(100vw - 5rem));
+  max-block-size: min(24rem, 55dvh);
+  scrollbar-width: thin;
+}
+.settings-select-list[data-described] > button {
+  display: grid;
+  grid-template-columns: 1.25rem minmax(0, 1fr) 1rem;
+  align-items: start;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--shape-field);
+}
 .settings-select-heading { padding: var(--space-2) var(--space-3); font-weight: 600; color: var(--on-surface); }
 .settings-option-label { display: grid; text-align: start; min-inline-size: 0; white-space: normal; }
 .settings-option-label small { color: var(--on-surface-variant); font-weight: 400; }

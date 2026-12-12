@@ -69,7 +69,7 @@ export function SettingsSelect({ id, label, value, options, disabled, descriptio
       onClick={() => setOpen(!open)}>
       <span className="button-label">{text}</span><Icon name="expand" />
     </button>
-    {open && !disabled && <div ref={menu} id={menuId} role="listbox" aria-label={menuTitle ?? label} className="settings-select-list">
+    {open && !disabled && <div ref={menu} id={menuId} role="listbox" aria-label={menuTitle ?? label} className="settings-select-list" data-described={menuTitle ? true : undefined}>
       {menuTitle && <div className="settings-select-heading" aria-hidden="true">{menuTitle}</div>}
       {options.map(option => <button key={option.value} type="button" role="option" tabIndex={-1}
         aria-selected={option.value === value} disabled={option.disabled} className="quiet-button"
