@@ -1,6 +1,6 @@
 # Twinny 长期开发规范
 
-开始、恢复及每小时重读本文件与[当前任务书](docs/tasks/2026-12-04-twinny-native-delivery.md)，启用提醒；按改动加载[专项细则](docs/tasks/twinny-delivery-reference.md)及对应专题。保留原 Goal、Thread、计时、授权与成果。
+启动、恢复、上下文压缩后及整点先从 GitHub 核对最新主干和适用规范 PR，再按固定 SHA 全文读取本文件与[当前任务书](docs/tasks/2026-12-04-twinny-native-delivery.md)。分段时补齐截断并记仓库、分支、SHA、路径、行范围及时间。保持提醒，按改动加载[专题索引](docs/tasks/twinny-delivery-reference.md)。保留原 Goal、Thread、计时、授权与成果。
 
 ## 架构与产品
 - Rust/Tokio 生产核心，Tauri/MD3 共享前端，官方 Codex CLI/App Server 协议为准；GUI First，CLI/TUI/Headless 与 Web 共享业务、权限和事件。原子迁移并退役旧实现，自有工程工具逐步 Rust 化。见[架构](docs/architecture/twinny.md)、[运行时](docs/policies/runtime-interactions.md)。
