@@ -279,7 +279,7 @@ README 双语及产品界面随真实交付体现定位，不为品牌调整中�
 
 飞书和微信是个人助理 P0 渠道。Rust Core 的 Channel Gateway 注册 Channel Adapter，复用已有飞书事件、权限、卡片和媒体实现的有效语义。飞书优先 WebSocket，按 API 能力支持 Webhook 等部署形态。微信采用腾讯确认的扫码、登录状态轮询、期限及重新绑定。按服务端要求处理 PIN 和实名确认，按实际 iLink 支持处理消息和媒体。GUI 与后台分离，Windows、Linux、macOS 及无头部署共用持久化状态。Telegram、QQ、钉钉与企业微信按同一接口后续接入。
 
-绑定以已核验平台账号、机器人和聊天为作用域。飞书、微信、Telegram 和个人助理使用各自独立的持久会话、上下文、记忆与 Goal。GUI 实时同步有权查看的渠道会话。分别校验身份、通知范围、授权及设备能力，隔离陌生用户、群聊与私聊。来信保存来源及事件标识，获准的回复投递原渠道。按账号及消息 ID 去重，先持久入队再确认游标，重试前核对副作用及外发权限。凭据仅在所属宿主受保护存储，解绑后撤销授权并停止相关派发。
+绑定以已核验平台账号、机器人和聊天为作用域。飞书、微信、Telegram 和个人助理使用各自独立的持久会话、上下文、记忆与 Goal。GUI 实时同步有权查看的渠道会话。分别校验身份、通知范围、授权及设备能力，隔离陌生用户、群聊与私聊。来信保存来源及事件标识，获准的回复投递原渠道。首次投递及每次重试分别核验目标渠道、接收者、内容来源及数据范围的外发授权；无法确认则停止派发。按平台账号及消息 ID 去重，先持久入队再确认游标，并拒绝跨渠道回环。持久记录出站派发及平台确认状态，恢复时先核对结果，已确认的投递只补记本地完成状态。凭据仅存于所属宿主的安全存储，解绑后撤销授权并停止相关派发。
 
 上游核验以具体提交和源码为准。[OpenClaw](https://github.com/openclaw/openclaw/tree/172dab9032bb417f01bc848efa69e9e5851eaaa7) 的 `extensions/feishu/src` 参考长连接、配置、私聊与群聊策略，`src/gateway/server-channels.ts` 与 `src/routing/resolve-route.ts` 参考生命周期和路由。[Hermes](https://github.com/NousResearch/hermes-agent/tree/b071c23b08aaf0a03b78b010df03ebee072cc793) 的 `gateway/session.py`、适配器、持久投递和 `cron/scheduler_delivery.py` 参考会话来源及定时投递。[腾讯微信插件](https://github.com/Tencent/openclaw-weixin/tree/ffc7ae1686e84da944579af37f4fbef522183688) 的 `src/auth`、`src/api`、`src/monitor`、`src/cdn` 与入站授权用于核对登录、长轮询、媒体和权限。三者源码许可为 MIT，复用保持版权与许可，服务使用另按平台授权。微信插件在未配置 owner 时的宽松行为不适用于私人助理。
 
