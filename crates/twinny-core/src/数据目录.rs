@@ -69,7 +69,16 @@ fn 受管配置域路径(
     }
     let 目录 = 配置域根.join(名称);
     // 沿用默认域的原生 sessions 和已有自定义数据根、独立域的存放位置。
-    let 引擎目录 = if 名称 == "default" && !自定义数据根 {
+    let 引擎目录 = if let Some(旧配置域) = 显式旧配置域(数据根, 名称, 自定义数据根)?
+    {
+        if 已有目录(&目录.join("codex"))? {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "named Twinny profile already has a managed engine directory",
+            ));
+        }
+        旧配置域
+    } else if 名称 == "default" && !自定义数据根 {
         数据根.to_path_buf()
     } else {
         目录.join("codex")
@@ -77,6 +86,55 @@ fn 受管配置域路径(
     Ok(受管配置域 {
         目录, 引擎目录
     })
+}
+
+fn 显式旧配置域(
+    数据根: &Path,
+    名称: &str,
+    自定义数据根: bool,
+) -> io::Result<Option<PathBuf>> {
+    let Some(旧目录名) = std::env::var_os("TWINNY_EXISTING_PROFILE") else {
+        return Ok(None);
+    };
+    let 指定配置域 = std::env::var("TWINNY_PROFILE").unwrap_or_default();
+    if !自定义数据根
+        || !核验配置域名称(&指定配置域)
+        || 指定配置域 == "default"
+        || 指定配置域.starts_with("import-")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "Twinny existing profile requires an explicit data root and named profile",
+        ));
+    }
+    if 指定配置域 != 名称 {
+        return Ok(None);
+    }
+    let 旧目录名 = 旧目录名.to_str().ok_or(io::ErrorKind::InvalidInput)?;
+    核验已有引擎目录(数据根, 旧目录名).map(Some)
+}
+
+fn 核验已有引擎目录(数据根: &Path, 旧目录名: &str) -> io::Result<PathBuf> {
+    if !核验配置域名称(旧目录名)
+        || 数据子目录.contains(&旧目录名)
+        || matches!(旧目录名, "profiles" | "agent-link")
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected a legacy profile subdirectory under the Twinny data root",
+        ));
+    }
+    let 根 = 数据根.canonicalize()?;
+    let 目录 = 根.join(旧目录名);
+    核验独立目录(&目录)?;
+    let 会话目录 = 目录.join("sessions");
+    if !已有目录(&会话目录)? || 会话目录.canonicalize()? != 会话目录 {
+        return Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "existing Twinny session directory unavailable",
+        ));
+    }
+    Ok(目录)
 }
 
 pub fn 准备受管配置域(
@@ -282,6 +340,41 @@ pub fn 准备子目录(父目录: &Path, 名称: &str) -> io::Result<PathBuf> {
 #[cfg(test)]
 mod 测试 {
     use super::*;
+
+    #[test]
+    fn 旧配置域必须是数据根内的真实目录且沿用历史() {
+        let mut 随机 = [0; 8];
+        getrandom::fill(&mut 随机).unwrap();
+        let 根 = std::env::temp_dir().join(format!(
+            "twinny-existing-profile-{:016x}",
+            u64::from_le_bytes(随机)
+        ));
+        let 旧目录 = 根.join("profile");
+        fs::create_dir_all(旧目录.join("sessions")).unwrap();
+        fs::write(旧目录.join("sessions/original.jsonl"), b"original").unwrap();
+        let 引擎 = 核验已有引擎目录(&根, "profile").unwrap();
+        assert_eq!(引擎, 旧目录.canonicalize().unwrap());
+        assert_eq!(
+            fs::read(引擎.join("sessions/original.jsonl")).unwrap(),
+            b"original"
+        );
+        for 无效目录 in [
+            "config",
+            "sessions",
+            "profiles",
+            "agent-link",
+            "../profile",
+            "missing",
+        ] {
+            assert!(核验已有引擎目录(&根, 无效目录).is_err());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&旧目录, 根.join("alias")).unwrap();
+            assert!(核验已有引擎目录(&根, "alias").is_err());
+        }
+        fs::remove_dir_all(根).unwrap();
+    }
 
     #[test]
     fn 新数据根仅包含正式目录并沿用已有配置域和配对位置() {
