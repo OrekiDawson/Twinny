@@ -213,7 +213,7 @@
     "scripts/Provider验收.py": "发行候选提交的 Provider 验收证据校验",
     "scripts/test_Provider验收.py": "Provider 发行验收门禁测试基础设施",
     "scripts/prepare_gui_fonts.py": "构建阶段准备及校验官方 GUI 字体资源",
-    "scripts/test_字体下载.py": "验证构建阶段官方字体下载续传及摘要校验",
+    "scripts/test_字体下载.py": "验证离线内用字体取用与原始字节校验",
     "scripts/test_上一稳定版发行基线.py": "测试基础设施",
     "scripts/test_发行渠道.py": "测试基础设施",
     "scripts/test_发行网络.py": "测试基础设施",
