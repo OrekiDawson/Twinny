@@ -361,9 +361,14 @@ function App() {
   const modelSelection = modelOverride?.context === modelContext ? modelOverride.choice : null;
   const [historyError, setHistoryError] = useState(false);
   const [只读历史状态, 设置只读历史状态] = useState<{ id: string; 版本: string; 加载中: boolean } | null>(null);
-  const [会话操作中, setOpening] = useState(false);
+  const [正在创建会话, 设置正在创建会话] = useState(false);
   const [正在打开历史, 设置正在打开历史] = useState(false);
-  const opening = 会话操作中 || 正在打开历史;
+  const 正在核验会话 = useRef(new Map<string, Promise<History>>());
+  const 正在恢复会话 = useRef(new Map<string, Promise<ReconnectResult>>());
+  const [, 刷新会话后台状态] = useState(0);
+  const 正在恢复当前会话 = !!history && 正在恢复会话.current.has(history.id);
+  const opening = 正在创建会话 || 正在打开历史 || 正在恢复当前会话
+    || (!!history && 正在核验会话.current.has(history.id));
   const [resumeProblem, setResumeProblem] = useState<"resumeProviderChanged" | "resumeProviderModelRequired" | "resumeForkPending" | "resumeForkQueue" | "resumeForkAttachments" | "resumeForkUnsupported" | "resumeUnverifiedFork" | "resumeEndpointUnverified" | "resumeGoalActive" | "resumeFailed" | null>(null);
   const [resumeTarget, setResumeTarget] = useState<ResumeTarget | null>(null);
   const [forkedChat, setForkedChat] = useState<string | null>(null);
@@ -387,13 +392,13 @@ function App() {
   }>>());
   const 只读历史代次 = useRef(0);
   const 只读历史请求 = useRef(new Map<string, { 键: string; 结果: Promise<History> }>());
-  const 正在核验会话 = useRef(new Map<string, Promise<History>>());
   const 已读会话修订 = useRef<{ id: string; revision: string } | null>(null);
   const 本地会话代数 = useRef(new Map<string, number>());
   const 正在读取历史 = useRef(new Map<string, {
     版本: string; 本地代数: number; 结果: Promise<History>;
   }>());
   const [draftAttachments, setDraftAttachments] = useState<DraftAttachment[]>([]);
+  const 恢复草稿 = useRef(new Map<string, { text: string; attachments: DraftAttachment[] }>());
   const [attachmentError, setAttachmentError] = useState<AttachmentError | null>(null);
   const [attaching, setAttaching] = useState(false);
   const pendingAttachment = useRef(false);
@@ -438,7 +443,7 @@ function App() {
   const [, 刷新目标保存状态] = useState(0);
   const goalSaving = !!history && 目标保存中.current.has(history.id);
   const goalRequest = useRef(0);
-  const 导航锁定 = 会话操作中 || picking || attaching || !!visibleTurn && !visibleTurn.started;
+  const 导航锁定 = 正在创建会话 || picking || attaching || !!visibleTurn && !visibleTurn.started;
   const busy = opening || 导航锁定 || goalSaving;
   const composerBusy = busy || !!visibleTurn || visiblePermissionApplying;
   const sessionRows = [...(sessions ?? [])];
@@ -472,10 +477,22 @@ function App() {
       setAttaching(false);
     }
   }
-  function discardDraftAttachments(ids: number[]) {
+  function discardDraftAttachments(ids: number[], id = selectedChat.current) {
     if (!ids.length) return;
     setDraftAttachments(current => current.filter(file => !ids.includes(file.id)));
-    void invoke("remove_attachments", { ids }).catch(reportAttachmentError);
+    void invoke("remove_attachments", { ids }).catch(error => {
+      if (selectedChat.current === id) reportAttachmentError(error);
+    });
+  }
+  function 清除已接收的恢复草稿(id: string, draft: TurnDraft) {
+    const 留存 = 恢复草稿.current.get(id);
+    if (留存) {
+      const text = 留存.text === draft.text ? "" : 留存.text;
+      const attachments = 留存.attachments.filter(file => !draft.attachmentIds.includes(file.id));
+      if (text || attachments.length) 恢复草稿.current.set(id, { text, attachments });
+      else 恢复草稿.current.delete(id);
+    }
+    discardDraftAttachments(draft.attachmentIds, id);
   }
   const attachmentControls = {
     files: draftAttachments, error: attachmentError, surface: composerSurface,
@@ -601,14 +618,16 @@ function App() {
       return invoke<History>("recover_turn", { id, draft });
     })();
     正在核验会话.current.set(id, 核验);
-    setOpening(true);
+    刷新会话后台状态(版本 => 版本 + 1);
     try {
       const 已核验 = await 核验;
       if (待核验发送.current.get(id) === draft) 待核验发送.current.delete(id);
-      if (draft && 已核验.recovered_draft_matches && selectedChat.current === id && 当前待核验草稿.current === draft) {
-        当前待核验草稿.current = null;
-        setPrompt(草稿 => 草稿 === draft.text ? "" : 草稿);
-        discardDraftAttachments(draft.attachmentIds);
+      if (draft && 已核验.recovered_draft_matches && (!仍为当前会话() || 当前待核验草稿.current === draft)) {
+        清除已接收的恢复草稿(id, draft);
+        if (仍为当前会话() && 当前待核验草稿.current === draft) {
+          当前待核验草稿.current = null;
+          setPrompt(草稿 => 草稿 === draft.text ? "" : 草稿);
+        }
       }
       if (!仍为当前会话()) return;
       清除只读历史状态();
@@ -619,7 +638,7 @@ function App() {
     catch { if (仍为当前会话()) setTurnError("turnUnknown"); }
     finally {
       正在核验会话.current.delete(id);
-      if (仍为当前会话()) setOpening(false);
+      刷新会话后台状态(版本 => 版本 + 1);
     }
   }
   function updateRunningTurn(id: string, update: (turn: RunningTurn) => RunningTurn) {
@@ -760,6 +779,9 @@ function App() {
       if (当前.scope && JSON.stringify(当前.scope) === JSON.stringify(本轮范围)) {
         void refreshSessions(当前.scope, null, 当前.query, 当前.archived);
       }
+      if (!updated.preserve_draft && !executePlan) {
+        清除已接收的恢复草稿(chat.id, draft);
+      }
       if (selectedChat.current !== chat.id) return;
       setHistory(updated);
       setPlanMode(updated.planning);
@@ -769,7 +791,6 @@ function App() {
       void refreshGoal(chat.id);
       if (!updated.preserve_draft && !executePlan) {
         setPrompt(current => current === text ? "" : current);
-        discardDraftAttachments(draft.attachmentIds);
       }
       const status = runningTurns.current.get(chat.id)?.live.status ?? "";
       setLive({ items: {}, status: status === "turnExecutionFailed" && updated.entries.at(-1)?.problem ? "" : status });
@@ -858,6 +879,7 @@ function App() {
       正在打开的历史.current.has(id) || 正在核验会话.current.has(id)
       || 正在恢复会话.current.has(id) || 目标保存中.current.has(id)
     ))) return;
+    const 已保留 = history?.id !== id && 保留离开的恢复草稿();
     待恢复发送.current = null;
     const 代次 = ++打开会话代次.current;
     const 仍在打开 = () => selectedChat.current === id && 打开会话代次.current === 代次;
@@ -872,9 +894,11 @@ function App() {
     goalRequest.current++; setGoal(null); setGoalState("idle");
     if (history?.id !== id) {
       const 草稿 = 待核验发送.current.get(id) ?? null;
+      const 留存 = 恢复草稿.current.get(id);
       当前待核验草稿.current = 草稿;
-      setPrompt(草稿?.text ?? "");
-      discardDraftAttachments(draftAttachments.map(file => file.id));
+      setPrompt(留存?.text ?? 草稿?.text ?? "");
+      if (!已保留) discardDraftAttachments(draftAttachments.map(file => file.id));
+      setDraftAttachments(留存?.attachments ?? []);
       setAttachmentError(null);
     }
     setHistory(null);
@@ -890,10 +914,13 @@ function App() {
     设置正在打开历史(true);
     let 请求 = 正在打开的历史.current.get(id);
     if (!请求) {
-      请求 = invoke<{ state: string; revision: (string | null)[] }>("turn_state", { id }).then(async 快照 => {
+      const 现有操作 = 正在恢复会话.current.get(id) ?? 正在核验会话.current.get(id);
+      请求 = (async () => {
+        await 现有操作?.catch(() => undefined);
+        const 快照 = await invoke<{ state: string; revision: (string | null)[] }>("turn_state", { id });
         if (快照.state !== "ready") return { state: 快照.state, revision: JSON.stringify([快照.state, 快照.revision]) };
         return { state: 快照.state, revision: JSON.stringify(快照.revision), history: await invoke<History>("resume_session", { id }) };
-      });
+      })();
       正在打开的历史.current.set(id, 请求);
       const 清除 = () => { 正在打开的历史.current.delete(id); };
       void 请求.then(清除, 清除);
@@ -1013,8 +1040,16 @@ function App() {
     return () => { 仍在观察 = false; window.clearTimeout(定时器); };
   }, [观察会话编号, 待刷新会话历史, opening, goalSaving, networkOpen, sourceOpen, settingsPage]);
 
-  const 正在恢复会话 = useRef(new Set<string>());
   const 待恢复发送 = useRef<{ id: string; text: string } | null>(null);
+  function 保留离开的恢复草稿() {
+    const id = history?.id;
+    if (!id || selectedChat.current !== id || (!正在恢复会话.current.has(id) && !正在核验会话.current.has(id)
+      && !resumeTarget && !resumeProblem && !恢复草稿.current.has(id))) return false;
+    if (prompt || draftAttachments.length) 恢复草稿.current.set(id, { text: prompt, attachments: draftAttachments });
+    else 恢复草稿.current.delete(id);
+    return true;
+  }
+
   async function reconnectChat(直接发送?: string) {
     if (!history || !scope || busy || history.can_send || 正在恢复会话.current.has(history.id)) return;
     const id = history.id;
@@ -1023,13 +1058,21 @@ function App() {
     const confirmed = resumeTarget;
     if (直接发送) 待恢复发送.current = { id, text: 直接发送 };
     const 草稿 = 待恢复发送.current?.id === id ? 待恢复发送.current : null;
-    正在恢复会话.current.add(id);
     setResumeProblem(null);
     setResumeTarget(null);
-    setOpening(true);
+    const 恢复 = invoke<ReconnectResult>("reconnect_session", { id, scope, confirmed, locale });
+    正在恢复会话.current.set(id, 恢复);
+    刷新会话后台状态(版本 => 版本 + 1);
     try {
-      const reconnected = await invoke<ReconnectResult>("reconnect_session", { id, scope, confirmed, locale });
-      if (!仍在会话()) return;
+      const reconnected = await 恢复;
+      if (!仍在会话()) {
+        const 列表 = 会话列表视图.current;
+        if (reconnected.status === "connected" && reconnected.branch_title && 列表.scope
+          && JSON.stringify(列表.scope) === JSON.stringify(scope)) {
+          void refreshSessions(列表.scope, null, 列表.query, 列表.archived);
+        }
+        return;
+      }
       if (reconnected.status === "confirm") {
         setResumeTarget(reconnected.target);
         return;
@@ -1040,6 +1083,11 @@ function App() {
       if (reconnected.branch_title) {
         const branch = reconnected.history;
         const preview = reconnected.branch_title;
+        const 留存 = 恢复草稿.current.get(id);
+        if (留存 && branch.id !== id) {
+          恢复草稿.current.set(branch.id, 留存);
+          恢复草稿.current.delete(id);
+        }
         setSessions(current => [{ id: branch.id, preview, status: branch.status },
           ...(current ?? []).filter(chat => chat.id !== branch.id)]);
         setForkedChat(branch.id);
@@ -1051,7 +1099,9 @@ function App() {
           void sendTurn(reconnected.history, 草稿.text);
         }
       }
-      requestAnimationFrame(() => promptInput.current?.focus());
+      requestAnimationFrame(() => {
+        if (selectedChat.current === reconnected.history.id && 打开会话代次.current === 代次) promptInput.current?.focus();
+      });
     } catch (error) {
       if (!仍在会话()) return;
       if (草稿 && 待恢复发送.current === 草稿) 待恢复发送.current = null;
@@ -1069,10 +1119,11 @@ function App() {
       else setResumeProblem("resumeFailed");
     } finally {
       正在恢复会话.current.delete(id);
-      if (打开会话代次.current === 代次) setOpening(false);
+      刷新会话后台状态(版本 => 版本 + 1);
     }
   }
   function clearChat(保留草稿 = false) {
+    const 已保留 = !保留草稿 && 保留离开的恢复草稿();
     待恢复发送.current = null;
     ++打开会话代次.current;
     清除只读历史状态();
@@ -1086,14 +1137,15 @@ function App() {
     ++goalRequest.current;
     selectedChat.current = null;
     当前待核验草稿.current = null;
-    setOpening(false);
+    设置正在创建会话(false);
     设置正在打开历史(false);
     setHistory(null);
     setHistoryError(false);
     setDraftPermission(null);
     if (!保留草稿) {
       setPrompt("");
-      discardDraftAttachments(draftAttachments.map(file => file.id));
+      if (已保留) setDraftAttachments([]);
+      else discardDraftAttachments(draftAttachments.map(file => file.id));
       setAttachmentError(null);
     }
     setTurnError(null);
@@ -1247,7 +1299,7 @@ function App() {
       setGoalProblem("attachments");
       return;
     }
-    setOpening(true);
+    设置正在创建会话(true);
     setModelProblem(null);
     setSessionError(null);
     try {
@@ -1281,7 +1333,7 @@ function App() {
         setModelProblem(error === "modelListUnavailable" ? "unavailable" : "changed");
       } else setSessionError(chatError(error, "createChatFailed"));
     } finally {
-      setOpening(false);
+      设置正在创建会话(false);
     }
   }
 
@@ -1820,6 +1872,7 @@ function App() {
             {planProgress && <SessionPlan labels={t.planControl} progress={planProgress} running={!!活动轮次} />}
             {planProblem && <p role="alert">{t.planControl[planProblem]}</p>}
             {goalSaving && <p role="status" className="conversation-live">{t.goalControl.saving}</p>}
+            {正在恢复当前会话 && <p role="status" className="conversation-live">{t.reconnectingChat}</p>}
             {turnError && !(turnError === "turnBusy" && goalSaving) &&
               <p role={turnError === "turnBusy" ? "status" : "alert"} className={turnError === "turnBusy" ? "conversation-live" : undefined}>{t[turnError]}</p>}
             {(turnError === "turnUnknown" || turnError === "approvalUnhandled") &&
