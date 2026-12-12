@@ -774,7 +774,8 @@ function App() {
     catch { if (仍在打开()) setHistoryError(true); }
     finally { if (仍在打开()) setOpening(false); }
   }
-  type 本机活动 = { 会话: string; 轮次: string; 记录: 远端活动记录 };
+  type 本机运行组合 = { provider: string; model: string; reasoningEffort: string };
+  type 本机活动 = { 会话: string; 轮次: string; 记录: 远端活动记录; 模型: ModelChoice | null };
   const [本机接收活动, 保存本机接收活动] = useState<本机活动 | null>(null);
   const 本机活动游标 = useRef<本机活动 | null>(null);
   const 观察会话编号 = history?.id;
@@ -802,7 +803,9 @@ function App() {
           const 已见 = 本机活动游标.current?.会话 === id ? 本机活动游标.current : null;
           const 结果 = await invoke<
             { state: "absent" | "unchanged" }
-            | { state: "updated"; snapshot: { sessionId: string; turnId: string; page: 远端活动页 } }
+            | { state: "updated"; snapshot: {
+              sessionId: string; turnId: string; page: 远端活动页; runtimeSelection?: 本机运行组合;
+            } }
           >("local_agent_activity", { id, turnId: 已见?.轮次 ?? null, cursor: 已见?.记录.游标 ?? 0 });
           if (!当前会话()) return;
           if (结果.state === "absent") {
@@ -811,12 +814,15 @@ function App() {
               保存本机接收活动(null);
             }
           } else if (结果.state === "updated" && 结果.snapshot.sessionId === id) {
-            const { turnId: 轮次, page: 页 } = 结果.snapshot;
+            const { turnId: 轮次, page: 页, runtimeSelection: 运行组合 } = 结果.snapshot;
             const 范围 = JSON.stringify([id, 轮次]);
             const 现有 = 已见?.记录.范围 === 范围 ? 已见.记录
               : { 范围, 游标: 0, 缺失: false, 条目: new Map(), 待衔接: new Set<string>() };
             if (页.nextCursor <= 现有.游标) return;
-            const 活动 = { 会话: id, 轮次, 记录: 合并远端活动(现有, 页) };
+            const 活动: 本机活动 = {
+              会话: id, 轮次, 记录: 合并远端活动(现有, 页),
+              模型: 运行组合 ? { provider: 运行组合.provider, model: 运行组合.model, effort: 运行组合.reasoningEffort } : null,
+            };
             本机活动游标.current = 活动;
             保存本机接收活动(活动);
           }
@@ -1259,10 +1265,16 @@ function App() {
     }} />;
   const modelScope = scope ?? (destination.startsWith("project:") ?
     { mode: "project" as const, directory: destination.slice("project:".length) } : null);
+  const 其他进程正在运行 = turnError === "turnBusy" && !visibleTurn;
+  const 当前活动模型 = 本机接收活动 && 本机接收活动.会话 === history?.id
+    ? 本机接收活动.模型 : null;
+  const 显示模型 = 其他进程正在运行
+    ? 当前活动模型
+    : history?.model_settings ?? null;
   const modelControl = <ComposerModel key={modelContext}
     labels={t.composerModel} disabled={composerBusy || !(history?.can_send ?? canSend)} active={!!history}
     selection={modelSelection} triggerRef={modelTrigger} openSettings={() => openSettings("models")}
-    effective={history?.model_settings ?? null}
+    effective={显示模型}
     load={() => invoke<ModelCatalog>("composer_models", { id: history?.id ?? null, scope: modelScope, parent: draftProjectRoot })}
     select={choice => {
       setModelOverride(choice ? { context: modelContext, choice } : null);

@@ -1322,8 +1322,9 @@ impl 运行宿主 {
                 }
                 _ = 投影节拍.tick(), if !本机投影.is_closed() => {
                     if let Some((_, 活动)) = self.活动.lock().await.活动流.back()
-                        && let Some(快照) = 活动.本机快照(&身份.会话, 轮次, &mut 已发送投影)
+                        && let Some(mut 快照) = 活动.本机快照(&身份.会话, 轮次, &mut 已发送投影)
                     {
+                        快照["runtimeSelection"] = json!(运行组合);
                         本机投影.send_replace(Some(快照));
                     }
                 }
