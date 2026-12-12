@@ -1151,6 +1151,9 @@ impl 运行宿主 {
         if *停止.borrow() || !项目.任务仍获准(信任, 身份.对端).await {
             return 状态::Rejected;
         }
+        let Some(运行组合) = &项目.运行组合 else {
+            return 状态::Rejected;
+        };
         let 启动 = 构造轮次启动(
             &身份.会话,
             轮次启动选项 {
@@ -1163,13 +1166,14 @@ impl 运行宿主 {
                 推理强度: None,
             },
         );
-        let (Ok(启动), Ok(mut 聚合)) = (启动, 轮次聚合::新建(身份.会话.clone()))
+        let (Ok(mut 启动), Ok(mut 聚合)) = (启动, 轮次聚合::新建(身份.会话.clone()))
         else {
             return 状态::Rejected;
         };
         if *停止.borrow() {
             return 状态::Rejected;
         }
+        运行组合.设置轮次参数(&mut 启动.参数);
         // 发送超时也可能已在运行时生效，越过此边界后禁止自动重排。
         *已尝试启动 = true;
         let Ok(Ok(响应)) = timeout(操作时限, 请求(引擎, 6, 启动.方法, 启动.参数)).await

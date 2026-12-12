@@ -126,6 +126,11 @@ impl Codex运行组合 {
         参数["model"] = json!(self.model);
         参数["config"] = json!({"model_reasoning_effort":self.reasoning_effort});
     }
+
+    pub(crate) fn 设置轮次参数(&self, 参数: &mut Value) {
+        参数["model"] = json!(self.model);
+        参数["effort"] = json!(self.reasoning_effort);
+    }
 }
 
 impl 项目范围 {
@@ -552,6 +557,13 @@ mod tests {
             替换.as_object_mut().unwrap().remove(字段);
             assert!(核对(&替换).is_err());
         }
+        // thread/resume 的回执并不保证下一轮继续使用该推理档位。
+        let mut 轮次 = json!({"threadId":"会话","input":[]});
+        组合.设置轮次参数(&mut 轮次);
+        assert_eq!(
+            轮次,
+            json!({"threadId":"会话","input":[],"model":"fixture-model","effort":"xhigh"})
+        );
     }
 
     #[test]
