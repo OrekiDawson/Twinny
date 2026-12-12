@@ -134,7 +134,7 @@ fn 最新审查门禁<'a>(
     检查: &'a [Value],
     状态: &'a [Value],
     头: &str,
-) -> Result<Option<门禁证据<'a>>, &'static str> {
+) -> Result<(Option<门禁证据<'a>>, Option<&'a Value>), &'static str> {
     let mut 最新检查: Option<(u64, &Value)> = None;
     for 项 in 检查
         .iter()
@@ -149,16 +149,17 @@ fn 最新审查门禁<'a>(
         }
     }
     if let Some((_, 项)) = 最新检查 {
-        return match 项["status"].as_str() {
+        let 证据 = match 项["status"].as_str() {
             Some("completed") => 项["conclusion"]
                 .as_str()
-                .map(|值| Some(门禁证据::检查(值)))
+                .map(门禁证据::检查)
                 .ok_or("invalid_review_check"),
             Some("queued" | "in_progress" | "waiting" | "requested" | "pending") => {
-                Ok(Some(门禁证据::检查("pending")))
+                Ok(门禁证据::检查("pending"))
             }
             _ => Err("invalid_review_check"),
-        };
+        }?;
+        return Ok((Some(证据), Some(项)));
     }
 
     // GitHub returns commit statuses newest first. Status objects need not contain "sha".
@@ -168,7 +169,7 @@ fn 最新审查门禁<'a>(
             && 项["creator"]["type"] == "Bot"
             && 项["context"] == 审查检查名称
     });
-    match 最新状态 {
+    let 证据 = match 最新状态 {
         Some(项) => match 项["state"].as_str() {
             Some(状态 @ ("pending" | "success" | "error" | "failure")) => {
                 Ok(Some(门禁证据::提交状态(状态)))
@@ -176,7 +177,44 @@ fn 最新审查门禁<'a>(
             _ => Err("invalid_review_status"),
         },
         None => Ok(None),
-    }
+    }?;
+    Ok((证据, None))
+}
+
+fn 检查覆盖审查轮次(检查: &Value, 轮次: &Value, 请求: &Value) -> bool {
+    let 秒 = |文本: &str| {
+        文本
+            .ends_with('Z')
+            .then(|| 文本.get(..19))
+            .flatten()
+            .map(str::to_owned)
+    };
+    let 时刻 = (
+        轮次["automationExecution"]["createdAt"]
+            .as_str()
+            .and_then(秒),
+        检查["started_at"].as_str().and_then(秒),
+        检查["completed_at"].as_str().and_then(秒),
+        轮次["automationExecution"]["updatedAt"]
+            .as_str()
+            .and_then(秒),
+    );
+    // 同一 HEAD 可能有多轮审查，检查的起止时间必须落在这次执行内。
+    let 同一轮次 = matches!(时刻, (Some(开始), Some(检查开始), Some(检查完成), Some(结束))
+        if 开始 <= 检查开始 && 检查开始 <= 检查完成 && 检查完成 <= 结束);
+    同一轮次
+        && 检查["pull_requests"].as_array().is_some_and(|关联| {
+            关联.iter().any(|项| {
+                项["number"] == 请求["number"]
+                    && ["head", "base"].iter().all(|部分| {
+                        let (检查引用, 请求引用) = (&项[部分], &请求[部分]);
+                        ["ref", "sha"].iter().all(|字段| {
+                            检查引用[字段].is_string() && 检查引用[字段] == 请求引用[字段]
+                        }) && 检查引用["repo"]["id"].as_u64().is_some()
+                            && 检查引用["repo"]["id"] == 请求引用["repo"]["id"]
+                    })
+            })
+        })
 }
 
 fn 问题(正文: &str) -> Option<(&str, &'static str)> {
@@ -220,14 +258,15 @@ fn 汇总意见(
     普通: &[Value],
     线程: &BTreeMap<String, 线程状态>,
 ) -> Vec<Value> {
-    let mut 问题集 = BTreeMap::<(_, _, _, _, Option<u64>), Value>::new();
-    let mut 唯一候选 = BTreeMap::<&str, Option<_>>::new();
+    let mut 问题集 = Vec::<Value>::new();
+    // 同名的普通评论只能附到一个已核实的线程，首评和回复共用线程身份。
+    let mut 唯一候选 = BTreeMap::<&str, Option<(&str, usize, bool)>>::new();
     let 线程首评: BTreeMap<_, _> = 行内
         .iter()
         .filter_map(|评论| {
             let 编号 = 评论["id"].as_u64()?;
             let 标识 = 评论["node_id"].as_str()?;
-            Some((编号, 线程.get(标识)?))
+            Some((编号, (标识, 线程.get(标识)?)))
         })
         .collect();
     for (类别, 列表) in [("inline", 行内), ("review", 审查), ("comment", 普通)] {
@@ -242,26 +281,26 @@ fn 汇总意见(
             } else {
                 条目["commit_id"].as_str()
             };
-            let 行号 = 条目["original_line"]
-                .as_u64()
-                .or_else(|| 条目["line"].as_u64());
             let 所属首评 = 条目["in_reply_to_id"].as_u64();
-            let 线程状态 = if 类别 == "inline" {
+            let 所属线程 = if 类别 == "inline" {
                 match 所属首评 {
                     Some(首评) => 线程首评.get(&首评).copied(),
-                    None => 条目["node_id"].as_str().and_then(|标识| 线程.get(标识)),
+                    None => 条目["node_id"]
+                        .as_str()
+                        .and_then(|标识| Some((标识, 线程.get(标识)?))),
                 }
             } else {
                 None
             };
+            let 线程状态 = 所属线程.map(|(_, 状态)| 状态);
             let 已解决 = 线程状态.is_some_and(|状态| 状态.已解决);
             let 新项 = json!({"title":标题,"severity":严重度,"sourceSeverity":严重度,
                 "source":类别,"url":条目["html_url"],"headSha":提交,
                 "positionHeadSha":条目["commit_id"],"threadOutdated":线程状态.map(|状态| 状态.已过期),
                 "resolution":if 已解决 {"resolved"} else {"unresolved"}});
             if 类别 == "comment"
-                && let Some(Some(候选)) = 唯一候选.get(标题)
-                && let Some(对应) = 问题集.get_mut(候选)
+                && let Some(Some((_, 候选, _))) = 唯一候选.get(标题)
+                && let Some(对应) = 问题集.get_mut(*候选)
             {
                 if 对应.get("rootCommentUrl").is_none() {
                     对应["rootCommentUrl"] = 新项["url"].clone();
@@ -278,39 +317,26 @@ fn 汇总意见(
                 对应["rootCommentUnverified"] = json!(true);
                 continue;
             }
-            // Preserve distinct findings when GitHub carries an old comment onto a new HEAD.
-            let 键 = (
-                标题,
-                条目["path"].as_str().unwrap_or(""),
-                提交,
-                行号,
-                if 类别 == "comment" || 所属首评.is_some() {
-                    条目["id"].as_u64()
-                } else {
-                    None
-                },
-            );
-            if 类别 != "comment" && 所属首评.is_none() {
+            if 类别 != "comment" {
+                let 候选 = 所属线程.map(|(标识, _)| (标识, 问题集.len(), 所属首评.is_none()));
                 唯一候选
                     .entry(标题)
-                    .and_modify(|候选| {
-                        if *候选 != Some(键) {
-                            *候选 = None;
+                    .and_modify(|现有| match (*现有, 候选) {
+                        (Some((旧线程, _, 旧为首评)), Some((新线程, _, 新为首评)))
+                            if 旧线程 == 新线程 =>
+                        {
+                            if !旧为首评 && 新为首评 {
+                                *现有 = 候选;
+                            }
                         }
+                        _ => *现有 = None,
                     })
-                    .or_insert(Some(键));
+                    .or_insert(候选);
             }
-            问题集
-                .entry(键)
-                .and_modify(|已有: &mut Value| {
-                    if 已有["resolution"] == "resolved" && 新项["resolution"] == "unresolved" {
-                        *已有 = 新项.clone();
-                    }
-                })
-                .or_insert(新项);
+            问题集.push(新项);
         }
     }
-    问题集.into_values().collect()
+    问题集
 }
 
 fn 涉及当前差异(意见: &Value, 头: &str) -> bool {
@@ -417,6 +443,7 @@ async fn 核对完整(
     let 快照 = 读取(gh, 目录, &["api", "--hostname", "github.com", &请求]).await?;
     let 头 = 快照["head"]["sha"].as_str().ok_or("invalid_evidence")?;
     let 基线 = 快照["base"]["sha"].as_str().ok_or("invalid_evidence")?;
+    let 目标分支 = 快照["base"]["ref"].as_str().ok_or("invalid_evidence")?;
     let 普通路径 = format!("repos/{仓库}/issues/{编号}/comments");
     let 行内路径 = format!("{请求}/comments");
     let 审查路径 = format!("{请求}/reviews");
@@ -446,6 +473,7 @@ async fn 核对完整(
     let 最新 = 读取(gh, 目录, &["api", "--hostname", "github.com", &请求]).await?;
     if 最新["head"]["sha"] != 头
         || 最新["base"]["sha"] != 基线
+        || 最新["base"]["ref"] != 目标分支
         || 最新["comments"].as_u64() != Some(普通.len() as u64)
         || 最新["review_comments"].as_u64() != Some(行内.len() as u64)
         || 最新["comments"] != 快照["comments"]
@@ -453,8 +481,14 @@ async fn 核对完整(
     {
         return Err("changed_diff");
     }
+    let 查询分支: String = url::form_urlencoded::byte_serialize(目标分支.as_bytes()).collect();
+    let 分支路径 = format!("repos/{仓库}/branches/{查询分支}");
+    let 分支 = 读取(gh, 目录, &["api", "--hostname", "github.com", &分支路径]).await?;
+    let 最新基线 = 分支["commit"]["sha"]
+        .as_str()
+        .ok_or("incomplete_evidence")?;
     let 意见 = 汇总意见(&行内, &审查, &普通, &线程);
-    let 门禁 = 最新审查门禁(&检查, &状态, 头)?;
+    let (门禁, 官方检查) = 最新审查门禁(&检查, &状态, 头)?;
     let 门禁状态 = 门禁.map(门禁证据::状态);
     let (轮次, 轮次缺失原因) = match 轮次 {
         Ok(值) if 值["truncated"] == false && 值["runs"].is_array() => (Some(值), None),
@@ -490,26 +524,24 @@ async fn 核对完整(
             .as_ref()
             .and_then(|值| 值["runs"].as_array())
             .is_some_and(|值| !值.is_empty());
-    let 审查实际成功 = 当前轮次.is_some_and(|项| {
-        项.pointer("/automationExecution/status")
-            .and_then(Value::as_str)
-            == Some("success")
-            && 项["codeReviewTimeline"].as_array().is_some_and(|阶段| {
-                !阶段.is_empty() && 阶段.iter().all(|阶段| 阶段["status"] == "success")
-            })
-    });
-    // A ref-based compare URL can drift after the review. Only immutable SHA pairs attest its diff.
+    let 审查实际成功 = 当前轮次.is_some_and(|项| crate::Kody服务::审查运行状态(项) == "success");
+    // 分支比较链接会随推送变化。只有固定 SHA 或关联到本轮的官方检查可作为范围证据。
     let 已审差异 = format!("https://github.com/{仓库}/compare/{基线}...{头}");
     let 当前差异已审 = 审查实际成功
         && 未解决 == Some(0)
         && !有问题
         && !有待归属
         && !运行中
-        && 当前轮次.is_some_and(|项| 项["compareUrl"] == 已审差异);
-    let 审查通过 = 当前差异已审 && 门禁 == Some(门禁证据::检查("success"));
+        && 当前轮次.is_some_and(|项| {
+            项["compareUrl"] == 已审差异
+                || 官方检查.is_some_and(|检查| 检查覆盖审查轮次(检查, 项, &快照))
+        });
+    let 基线已更新 = 最新基线 != 基线;
+    let 审查通过 = 当前差异已审 && !基线已更新 && 门禁 == Some(门禁证据::检查("success"));
     let 缺少官方检查 = 当前差异已审 && !matches!(门禁, Some(门禁证据::检查(_)));
-    let 未通过原因 =
-        轮次缺失原因.or_else(|| 缺少官方检查.then_some("missing_official_review_check"));
+    let 未通过原因 = 轮次缺失原因
+        .or_else(|| 基线已更新.then_some("base_advanced"))
+        .or_else(|| 缺少官方检查.then_some("missing_official_review_check"));
     let 审查状态 = if 轮次.is_none() {
         "unknown"
     } else if 有问题 {
@@ -518,6 +550,8 @@ async fn 核对完整(
         "running"
     } else if 审查通过 {
         "passed"
+    } else if 基线已更新 {
+        "stale"
     } else if 缺少官方检查 {
         "unknown"
     } else if 当前轮次.is_none() && 已审 {
@@ -528,7 +562,7 @@ async fn 核对完整(
         "notReviewed"
     };
     Ok(
-        json!({"repository":仓库,"number":编号,"headSha":头,"baseSha":基线,"state":审查状态,
+        json!({"repository":仓库,"number":编号,"headSha":头,"baseSha":基线,"currentBaseSha":最新基线,"state":审查状态,
         "kodyGatePassed":审查通过,"knownUnresolved":未解决,"findings":意见,
         "reason":未通过原因,
         "executionId":当前轮次.and_then(|项| 项["executionId"].as_str()),
@@ -555,11 +589,11 @@ mod tests {
         let 通过 = 检查(2, "completed", Some("success"));
         let 排队 = 检查(3, "queued", None);
         assert_eq!(
-            最新审查门禁(&[通过.clone(), 失败.clone()], &[], "current"),
+            最新审查门禁(&[通过.clone(), 失败.clone()], &[], "current").map(|(证据, _)| 证据),
             Ok(Some(门禁证据::检查("success")))
         );
         assert_eq!(
-            最新审查门禁(&[通过, 排队, 失败], &[], "current"),
+            最新审查门禁(&[通过, 排队, 失败], &[], "current").map(|(证据, _)| 证据),
             Ok(Some(门禁证据::检查("pending")))
         );
         assert_eq!(
@@ -578,12 +612,39 @@ mod tests {
         let 旧 = 状态(1, "success");
         assert_eq!(
             最新审查门禁(&[], &[最新, 旧], "current"),
-            Ok(Some(门禁证据::提交状态("pending")))
+            Ok((Some(门禁证据::提交状态("pending")), None))
         );
         let 成功状态 = [状态(3, "success")];
-        let 仅提交成功 = 最新审查门禁(&[], &成功状态, "current").unwrap();
+        let (仅提交成功, 官方检查) = 最新审查门禁(&[], &成功状态, "current").unwrap();
         assert_eq!(仅提交成功, Some(门禁证据::提交状态("success")));
+        assert!(官方检查.is_none());
         assert_ne!(仅提交成功, Some(门禁证据::检查("success")));
+    }
+
+    #[test]
+    fn 检查必须绑定拉取请求头基线及同一审查轮次() {
+        let 引用 = |名称, 提交, 仓库| json!({"ref":名称,"sha":提交,"repo":{"id":仓库}});
+        let 请求 = json!({"number":202,"head":引用("work", "head", 10),
+            "base":引用("main", "base", 20)});
+        let 检查 = json!({"started_at":"2026-12-12T18:10:35Z",
+            "completed_at":"2026-12-12T18:13:16Z","pull_requests":[请求.clone()]});
+        let 轮次 = json!({"automationExecution":{"createdAt":"2026-12-12T18:10:34.841Z",
+            "updatedAt":"2026-12-12T18:13:19.464Z"}});
+        assert!(检查覆盖审查轮次(&检查, &轮次, &请求));
+        for (路径, 值) in [
+            ("/base/sha", json!("new-base")),
+            ("/base/ref", json!("release")),
+            ("/base/repo/id", json!(21)),
+            ("/head/sha", json!("new-head")),
+            ("/number", json!(203)),
+        ] {
+            let mut 其他 = 请求.clone();
+            *其他.pointer_mut(路径).unwrap() = 值;
+            assert!(!检查覆盖审查轮次(&检查, &轮次, &其他));
+        }
+        let mut 旧轮次的检查 = 检查;
+        旧轮次的检查["started_at"] = json!("2026-12-12T18:07:35Z");
+        assert!(!检查覆盖审查轮次(&旧轮次的检查, &轮次, &请求));
     }
 
     #[test]
@@ -726,5 +787,56 @@ mod tests {
             .unwrap();
         assert_eq!(未能关联["resolution"], "unresolved");
         assert_eq!(未能关联["threadOutdated"], Value::Null);
+    }
+
+    #[test]
+    fn 同名回复参与普通评论去重且保留每条原始证据() {
+        let 行内 = |编号, 节点: &str, 首评: Option<u64>, 标题: &str| {
+            json!({
+                "id": 编号, "node_id": 节点, "in_reply_to_id": 首评, "html_url": 节点,
+                "body": format!("<!-- kody-codereview -->\n**{标题}**"),
+                "path": "src/check.rs", "line": 17, "commit_id": "current",
+                "user": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}
+            })
+        };
+        let 普通 = json!({
+            "id": 42, "html_url": "standalone",
+            "body": "![high](severity_level-high-x)\n<!-- kody-codereview -->\n**同名意见**",
+            "user": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}
+        });
+        let 状态 = 线程状态 {
+            已解决: true,
+            已过期: false,
+        };
+        let 线程 = BTreeMap::from([("root-a".into(), 状态), ("root-b".into(), 状态)]);
+        let 首评 = 行内(1, "root-a", None, "同名意见");
+        let 同线程 = 行内(2, "reply-a", Some(1), "同名意见");
+        let 另一首评 = 行内(3, "root-b", None, "另一意见");
+        let 跨线程 = 行内(4, "reply-b", Some(3), "同名意见");
+        let 未核实 = 行内(5, "untracked", Some(9), "同名意见");
+        let 去重 = 汇总意见(
+            &[同线程.clone(), 首评.clone()],
+            &[],
+            std::slice::from_ref(&普通),
+            &线程,
+        );
+        assert_eq!(去重.len(), 2);
+        assert_eq!(去重[0]["url"], "reply-a");
+        assert_eq!(去重[1]["url"], "root-a");
+        assert_eq!(去重[1]["rootCommentUrl"], "standalone");
+        assert_eq!(去重[1]["rootCommentUnverified"], true);
+
+        for 额外 in [跨线程, 未核实, 行内(6, "root-b", None, "同名意见")] {
+            let 证据 = 汇总意见(
+                &[首评.clone(), 同线程.clone(), 另一首评.clone(), 额外],
+                &[],
+                std::slice::from_ref(&普通),
+                &线程,
+            );
+            assert_eq!(证据.len(), 5);
+            assert!(证据.iter().all(|项| 项.get("rootCommentUrl").is_none()));
+            assert_eq!(证据[4]["source"], "comment");
+            assert_eq!(证据[4]["url"], "standalone");
+        }
     }
 }
