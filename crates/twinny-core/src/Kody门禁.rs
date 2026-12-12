@@ -303,7 +303,12 @@ async fn 核对完整(
     }
     let 意见: Vec<_> = 问题集.into_values().collect();
     let 审查检查: Vec<_> = 检查.iter().filter(|项| 项["app"]["id"] == APP_ID).collect();
-    let 轮次 = 轮次.ok().filter(|值| 值["truncated"] == false);
+    let (轮次, 轮次缺失原因) = match 轮次 {
+        Ok(值) if 值["truncated"] == false && 值["runs"].is_array() => (Some(值), None),
+        Ok(值) if 值["truncated"] == true => (None, Some("kodus_history_truncated")),
+        Ok(_) => (None, Some("invalid_kodus_history")),
+        Err(原因) => (None, Some(原因)),
+    };
     let 当前轮次 = 轮次
         .as_ref()
         .and_then(|值| 值["runs"].as_array())
@@ -382,6 +387,7 @@ async fn 核对完整(
     Ok(
         json!({"repository":仓库,"number":编号,"headSha":头,"baseSha":基线,"state":审查状态,
         "kodyGatePassed":审查通过,"knownUnresolved":未解决,"findings":意见,
+        "reason":轮次缺失原因,
         "executionId":当前轮次.and_then(|项| 项["executionId"].as_str()),
         "trustedSummaries":普通.iter().filter(|项| 官方审查机器人(项)
             && 项["body"].as_str().is_some_and(|正文| 正文.starts_with("## 代码审查已完成")
