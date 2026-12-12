@@ -30,6 +30,8 @@ pub mod command_router;
 pub mod data_directory;
 #[path = "网络代理.rs"]
 pub mod network_proxy;
+#[path = "Kody门禁.rs"]
+pub mod pr_review_gate;
 pub mod process;
 #[cfg(windows)]
 #[path = "Shell运行时.rs"]
