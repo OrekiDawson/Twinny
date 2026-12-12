@@ -400,17 +400,20 @@ impl 目标协调服务 {
         })
     }
 
-    /// 与恢复和暂停串行，保持原有 Goal 状态，仅向上游更新 objective。
+    /// 先保存旧目标及用量，再通过原生协议替换当前线程的目标。
     pub fn 更新目标(
         &self,
         objective: String,
     ) -> tokio::sync::oneshot::Receiver<Result<Value, 恢复错误>> {
+        let 未派发 = || 恢复错误::请求(super::goal_controller::恢复请求错误::不可用);
+        if objective.trim().is_empty() || objective.chars().count() > 4000 {
+            let (发送, 接收) = tokio::sync::oneshot::channel();
+            let _ = 发送.send(Err(未派发()));
+            return 接收;
+        }
         self.执行内部(
             move |会话| {
                 Box::pin(async move {
-                    if objective.is_empty() {
-                        return Err(恢复错误::参数无效);
-                    }
                     let (控制器, 操作, 代次, 超时) = 会话
                         .内部
                         .绑定
@@ -427,10 +430,44 @@ impl 目标协调服务 {
                         运行锁: 会话.内部.运行锁.clone(),
                         恢复锁: 会话.内部.恢复锁.clone(),
                     });
+                    let 线程 = 会话.线程();
+                    let 快照 = 资源
+                        .发起运行暂停请求(
+                            "thread/goal/get".into(),
+                            json!({"threadId":线程}),
+                            超时,
+                        )
+                        .await
+                        .map_err(|_| 恢复错误::基础设施)??;
+                    let 当前 = 校验目标(&快照, 线程)?;
+                    if 当前["status"] != "active" {
+                        return Err(未派发());
+                    }
+                    核验替换目标(当前)?;
+                    if 当前["objective"] == objective {
+                        return Ok(当前.clone());
+                    }
+                    let 目录 = 会话.内部.目录.clone();
+                    let 运行锁 = 会话.内部.运行锁.clone();
+                    let 恢复锁 = 会话.内部.恢复锁.clone();
+                    let 待归档 = 当前.clone();
+                    tokio::task::spawn_blocking(move || {
+                        super::goal_resume_store::保存替换前目标(&目录, &待归档, || {
+                            运行锁.检查().is_ok() && 恢复锁.检查().is_ok()
+                        })
+                    })
+                    .await
+                    .map_err(|_| 未派发())?
+                    .map_err(|错误| match 错误 {
+                        super::goal_resume_store::状态错误::租约失权 => {
+                            恢复错误::租约失权
+                        }
+                        _ => 未派发(),
+                    })?;
                     let 响应 = 资源
                         .发起请求内部(
                             "thread/goal/set".into(),
-                            json!({"threadId":会话.线程(),"objective":objective}),
+                            json!({"threadId":线程,"objective":objective}),
                             超时,
                             false,
                             true,
@@ -438,7 +475,12 @@ impl 目标协调服务 {
                         )
                         .await
                         .map_err(|_| 恢复错误::基础设施)??;
-                    Ok(校验目标(&响应, 会话.线程())?.clone())
+                    let 新目标 = 校验目标(&响应, 线程)?;
+                    核验替换目标(新目标)?;
+                    if 新目标["objective"] != objective {
+                        return Err(恢复错误::目标无效);
+                    }
+                    Ok(新目标.clone())
                 })
             },
             true,
@@ -1442,6 +1484,18 @@ fn 校验可选目标<'a>(
     }
 }
 
+fn 核验替换目标(目标: &Value) -> Result<(), 恢复错误> {
+    if 目标["objective"].as_str().is_none_or(str::is_empty)
+        || 目标["tokensUsed"].as_u64().is_none()
+        || 目标["timeUsedSeconds"].as_u64().is_none()
+        || 目标["createdAt"].as_i64().is_none()
+        || 目标["updatedAt"].as_i64().is_none()
+    {
+        return Err(恢复错误::目标无效);
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1651,7 +1705,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn 更新写入中取消或失权封存协调服务() {
+    async fn 替换归档旧目标并核验结果或封存不确定操作() {
         use crate::codex::{
             app_server::{AppServerEvent, tests::test_app_server},
             connection::Codex连接,
@@ -1660,11 +1714,33 @@ mod tests {
             },
         };
         use std::time::Duration;
-        for 失权 in [false, true] {
+        for 结果 in ["confirmed", "mismatch", "cancelled", "lease-lost"] {
             let 目录 = 协调测试目录::新建();
             let 进程 = test_app_server(
-                r#"$q=[Console]::In.ReadLine()|ConvertFrom-Json; [Console]::Out.WriteLine((@{id=$q.id;result=@{goal=@{threadId='t';status='active';objective='old'}}}|ConvertTo-Json -Compress -Depth 10)); $q=[Console]::In.ReadLine()|ConvertFrom-Json; if($q.params.objective -ne 'new'){exit 3}; [Console]::Out.WriteLine('{"method":"fixture/update-held"}'); Start-Sleep -Milliseconds 800; [Console]::Out.WriteLine((@{id=$q.id;result=@{goal=@{threadId='t';status='active';objective='new'}}}|ConvertTo-Json -Compress -Depth 10)); Start-Sleep -Seconds 30"#,
-                r#"IFS= read -r q; printf '%s\n' '{"id":1,"result":{"goal":{"threadId":"t","status":"active","objective":"old"}}}'; IFS= read -r q; case "$q" in *'"objective":"new"'*) ;; *) exit 3 ;; esac; printf '%s\n' '{"method":"fixture/update-held"}'; sleep 1; printf '%s\n' '{"id":2,"result":{"goal":{"threadId":"t","status":"active","objective":"new"}}}'; exec sleep 30"#,
+                r#"while($line=[Console]::In.ReadLine()) {
+                  $q=$line|ConvertFrom-Json
+                  if($q.method -eq 'thread/goal/get') {
+                    $g=@{threadId='t';status='active';objective='old';tokensUsed=120;timeUsedSeconds=42;createdAt=1;updatedAt=2}
+                  } elseif($q.method -eq 'thread/goal/set' -and $q.params.origin -eq 'user') {
+                    [Console]::Out.WriteLine('{"method":"fixture/update-held"}')
+                    Start-Sleep -Milliseconds 800
+                    $g=@{threadId='t';status='active';objective='new';tokensUsed=0;timeUsedSeconds=0;createdAt=3;updatedAt=3}
+                  } else {exit 3}
+                  [Console]::Out.WriteLine((@{id=$q.id;result=@{goal=$g}}|ConvertTo-Json -Compress -Depth 10))
+                }"#,
+                r#"while IFS= read -r q; do
+                  id=$(printf '%s\n' "$q" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+                  case "$q" in
+                    *'"method":"thread/goal/get"'*)
+                      goal='{"threadId":"t","status":"active","objective":"old","tokensUsed":120,"timeUsedSeconds":42,"createdAt":1,"updatedAt":2}' ;;
+                    *'"method":"thread/goal/set"'*'"origin":"user"'*)
+                      printf '%s\n' '{"method":"fixture/update-held"}'
+                      sleep 1
+                      goal='{"threadId":"t","status":"active","objective":"new","tokensUsed":0,"timeUsedSeconds":0,"createdAt":3,"updatedAt":3}' ;;
+                    *) exit 3 ;;
+                  esac
+                  printf '{"id":%s,"result":{"goal":%s}}\n' "$id" "$goal"
+                done"#,
             ).await;
             let (连接, 上游) = Codex连接::启动(进程);
             let (控制, mut 事件) = 目标控制器::启动(连接, 上游);
@@ -1706,12 +1782,47 @@ mod tests {
                 .绑定运行(控制.clone(), "op".into(), 代次, Duration::from_secs(5))
                 .await
                 .unwrap();
-            let 更新 = 服务.更新目标("new".into());
+            let 历史目录 = 目录.0.join("twinny-goal-archive");
+            assert_eq!(
+                服务.更新目标("old".into()).await.unwrap().unwrap()["objective"],
+                "old"
+            );
+            assert!(!历史目录.exists());
+            let 新目标 = if 结果 == "mismatch" {
+                "different"
+            } else {
+                "new"
+            };
+            let 更新 = 服务.更新目标(新目标.into());
             tokio::time::timeout(Duration::from_secs(5), 等待)
                 .await
                 .unwrap()
                 .unwrap();
-            if 失权 {
+            let 档案: Vec<_> = std::fs::read_dir(&历史目录)
+                .unwrap()
+                .map(|项| 项.unwrap().path())
+                .collect();
+            assert_eq!(档案.len(), 1);
+            let 旧快照: Value = serde_json::from_slice(&std::fs::read(&档案[0]).unwrap()).unwrap();
+            assert_eq!(旧快照["threadId"], "t");
+            assert_eq!(旧快照["objective"], "old");
+            assert_eq!(旧快照["tokensUsed"], 120);
+            assert_eq!(旧快照["timeUsedSeconds"], 42);
+            if 结果 == "confirmed" {
+                let 新快照 = tokio::time::timeout(Duration::from_secs(5), 更新)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(新快照["threadId"], "t");
+                assert_eq!(新快照["objective"], 新目标);
+                assert_eq!(新快照["timeUsedSeconds"], 0);
+                drop(服务);
+                let _ = 控制.关闭().await;
+                消费.await.unwrap();
+                continue;
+            }
+            if 结果 == "lease-lost" {
                 let 锁目录 = std::fs::read_dir(&目录.0)
                     .unwrap()
                     .map(|项| 项.unwrap().path())
@@ -1733,6 +1844,14 @@ mod tests {
                         .unwrap()
                         .unwrap(),
                     Err(恢复错误::租约失权)
+                );
+            } else if 结果 == "mismatch" {
+                assert_eq!(
+                    tokio::time::timeout(Duration::from_secs(5), 更新)
+                        .await
+                        .unwrap()
+                        .unwrap(),
+                    Err(恢复错误::目标无效)
                 );
             } else {
                 drop(更新);

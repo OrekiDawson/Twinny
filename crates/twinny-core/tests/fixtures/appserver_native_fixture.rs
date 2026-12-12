@@ -40,6 +40,7 @@ fn main() {
             if line.contains("\"method\":\"thread/goal/set\"") {
                 goal_status = if line.contains("\"status\":\"paused\"") { "paused" } else { "active" };
                 if line.contains("\"objective\":\"new objective\"") { goal_objective = "new objective"; }
+                if line.contains("\"objective\":\"run\"") { goal_objective = "run"; }
                 goal_updated_at += 1;
             }
             writeln!(out, "{{\"id\":{id},\"result\":{{\"goal\":{{\"threadId\":\"t\",\"objective\":\"{goal_objective}\",\"status\":\"{goal_status}\",\"tokenBudget\":null,\"tokensUsed\":0,\"timeUsedSeconds\":0,\"createdAt\":1,\"updatedAt\":{goal_updated_at}}}}}}}").unwrap();

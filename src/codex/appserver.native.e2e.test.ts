@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { execa } from "execa";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -467,7 +467,13 @@ describe.skipIf(!bridge)("app-server native bridge WIP", () => {
       const requests = readFileSync(trace, "utf8").split("\n").filter((line) => line.startsWith("RPC="))
         .map((line) => JSON.parse(line.slice(4)) as { method?: string; params?: Record<string, unknown> });
       expect(requests.filter((request) => request.method === "thread/goal/set").map((request) => request.params))
-        .toContainEqual(expect.objectContaining({ threadId: "t", objective: "new objective" }));
+        .toContainEqual(expect.objectContaining({ threadId: "t", objective: "new objective", origin: "user" }));
+      const history = join(dir, "twinny-goal-archive");
+      const entries = readdirSync(history);
+      expect(entries).toHaveLength(1);
+      expect(JSON.parse(readFileSync(join(history, entries[0]!), "utf8"))).toMatchObject({
+        threadId: "t", objective: "run", timeUsedSeconds: 0, tokensUsed: 0
+      });
     } finally { await server.stop(); rmSync(dir, { recursive: true, force: true }); }
   }, 30000);
 

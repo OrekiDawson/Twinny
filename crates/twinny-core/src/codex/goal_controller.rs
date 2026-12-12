@@ -1278,7 +1278,7 @@ impl 目标控制器 {
         屏障: oneshot::Sender<()>,
     ) -> Result<Value, 恢复请求错误> {
         let (发送, 接收) = oneshot::channel();
-        let 参数 = json!({"threadId":线程,"objective":objective});
+        let 参数 = json!({"threadId":线程,"objective":objective,"origin":"user"});
         self.命令
             .send(命令::恢复请求 {
                 线程,
@@ -2162,7 +2162,7 @@ async fn 运行(
                     if 绑定.as_ref().is_some_and(|(操作, 代次)| 项.操作 != *操作 || 项.代次 != *代次) { let _ = 回复.send(Err(恢复请求错误::不可用)); continue; }
                     if 项.恢复请求中 || 未完成请求 >= 64 || 超时.is_zero() || Instant::now().checked_add(超时).is_none()
                         || (运行暂停 && (!matches!(方法.as_str(), "thread/goal/get" | "thread/goal/set") || (方法 == "thread/goal/set" && 参数["status"] != "paused")))
-                        || (运行更新 && (方法 != "thread/goal/set" || 参数.as_object().is_none_or(|对象| 对象.len() != 2) || 参数["objective"].as_str().is_none_or(str::is_empty) || 路由.获取(&线程).is_none_or(|投影| 投影.目标状态() != Some("active"))))
+                        || (运行更新 && (方法 != "thread/goal/set" || 参数.as_object().is_none_or(|对象| 对象.len() != 3) || 参数["origin"] != "user" || 参数["objective"].as_str().is_none_or(str::is_empty) || 路由.获取(&线程).is_none_or(|投影| 投影.目标状态() != Some("active"))))
                         || (运行清除 && (方法 != "thread/goal/clear"
                             || 参数.as_object().is_none_or(|对象| 对象.len() != 2 || 对象.keys().any(|键| !matches!(键.as_str(), "threadId" | "origin")) || 参数["origin"] != "user")
                             || 路由.获取(&线程).is_none_or(|投影| 投影.目标已清除())))

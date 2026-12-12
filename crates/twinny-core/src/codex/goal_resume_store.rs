@@ -2,6 +2,7 @@
 
 use super::goal_resume_lock::{目标租约, 锁范围, 锁错误};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
@@ -177,13 +178,67 @@ fn 持锁更新标记<C: Fn() -> bool>(
             状态.待恢复.remove(线程);
         }
     }
-    let 内容 = serde_json::to_vec(&状态.待恢复)?;
+    原子写入(
+        &状态.文件,
+        &serde_json::to_vec(&状态.待恢复)?,
+        || {
+            锁.检查()?;
+            if !检查租约() {
+                return Err(状态错误::租约失权);
+            }
+            Ok(())
+        },
+    )
+}
+
+/// 按旧目标快照的内容寻址。未知结果重新核对时，已有快照不会被覆盖。
+pub(super) fn 保存替换前目标(
+    根: &Path,
+    目标: &Value,
+    检查租约: impl Fn() -> bool,
+) -> Result<(), 状态错误> {
+    let 核验 = || 检查租约().then_some(()).ok_or(状态错误::租约失权);
+    核验()?;
+    let 目录 = 根.join("twinny-goal-archive");
+    match fs::create_dir(&目录) {
+        Ok(()) => {
+            #[cfg(unix)]
+            fs::File::open(根)?.sync_all()?;
+        }
+        Err(错误)
+            if 错误.kind() == io::ErrorKind::AlreadyExists
+                && fs::symlink_metadata(&目录).is_ok_and(|属性| 属性.is_dir()) => {}
+        Err(错误) => return Err(错误.into()),
+    }
+    let 内容 = serde_json::to_vec(目标)?;
+    let 文件 = 目录.join(format!("{:x}.json", Sha256::digest(&内容)));
+    match fs::symlink_metadata(&文件) {
+        Ok(属性)
+            if 属性.is_file() && 属性.len() == 内容.len() as u64 && fs::read(&文件)? == 内容 =>
+        {
+            核验()?
+        }
+        Ok(_) => return Err(状态错误::文件冲突),
+        Err(错误) if 错误.kind() == io::ErrorKind::NotFound => {
+            原子写入(&文件, &内容, 核验)?
+        }
+        Err(错误) => return Err(错误.into()),
+    }
+    #[cfg(unix)]
+    fs::File::open(&目录)?.sync_all()?;
+    Ok(())
+}
+
+fn 原子写入(
+    目的: &Path,
+    内容: &[u8],
+    提交许可: impl FnOnce() -> Result<(), 状态错误>,
+) -> Result<(), 状态错误> {
     let mut 已创建 = None;
     for _ in 0..100 {
-        let 临时 = 状态.文件.with_file_name(format!(
+        let 临时 = 目的.with_file_name(format!(
             "{}.{}.{}.tmp",
-            状态
-                .文件
+            目的
                 .file_name()
                 .ok_or(状态错误::格式无效)?
                 .to_string_lossy(),
@@ -210,14 +265,11 @@ fn 持锁更新标记<C: Fn() -> bool>(
         io::Error::new(io::ErrorKind::AlreadyExists, "无法创建唯一恢复状态临时文件")
     })?;
     let 结果 = (|| -> Result<(), 状态错误> {
-        文件.write_all(&内容)?;
+        文件.write_all(内容)?;
         文件.sync_all()?;
         drop(文件);
-        锁.检查()?;
-        if !检查租约() {
-            return Err(状态错误::租约失权);
-        }
-        fs::rename(&临时, &状态.文件)?;
+        提交许可()?;
+        fs::rename(&临时, 目的)?;
         Ok(())
     })();
     if 结果.is_err() {
