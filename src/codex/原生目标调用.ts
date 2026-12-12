@@ -32,6 +32,7 @@ type 轮次等待 = {
 type 暂停等待 = {
   操作: string; 线程: string; 代次: string;
   种类: "pause" | "update" | "clear";
+  目标?: string;
   定时器: ReturnType<typeof setTimeout>;
   完成: (goal: ThreadGoal | null) => void; 拒绝: (error: Error) => void;
   结算: Promise<void>; 通知结算: () => void;
@@ -163,7 +164,7 @@ export class 原生目标调用 {
       let 通知结算!: () => void;
       const 结算 = new Promise<void>((resolve) => { 通知结算 = resolve; });
       const 定时器 = setTimeout(() => this.结束暂停请求(requestId, true), 超时);
-      this.暂停等待.set(requestId, { 操作, 线程, 代次, 种类, 定时器, 完成, 拒绝, 结算, 通知结算 });
+      this.暂停等待.set(requestId, { 操作, 线程, 代次, 种类, 目标: objective, 定时器, 完成, 拒绝, 结算, 通知结算 });
       void this.传输.发送控制({ type: `goal/${种类}`, requestId, operationId: 操作, threadId: 线程, generation: 代次,
         ...(种类 === "update" ? { objective } : {}) })
         .catch(() => this.结束暂停请求(requestId, true));
@@ -330,12 +331,21 @@ export class 原生目标调用 {
         const 错误 = 对象(值.error) ? 值.error : {};
         const code = typeof 错误.code === "string" ? 错误.code : "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN";
         this.结束暂停请求(值.requestId, 错误.outcomeUnknown !== false || !["CODEX_THREAD_GOAL_FAILED", "GOAL_RECOVERY_UNAVAILABLE"].includes(code), undefined, code);
-      } else if (!对象(值.result) ||
-        (等待.种类 === "clear" ? Object.keys(值.result).length !== 0 :
-          !((等待.种类 === "pause" && 值.result.goal === null) || (isThreadGoal(值.result.goal) && 值.result.goal.threadId === 等待.线程)))) {
+      } else if (!对象(值.result)) {
         this.结束暂停请求(值.requestId, true);
-      } else if (等待.种类 === "clear") this.结束暂停请求(值.requestId, false, null);
-      else this.结束暂停请求(值.requestId, false, isThreadGoal(值.result.goal) ? 值.result.goal : null);
+      } else if (等待.种类 === "clear") {
+        this.结束暂停请求(值.requestId, Object.keys(值.result).length !== 0);
+      } else if (等待.种类 === "pause" && 值.result.goal === null) {
+        this.结束暂停请求(值.requestId, false, null);
+      } else {
+        const 目标 = 值.result.goal;
+        if (!isThreadGoal(目标) || 目标.threadId !== 等待.线程 ||
+            (等待.种类 === "update" && 目标.objective !== 等待.目标)) {
+          this.结束暂停请求(值.requestId, true);
+        } else {
+          this.结束暂停请求(值.requestId, false, 目标);
+        }
+      }
       return;
     }
     if (值.type === "goal/turnResponse" && typeof 值.requestId === "string") {

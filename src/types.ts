@@ -72,6 +72,7 @@ export type LarkMessageRouteKind =
   | "message"
   | "side_message"
   | "goal_message"
+  | "goal_update"
   | "steered_message"
   | "queued_message"
   | "thread_message"

@@ -149,7 +149,7 @@ describe("原生目标调用", () => {
     输出.end();
   });
 
-  it.each(["valid", "wrong-type", "wrong-thread", "wrong-generation", "missing-goal", "closed"])("更新目标关联响应并隔离未知写入 (%s)", async (场景) => {
+  it.each(["valid", "wrong-type", "wrong-thread", "wrong-generation", "wrong-objective", "missing-goal", "closed"])("更新目标关联响应并隔离未知写入 (%s)", async (场景) => {
     const 输出 = new PassThrough();
     const 输入 = new PassThrough();
     const 命令: Record<string, unknown>[] = [];
@@ -166,7 +166,7 @@ describe("原生目标调用", () => {
     const 更新 = 调用.更新目标("thread", "new", 1000);
     const requestId = 命令[1]!.requestId;
     expect(命令[1]).toMatchObject({ type: "goal/update", operationId, threadId: "thread", generation: "7", objective: "new" });
-    const goal = { threadId: "thread", objective: "new", status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2 };
+    const goal = { threadId: "thread", objective: 场景 === "wrong-objective" ? "old" : "new", status: "active", tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2 };
     if (场景 === "closed") 调用.关闭();
     else 调用.处理事件({ type: 场景 === "wrong-type" ? "goal/pauseResponse" : "goal/updateResponse", requestId, operationId,
       threadId: 场景 === "wrong-thread" ? "other" : "thread", generation: 场景 === "wrong-generation" ? "8" : "7",

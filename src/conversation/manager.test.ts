@@ -14565,7 +14565,8 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesProcessing).toHaveBeenCalledWith(["m2"], {
       conversationKey: "p2p_ou_guest",
       codexThreadId: "thread_1",
-      codexTurnId: "goal_1"
+      codexTurnId: "goal_1",
+      goalUpdateObjective: "calculate tau"
     });
     await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m2"]));
 
@@ -14583,6 +14584,97 @@ describe("ConversationManager", () => {
     goals[0]!.resolve({ ...completed("thread_1", "goal_1"), text: "aggregate text" });
     await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(2));
   });
+
+  it("acknowledges a verified Goal update even when the working card cannot be refreshed", async () => {
+    const { codex } = createDeferredGoalCodex();
+    const lark = createLarkResponder();
+    const { repository } = createRepository();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("goal_original", "/goal old"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    vi.mocked(lark.patchCard).mockRejectedValue(new LarkOpenApiError("rate limited", { status: 429, retryable: true }));
+
+    manager.submitIncoming(message("goal_update", "/goal new"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
+      "goal_update", "已确认目标更新。", { uuid: expect.stringMatching(UUID_PATTERN) }
+    ));
+    await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["goal_update"]));
+    expect(codex.runGoal).toHaveBeenCalledTimes(1);
+  });
+
+  it("holds queued work when a Goal update returns a stale objective", async () => {
+    const { codex, goals } = createDeferredGoalCodex();
+    const lark = createLarkResponder();
+    const { repository } = createRepository();
+    const manager = createManager({ repository, codex, lark, config: cardModeConfig() });
+    manager.submitIncoming(message("goal_original", "/goal old"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledTimes(1));
+    manager.submitIncoming(message("goal_queue", "/queue next"));
+    await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+    vi.mocked(codex.setThreadGoal!).mockResolvedValueOnce({
+      threadId: "thread_1", objective: "old", status: "active", tokenBudget: null,
+      tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 1
+    });
+
+    manager.submitIncoming(message("goal_update", "/goal new"));
+    await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith("goal_update", expect.stringContaining("目标更新结果未知")));
+    goals[0]!.resolve(completed("thread_1", "goal_1"));
+    expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalledWith(["goal_update"]);
+    expect(repository.markLarkMessagesFailed).not.toHaveBeenCalledWith(["goal_update"]);
+    expect(repository.listUnfinishedLarkMessages()).toContainEqual(expect.objectContaining({
+      larkMessageId: "goal_update", routeKind: "goal_update", status: "processing", text: "new"
+    }));
+    expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+    expect(codex.startTurn).not.toHaveBeenCalled();
+  });
+
+  it.each(["matched", "different", "unreadable", "other-conversation"] as const)(
+    "reconciles persisted Goal updates without launching a turn (%s)", async (scenario) => {
+      const record = larkMessageRecord({
+        larkMessageId: "goal_update", codexThreadId: "thread_1", routeKind: "goal_update", text: "new"
+      });
+      const { repository } = createRepository(undefined, {
+        larkMessages: [record],
+        codexThreads: [codexThreadRecord({
+          conversationKey: scenario === "other-conversation" ? "p2p_ou_other" : record.conversationKey
+        })]
+      });
+      const codex = createCodex({
+        getThreadGoal: vi.fn(async () => {
+          if (scenario === "unreadable") throw new Error("connection unavailable");
+          return { threadId: "thread_1", objective: scenario === "different" ? "old" : "new",
+            status: "active" as const, tokenBudget: null, tokensUsed: 0, timeUsedSeconds: 0, createdAt: 1, updatedAt: 2 };
+        })
+      });
+      const lark = createLarkResponder();
+      const manager = createManager({ repository, codex, lark });
+
+      if (scenario === "matched") {
+        vi.mocked(lark.replyText).mockRejectedValueOnce(new Error("receipt connection lost"));
+        await manager.recoverUnfinishedMessages();
+        expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalledWith(["goal_update"]);
+      }
+      await manager.recoverUnfinishedMessages();
+
+      expect(codex.resumeGoal).not.toHaveBeenCalled();
+      expect(codex.runGoal).not.toHaveBeenCalled();
+      expect(codex.startTurn).not.toHaveBeenCalled();
+      expect(codex.setThreadGoal).not.toHaveBeenCalled();
+      if (scenario === "matched") {
+        expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["goal_update"]);
+        expect(lark.replyText).toHaveBeenCalledWith("goal_update", "已确认目标更新。", { uuid: expect.stringMatching(UUID_PATTERN) });
+        expect(vi.mocked(lark.replyText).mock.calls[1]).toEqual(vi.mocked(lark.replyText).mock.calls[0]);
+      } else if (scenario === "different") {
+        expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["goal_update"]);
+        expect(lark.replyText).toHaveBeenCalledWith("goal_update", expect.stringContaining("无法确认"), { uuid: expect.stringMatching(UUID_PATTERN) });
+      } else {
+        expect(repository.markLarkMessagesCompleted).not.toHaveBeenCalledWith(["goal_update"]);
+        expect(repository.markLarkMessagesFailed).not.toHaveBeenCalledWith(["goal_update"]);
+        expect(lark.replyText).not.toHaveBeenCalled();
+        if (scenario === "other-conversation") expect(codex.getThreadGoal).not.toHaveBeenCalled();
+      }
+    }
+  );
 
   it("updates an active goal from any sender immediately even when messages are queued", async () => {
     const { codex } = createDeferredGoalCodex();
@@ -19951,6 +20043,10 @@ function createRepository(initial?: ConversationRecord, options: {
           existing.conversationKey = update.conversationKey ?? existing.conversationKey;
           existing.codexThreadId = update.codexThreadId ?? existing.codexThreadId;
           existing.codexTurnId = update.codexTurnId ?? existing.codexTurnId;
+          if (update.goalUpdateObjective !== undefined) {
+            existing.routeKind = "goal_update";
+            existing.text = update.goalUpdateObjective;
+          }
           existing.processingStartedAt = existing.processingStartedAt ?? now;
           existing.updatedAt = now;
         }

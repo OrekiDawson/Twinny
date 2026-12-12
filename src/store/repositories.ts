@@ -614,6 +614,8 @@ export class ConversationRepository {
     string | null,
     string | null,
     string | null,
+    string | null,
+    string | null,
     number,
     number,
     string
@@ -853,6 +855,7 @@ export class ConversationRepository {
           AND route_kind IN (
             'message',
             'goal_message',
+            'goal_update',
             'steered_message',
             'queued_message',
             'thread_message',
@@ -1061,7 +1064,7 @@ export class ConversationRepository {
           SELECT COUNT(*)
           FROM lark_messages
           WHERE thread_id = @codexThreadId
-            AND route_kind IN ('message', 'goal_message', 'steered_message', 'queued_message', 'thread_message', 'cron_message', 'side_message', 'doc_comment', 'doc_comment_reply_steer')
+            AND route_kind IN ('message', 'goal_message', 'goal_update', 'steered_message', 'queued_message', 'thread_message', 'cron_message', 'side_message', 'doc_comment', 'doc_comment_reply_steer')
         ) AS user_message_count,
         COUNT(*) AS turn_count,
         COALESCE(SUM(CASE
@@ -1093,7 +1096,7 @@ export class ConversationRepository {
           SELECT COUNT(*)
           FROM lark_messages
           WHERE conversation_key = @conversationKey
-            AND route_kind IN ('message', 'goal_message', 'steered_message', 'queued_message', 'thread_message', 'cron_message', 'side_message', 'doc_comment', 'doc_comment_reply_steer')
+            AND route_kind IN ('message', 'goal_message', 'goal_update', 'steered_message', 'queued_message', 'thread_message', 'cron_message', 'side_message', 'doc_comment', 'doc_comment_reply_steer')
         ) AS user_message_count,
         (
           SELECT COALESCE(SUM(input_tokens), 0)
@@ -1306,6 +1309,8 @@ export class ConversationRepository {
           conversation_key = COALESCE(?, conversation_key),
           thread_id = COALESCE(?, thread_id),
           codex_turn_id = COALESCE(?, codex_turn_id),
+          route_kind = COALESCE(?, route_kind),
+          text = COALESCE(?, text),
           processing_started_at = COALESCE(processing_started_at, ?),
           updated_at = ?
       WHERE lark_message_id = ?
@@ -1723,6 +1728,7 @@ export class ConversationRepository {
             AND route_kind IN (
               'message',
               'goal_message',
+              'goal_update',
               'steered_message',
               'queued_message',
               'thread_message',
@@ -2141,21 +2147,29 @@ export class ConversationRepository {
 
   markLarkMessagesProcessing(
     larkMessageIds: string[],
-    update: { conversationKey?: string; codexThreadId?: string; codexTurnId?: string } = {}
+    update: { conversationKey?: string; codexThreadId?: string; codexTurnId?: string; goalUpdateObjective?: string } = {}
   ): void {
     validateLarkMessageIds(larkMessageIds);
     validateLarkMessageBindingUpdate(update);
+    if (update.goalUpdateObjective !== undefined) {
+      assertNonEmpty(update.goalUpdateObjective, "goalUpdateObjective");
+    }
     const now = this.now();
     const mark = this.db.transaction(() => {
       for (const messageId of larkMessageIds) {
-        this.updateLarkMessageProcessingStatement.run(
+        const result = this.updateLarkMessageProcessingStatement.run(
           update.conversationKey ?? null,
           update.codexThreadId ?? null,
           update.codexTurnId ?? null,
+          update.goalUpdateObjective !== undefined ? "goal_update" : null,
+          update.goalUpdateObjective ?? null,
           now,
           now,
           messageId
         );
+        if (update.goalUpdateObjective !== undefined && result.changes !== 1) {
+          throw new TwinnyError("Goal update message was not saved", "LARK_GOAL_UPDATE_NOT_SAVED");
+        }
       }
     });
     mark();
@@ -2229,7 +2243,7 @@ export class ConversationRepository {
         WHERE m.thread_id = ? AND COALESCE(m.processing_started_at, m.received_at) <= ?
           AND m.codex_turn_id IS NOT NULL AND m.lark_user_id != ?
           AND m.lark_user_id != 'MISSING_BOT_OPENID'
-          AND m.route_kind IN ('message', 'queued_message', 'goal_message', 'side_message', 'doc_comment')
+          AND m.route_kind IN ('message', 'queued_message', 'goal_message', 'goal_update', 'side_message', 'doc_comment')
           AND COALESCE(json_extract(CASE WHEN json_valid(m.raw_event_json) THEN m.raw_event_json ELSE '{}' END, '$.sender.sender_type'),
                        json_extract(CASE WHEN json_valid(m.raw_event_json) THEN m.raw_event_json ELSE '{}' END, '$.event.sender.sender_type')) = 'user'
           AND m.event_id NOT LIKE 'thread_reply:dynamic_new_thread:%'
@@ -2784,6 +2798,7 @@ function assertValidRouteKind(routeKind: LarkMessageRouteKind): void {
     routeKind !== "doc_comment_reply_steer" &&
     routeKind !== "side_message" &&
     routeKind !== "goal_message" &&
+    routeKind !== "goal_update" &&
     routeKind !== "control_message" &&
     routeKind !== "card_action" &&
     routeKind !== "menu_action"

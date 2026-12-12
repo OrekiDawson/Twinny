@@ -881,10 +881,13 @@ describe("ConversationRepository", () => {
     repo.markLarkMessagesProcessing(["om_1"], {
       conversationKey: "p2p_ou_456",
       codexThreadId: "thread-1",
-      codexTurnId: "turn-1"
+      codexTurnId: "turn-1",
+      goalUpdateObjective: "replacement objective"
     });
     expect(repo.getLarkMessageById("om_1")).toMatchObject({
       status: "processing",
+      routeKind: "goal_update",
+      text: "replacement objective",
       codexThreadId: "thread-1",
       codexTurnId: "turn-1",
       processingStartedAt: 1400,

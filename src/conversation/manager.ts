@@ -490,7 +490,7 @@ export interface ConversationRepository extends TriggerIdentityRepository {
   }): Promise<LarkMessageRecord | undefined> | LarkMessageRecord | undefined;
   markLarkMessagesProcessing(
     larkMessageIds: string[],
-    update?: { conversationKey?: string; codexThreadId?: string; codexTurnId?: string }
+    update?: { conversationKey?: string; codexThreadId?: string; codexTurnId?: string; goalUpdateObjective?: string }
   ): Promise<void> | void;
   markLarkMessagesSteered(
     larkMessageIds: string[],
@@ -2187,6 +2187,10 @@ export class ConversationManager {
         }
       }
       const state = this.getState(context.stateKey);
+      if (record.routeKind === "goal_update") {
+        await state.controlQueue.enqueue(() => this.recoverGoalUpdateReceipt(record, context));
+        continue;
+      }
       recoverableStates.set(context.stateKey, { state, context });
       const message = await this.toRecoveredPendingMessage(record, context).catch(async (error: unknown) => {
         this.log.warn(
@@ -5538,11 +5542,20 @@ export class ConversationManager {
       return;
     }
 
-    await this.markMessagesProcessingBestEffort([message.messageId], {
-      conversationKey: active.conversationKey,
-      codexThreadId: active.threadId,
-      codexTurnId: active.turnId
-    });
+    try {
+      // 恢复时只核对这条替换指令的回执，不把它当作模型任务再次派发。
+      await this.options.repository.markLarkMessagesProcessing([message.messageId], {
+        conversationKey: active.conversationKey,
+        codexThreadId: active.threadId,
+        codexTurnId: active.turnId,
+        goalUpdateObjective: content
+      });
+    } catch (error) {
+      this.log.warn({ error, messageId: message.messageId }, "failed to save Goal update before dispatch");
+      await this.replyControlBestEffort(message.messageId, "无法保存本次目标更新。请重试。");
+      await this.markMessagesFailedBestEffort([message.messageId]);
+      return;
+    }
 
     let goal: ThreadGoal;
     try {
@@ -5551,18 +5564,33 @@ export class ConversationManager {
         threadId: active.threadId,
         objective: content
       });
+      if (!isThreadGoal(goal) || goal.threadId !== active.threadId || goal.objective !== content) {
+        throw new TwinnyError("无法核对目标更新回执", "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN");
+      }
     } catch (error) {
       this.log.warn(
         { error, threadId: active.threadId, messageId: message.messageId },
         "failed to update active goal objective"
       );
+      if (goalActionForError(error) === "holdQueue") {
+        const 提示 = "目标更新结果未知，任务和队列已保留，须核对后再继续。";
+        if (state.active === active && !active.cancelRequested) {
+          active.stopPending = true;
+          active.recoveryGoalHoldReason = 提示;
+          this.stopAgentCardTimer(active);
+        }
+        await this.replyControlBestEffort(message.messageId, 提示);
+        return;
+      }
       await this.replyErrorBestEffort(message.messageId, error);
       await this.markMessagesFailedBestEffort([message.messageId]);
       return;
     }
 
     if (state.active !== active || active.cancelRequested || active.kind !== "goal" || !active.goal) {
-      await this.markMessagesCompletedBestEffort([message.messageId]);
+      if (await this.replyGoalUpdateReceiptBestEffort(message.messageId, goal.threadId)) {
+        await this.markMessagesCompletedBestEffort([message.messageId]);
+      }
       return;
     }
 
@@ -5577,23 +5605,59 @@ export class ConversationManager {
       text: formatUserCardMessage("已更新目标", displayContent)
     });
 
-    if (active.card && !active.card.fallbackPlain) {
+    const card = active.card;
+    let 卡片已确认 = false;
+    if (card && !card.fallbackPlain) {
       try {
-        if (active.card.messageId) {
-          await this.patchAgentCardBestEffort(state, active, "working");
-        } else {
-          await this.createAgentCardBestEffort(state, active);
-        }
+        卡片已确认 = card.messageId
+          ? await this.patchAgentCardBestEffort(state, active, "working")
+          : (await this.createAgentCardBestEffort(state, active)) && !!card.messageId;
       } catch (error) {
         this.log.warn(
           { error, threadId: active.threadId, messageId: message.messageId },
           "failed to refresh agent card after updating goal objective"
         );
-        active.card.fallbackPlain = true;
+        card.fallbackPlain = true;
         this.stopAgentCardTimer(active);
       }
     }
-    await this.markMessagesCompletedBestEffort([message.messageId]);
+    if (卡片已确认 || await this.replyGoalUpdateReceiptBestEffort(message.messageId, goal.threadId)) {
+      await this.markMessagesCompletedBestEffort([message.messageId]);
+    }
+  }
+
+  private async replyGoalUpdateReceiptBestEffort(messageId: string, threadId: string, confirmed = true): Promise<boolean> {
+    if (messageId.startsWith("twinny-silent-cron:")) return true;
+    const text = confirmed ? "已确认目标更新。" : "当前目标与这条指令不一致，无法确认当时的更新结果。";
+    const kind = confirmed ? "twinny-goal-update-receipt" : "twinny-goal-update-reconcile";
+    try {
+      await this.options.lark.replyText(messageId, text, { uuid: createLarkUuid(kind, threadId, messageId) });
+      return true;
+    } catch (error) {
+      this.log.warn({ error, messageId, threadId }, "failed to deliver Goal update receipt");
+      return false;
+    }
+  }
+
+  private async recoverGoalUpdateReceipt(record: LarkMessageRecord, context: MessageContext): Promise<void> {
+    const { larkMessageId: messageId, codexThreadId: threadId } = record;
+    if (!messageId || !threadId || !this.options.codex.getThreadGoal) return;
+    try {
+      const thread = await this.options.repository.getCodexThreadById(threadId);
+      if (!thread || thread.conversationKey !== context.conversationKey || thread.larkThreadId !== record.larkThreadId) return;
+      const goal = await this.options.codex.getThreadGoal({ profile: thread.profile, threadId });
+      if (goal !== null && (!isThreadGoal(goal) || goal.threadId !== threadId)) return;
+      if (goal?.objective === record.text) {
+        await this.refreshThreadGoalStatusBestEffort(goal);
+        if (await this.replyGoalUpdateReceiptBestEffort(messageId, threadId)) {
+          await this.markMessagesCompletedBestEffort([messageId]);
+        }
+      } else if (await this.replyGoalUpdateReceiptBestEffort(messageId, threadId, false)) {
+        await this.markMessagesFailedBestEffort([messageId]);
+      }
+    } catch (error) {
+      this.log.warn({ error, threadId, messageId }, "Goal update receipt remains unconfirmed");
+    }
   }
 
   private async handleSideCommand(
@@ -17010,6 +17074,7 @@ function goalActionForError(error: unknown): string | null {
   for (let depth = 0; depth < 4 && current && typeof current === "object"; depth += 1) {
     const value = current as { action?: unknown; cause?: unknown };
     if (value.action === "holdQueue" || value.action === "retainTask") return value.action;
+    if (errorCodeForTelemetry(current) === "CODEX_THREAD_GOAL_OUTCOME_UNKNOWN") return "holdQueue";
     current = value.cause;
   }
   return null;
