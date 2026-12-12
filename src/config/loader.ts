@@ -147,7 +147,7 @@ const rawConfigSchema = z
       })
       .strict()
       .optional(),
-    profiles: z.record(rawProfileSchema).optional()
+    profiles: z.record(z.string(), rawProfileSchema).optional()
   })
   .strict();
 
@@ -305,7 +305,7 @@ export async function readConfigStatus(options: LoadConfigOptions = {}): Promise
   }
 
   const larkCliProfile = await readLarkCliProfileConfig(paths.larkCliProfileFile);
-  const parsedConfig = parseTwinnyConfigFile(rawToml, { ...options, home });
+  const parsedConfig = parseTwinnyConfigFile(rawToml);
   const config = createRuntimeConfig(parsedConfig, {
     home,
     auth: auth ?? emptyAuthFile(),
@@ -327,7 +327,7 @@ export async function readConfigStatus(options: LoadConfigOptions = {}): Promise
 
 export function parseTwinnyConfig(rawToml: string, options: LoadConfigOptions = {}): TwinnyConfig {
   const home = path.resolve(expandHomePath(options.home ?? resolveTwinnyHome(options), options.homeDir));
-  return createRuntimeConfig(parseTwinnyConfigFile(rawToml, { ...options, home }), {
+  return createRuntimeConfig(parseTwinnyConfigFile(rawToml), {
     home,
     auth: emptyAuthFile(),
     homeIdentity: createTwinnyHomeIdentity("0".repeat(32)),
@@ -486,8 +486,7 @@ export function validateTwinnyConfig(config: TwinnyConfig): string[] {
   return issues;
 }
 
-function parseTwinnyConfigFile(rawToml: string, options: LoadConfigOptions): z.infer<typeof rawConfigSchema> {
-  void options;
+function parseTwinnyConfigFile(rawToml: string): z.infer<typeof rawConfigSchema> {
   return rawConfigSchema.parse(parse(rawToml));
 }
 

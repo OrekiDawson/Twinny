@@ -25,7 +25,7 @@
     "src/config/bootstrap.ts": "85035ec603b7cf60f33de0e2376cc7008747d1e0bcbb3394fc432bcb2270c815",
     "src/config/index.ts": "8c9b07944b6364e44206eca1a82f93840ab8f544f2313dbbde6c53b14e486649",
     "src/config/loader.test.ts": "39a68229a059172b1977ea613c39144fe9e292149923fa94cd3e4249b1766dec",
-    "src/config/loader.ts": "e39e60173129de7ddb82d5a7dafcb305ca97dc2e6dddd847e17fd10095d060e9",
+    "src/config/loader.ts": "4d1e46ab68d9712190cc0d87f520ddf9b0bbd6d73fdda99dd6b95471784cf672",
     "src/config/paths.ts": "aad5e27c047a644abd830968148106fa37ef6e8607eae0f1113776c50a9c64cd",
     "src/config/secrets.ts": "e3d1e3ec9ff5fd931f799241898ffff14b33c27426eb6aceeffc75a12da18760",
     "src/conversation/queue.ts": "69b02659f9a23fc5f7180f95aec340004a7ed04570e24df2af532ac877d96976",
