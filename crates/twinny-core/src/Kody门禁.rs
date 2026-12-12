@@ -201,6 +201,78 @@ fn 问题(正文: &str) -> Option<(&str, &'static str)> {
     Some((标题, 严重度))
 }
 
+fn 汇总意见(
+    行内: &[Value],
+    审查: &[Value],
+    普通: &[Value],
+    线程: &BTreeMap<String, bool>,
+) -> Vec<Value> {
+    let mut 问题集 = BTreeMap::<(_, _, _, _, Option<u64>), Value>::new();
+    for (类别, 列表) in [("inline", 行内), ("review", 审查), ("comment", 普通)] {
+        for 条目 in 列表.iter().filter(|项| 官方审查机器人(项)) {
+            let Some((标题, 严重度)) = 条目["body"].as_str().and_then(问题) else {
+                continue;
+            };
+            let 提交 = if 类别 == "inline" {
+                条目["original_commit_id"]
+                    .as_str()
+                    .or_else(|| 条目["commit_id"].as_str())
+            } else {
+                条目["commit_id"].as_str()
+            };
+            let 行号 = 条目["original_line"]
+                .as_u64()
+                .or_else(|| 条目["line"].as_u64());
+            let 已解决 = 类别 == "inline"
+                && 条目["node_id"]
+                    .as_str()
+                    .is_some_and(|id| 线程.get(id) == Some(&true));
+            let 新项 = json!({"title":标题,"severity":严重度,"source":类别,"url":条目["html_url"],
+                "headSha":提交,"resolution":if 已解决 {"resolved"} else {"unresolved"}});
+            if 类别 == "comment" {
+                let mut 同名 = 问题集
+                    .iter_mut()
+                    .filter(|((名称, _, _, _, 根评论), _)| *名称 == 标题 && 根评论.is_none());
+                if let Some((_, 对应)) = 同名.next()
+                    && 同名.next().is_none()
+                {
+                    if 对应.get("rootCommentUrl").is_none() {
+                        对应["rootCommentUrl"] = 新项["url"].clone();
+                        对应["rootComments"] = json!([]);
+                    }
+                    if let Some(根评论) = 对应["rootComments"].as_array_mut() {
+                        根评论.push(json!({"url":新项["url"],"severity":严重度}));
+                    }
+                    // Resolving a GitHub thread does not resolve the separate root comment.
+                    对应["rootCommentUnverified"] = json!(true);
+                    continue;
+                }
+            }
+            // Preserve distinct findings when GitHub carries an old comment onto a new HEAD.
+            let 键 = (
+                标题,
+                条目["path"].as_str().unwrap_or(""),
+                提交,
+                行号,
+                if 类别 == "comment" {
+                    条目["id"].as_u64()
+                } else {
+                    None
+                },
+            );
+            问题集
+                .entry(键)
+                .and_modify(|已有: &mut Value| {
+                    if 已有["resolution"] == "resolved" && 新项["resolution"] == "unresolved" {
+                        *已有 = 新项.clone();
+                    }
+                })
+                .or_insert(新项);
+        }
+    }
+    问题集.into_values().collect()
+}
+
 async fn 审查线程(
     gh: &Path,
     目录: &Path,
@@ -328,45 +400,7 @@ async fn 核对完整(
     {
         return Err("changed_diff");
     }
-    let mut 问题集 = BTreeMap::<(String, String), Value>::new();
-    for (类别, 列表) in [("inline", &行内), ("review", &审查), ("comment", &普通)] {
-        for 条目 in 列表.iter().filter(|项| 官方审查机器人(项)) {
-            let Some((标题, 严重度)) = 条目["body"].as_str().and_then(问题) else {
-                continue;
-            };
-            let 键 = (
-                标题.to_owned(),
-                条目["path"].as_str().unwrap_or("").to_owned(),
-            );
-            let 已解决 = 类别 == "inline"
-                && 条目["node_id"]
-                    .as_str()
-                    .is_some_and(|id| 线程.get(id) == Some(&true));
-            let 新项 = json!({"title":标题,"severity":严重度,"source":类别,"url":条目["html_url"],
-                "headSha":条目["commit_id"],"resolution":if 已解决 {"resolved"} else {"unresolved"}});
-            if 类别 == "comment" {
-                let mut 同名 = 问题集.iter_mut().filter(|((名称, _), _)| 名称 == 标题);
-                if let Some((_, 对应)) = 同名.next()
-                    && 同名.next().is_none()
-                {
-                    对应["rootCommentUrl"] = 新项["url"].clone();
-                    // Resolving a GitHub thread does not resolve the separate root comment.
-                    对应["rootCommentUnverified"] = json!(true);
-                    对应["severity"] = json!(严重度);
-                    continue;
-                }
-            }
-            问题集
-                .entry(键)
-                .and_modify(|已有: &mut Value| {
-                    if 已有["resolution"] == "resolved" && 新项["resolution"] == "unresolved" {
-                        *已有 = 新项.clone();
-                    }
-                })
-                .or_insert(新项);
-        }
-    }
-    let 意见: Vec<_> = 问题集.into_values().collect();
+    let 意见 = 汇总意见(&行内, &审查, &普通, &线程);
     let 门禁 = 最新审查门禁(&检查, &状态, 头)?;
     let 门禁状态 = 门禁.map(门禁证据::状态);
     let (轮次, 轮次缺失原因) = match 轮次 {
@@ -513,5 +547,54 @@ mod tests {
             ),
             Some(("问题", "high"))
         );
+    }
+
+    #[test]
+    fn 同名意见保留原始提交及各轮证据() {
+        let 行内项 = |提交, 行号, 节点, 标题: &str| {
+            json!({
+                "body": format!("<!-- kody-codereview -->\n**{标题}**"),
+                "path": "src/check.rs", "original_commit_id": 提交, "commit_id": "new",
+                "original_line": 行号, "node_id": 节点, "html_url": 节点,
+                "user": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}
+            })
+        };
+        let 根评论 = |编号, 链接, 标题: &str| {
+            json!({
+                "body": format!("![high](severity_level-high-x)\n**{标题}**\n<!-- kody-codereview -->"),
+                "id": 编号, "html_url": 链接,
+                "user": {"id": BOT_ID, "login": BOT_LOGIN, "type": "Bot"}
+            })
+        };
+        let 证据 = 汇总意见(
+            &[
+                行内项("old", 17, "old-thread", "同名意见"),
+                行内项("new", 17, "new-thread", "同名意见"),
+                行内项("new", 32, "second-thread", "同名意见"),
+                行内项("new", 54, "unique-thread", "独立意见"),
+            ],
+            &[],
+            &[
+                根评论(1, "first", "同名意见"),
+                根评论(2, "second", "同名意见"),
+                根评论(3, "third", "独立意见"),
+                根评论(4, "fourth", "独立意见"),
+            ],
+            &BTreeMap::from([("old-thread".into(), true), ("unique-thread".into(), true)]),
+        );
+        assert_eq!(证据.len(), 6);
+        let 旧意见 = 证据.iter().find(|项| 项["url"] == "old-thread").unwrap();
+        assert_eq!(旧意见["headSha"], "old");
+        assert_eq!(旧意见["resolution"], "resolved");
+        assert_eq!(
+            证据
+                .iter()
+                .filter(|项| 项["title"] == "同名意见" && 项["headSha"] == "new")
+                .count(),
+            2
+        );
+        let 独立意见 = 证据.iter().find(|项| 项["url"] == "unique-thread").unwrap();
+        assert_eq!(独立意见["rootCommentUnverified"], true);
+        assert_eq!(独立意见["rootComments"][1]["url"], "fourth");
     }
 }
