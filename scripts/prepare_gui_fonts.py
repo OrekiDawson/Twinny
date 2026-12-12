@@ -122,6 +122,8 @@ def 下载校验后的字体(url, 目标路径, 锁定字节数, 预期摘要):
                     raise
                 return
             except (URLError, TimeoutError, ValueError, IncompleteRead) as error:
+                if isinstance(error, HTTPError):
+                    error.close()
                 if isinstance(error, HTTPError) and error.code == 416:
                     partial.seek(0)
                     partial.truncate()
