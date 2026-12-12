@@ -1,4 +1,4 @@
-use tauri::{PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 pub fn 居中显示(window: &WebviewWindow, parent: Option<&WebviewWindow>) -> tauri::Result<()> {
     if !系统管理定位()
@@ -9,7 +9,9 @@ pub fn 居中显示(window: &WebviewWindow, parent: Option<&WebviewWindow>) -> t
             .and_then(|parent| parent.current_monitor().ok().flatten())
             .or_else(|| window.current_monitor().ok().flatten())
             .or_else(|| window.primary_monitor().ok().flatten());
-        if let (Some(monitor), Ok(尺寸)) = (monitor, window.outer_size()) {
+        if let Some(monitor) = monitor
+            && let Some(尺寸) = 定位尺寸(window, monitor.scale_factor())
+        {
             let work = monitor.work_area();
             let parent_rect = parent.and_then(|parent| {
                 let top = parent.outer_position().ok()?;
@@ -22,6 +24,26 @@ pub fn 居中显示(window: &WebviewWindow, parent: Option<&WebviewWindow>) -> t
     }
     window.show()?;
     Ok(())
+}
+
+fn 定位尺寸(window: &WebviewWindow, 显示器缩放: f64) -> Option<PhysicalSize<u32>> {
+    let 有效 = |尺寸: &PhysicalSize<u32>| 尺寸.width > 1 && 尺寸.height > 1;
+    window
+        .outer_size()
+        .ok()
+        .filter(有效)
+        .or_else(|| window.inner_size().ok().filter(有效))
+        .or_else(|| {
+            // GTK 在窗口首次显示前可能只报告 1×1，此时用已声明的初始尺寸。
+            let 初始配置 = window
+                .config()
+                .app
+                .windows
+                .iter()
+                .find(|配置| 配置.label == window.label())?;
+            Some(LogicalSize::new(初始配置.width, 初始配置.height).to_physical(显示器缩放))
+                .filter(有效)
+        })
 }
 
 fn 系统管理定位() -> bool {
