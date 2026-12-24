@@ -1,3 +1,5 @@
+> **Status: Superseded by [DSH Go](https://github.com/ccch1mneyyy/dsh-Go) as of 2026-12-24.** Active development has ended. Source and history are retained; the following describes the historical project, not an active roadmap.
+
 <div align="center">
 
 <img src="./configs/logo.png" alt="Twinny" width="120">
