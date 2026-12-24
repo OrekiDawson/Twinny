@@ -1,3 +1,5 @@
+> **项目状态：Superseded（已被 DSH Go 替代），2026-12-24 起停止主动开发。** 推荐使用 [DSH Go](https://github.com/ccch1mneyyy/dsh-Go)。本仓库保留源码与历史，以下内容为历史开发记录，不代表仍在推进的路线图。
+
 <div align="center">
 
 <img src="./configs/logo.png" alt="Twinny" width="120">
