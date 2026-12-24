@@ -4,6 +4,7 @@ import path from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi, type Mock } from "vitest";
 import { TwinnyError } from "../errors.js";
+import { 打开飞书附件授权, type 原生附件 } from "../codex/原生桥接传输.js";
 import { measureLarkCard, SIDE_FOLLOWUP_INPUT_FORM_NAME, type LarkCardElement } from "../lark/cards.js";
 import type { LarkFeatureCheckResult } from "../lark/feature-config.js";
 import { LarkMessageUnavailableError } from "../lark/messages.js";
@@ -29,7 +30,7 @@ import {
   ConversationManager,
   type CodexBridge,
   type ConversationRepository,
-  type LarkFileDownloader,
+  type LarkFileDownloader as 生产附件端口,
   type LarkDocCommentClient,
   type LarkDocCommentSnapshot,
   type LarkDocResolver,
@@ -9915,12 +9916,13 @@ describe("ConversationManager", () => {
     }
   });
 
-  it("renders a continued side session as finished from final_answer while the follow-up turn stays open", async () => {
-    const workspace = "/tmp/twinny/workspaces/p2p_ou_guest";
+  it("renders a continued side session as finished from final_answer while the follow-up turn stays open", async ({ onTestFinished }) => {
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-side-report-"));
+    const workspace = path.join(workspaceRoot, "p2p_ou_guest");
     fs.mkdirSync(workspace, { recursive: true });
     const filePath = path.join(workspace, "side-report.txt");
     fs.writeFileSync(filePath, "side report");
-    const { repository } = createRepository(conversationRecord());
+    const { repository } = createRepository(conversationRecord({ workspace }));
     const { codex, turns } = createDeferredCodex();
     vi.mocked(codex.forkThread).mockResolvedValue({ threadId: "thread_1_side" });
     const lark = createLarkResponder();
@@ -9928,7 +9930,17 @@ describe("ConversationManager", () => {
       downloadMessageResource: vi.fn(),
       uploadFile: vi.fn(async () => ({ fileKey: "file_side_report" }))
     };
-    const manager = createManager({ repository, codex, lark, larkFiles, config: cardModeConfig() });
+    const 配置 = cardModeConfig();
+    const 配置域 = path.join(workspaceRoot, "guest-home");
+    fs.mkdirSync(配置域);
+    配置.profiles = { ...配置.profiles, guest: { ...配置.profiles.guest, codexHome: 配置域 } };
+    const manager = createManager({ repository, codex, lark, larkFiles, workspaceRoot, config: 配置 });
+    onTestFinished(async () => {
+      turns[0]?.resolve(completed("thread_1_side", "turn_1"));
+      turns[1]?.resolve(completed("thread_1_side", "turn_2"));
+      await manager.shutdown();
+      fs.rmSync(workspaceRoot, { recursive: true, force: true });
+    });
 
     manager.submitIncoming(message("m_side", "/side inspect"));
     await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(1));
@@ -9955,11 +9967,11 @@ describe("ConversationManager", () => {
         inputValue: "second question",
         raw: { event_id: "event_side_question" }
       });
-      for (let index = 0; index < 10 && vi.mocked(codex.startTurn).mock.calls.length < 2; index += 1) {
-        await Promise.resolve();
-        await vi.advanceTimersByTimeAsync(0);
-      }
-      expect(codex.startTurn).toHaveBeenCalledTimes(2);
+      // 原生附件授权完成后才派发追问；其进程通信不由虚拟时钟推进。
+      await vi.waitFor(() => expect(codex.startTurn).toHaveBeenCalledTimes(2), {
+        timeout: 5_000,
+        interval: 10
+      });
 
       const sidePatchJson = () => vi.mocked(lark.patchCard).mock.calls
         .filter(([messageId]) => messageId === "card_m_side_1")
@@ -10008,8 +10020,10 @@ describe("ConversationManager", () => {
       expect(patchesAfterFinalAnswer.at(-1)).toContain("follow-up working output");
       expect(patchesAfterFinalAnswer.at(-1)).toContain("[收到追问] second question");
       expect(patchesAfterFinalAnswer.at(-1)).not.toContain("fallback final");
+      expect(patchesAfterFinalAnswer.at(-1)).not.toContain("发送图片/视频/附件失败");
       expect(larkFiles.uploadFile).toHaveBeenCalledWith({
         filePath,
+        body: expect.any(Buffer),
         fileName: "side-report.txt",
         fileType: "stream",
         contentType: "text/plain"
@@ -10045,12 +10059,14 @@ describe("ConversationManager", () => {
           tokenUsageJson: JSON.stringify(rawUsage)
         })
       );
-      await waitForExpect(() => {
+      // 用量卡更新是独立派发的；等它可见后再检查计时器是否多发卡片。
+      await vi.waitFor(() => {
         const latestPatch = sidePatchJson().at(-1) ?? "";
         expect(latestPatch).toContain("已完成");
         expect(latestPatch).toContain("second final answer");
+        expect(latestPatch).toContain("↑ 28 (14% Cached) ↓ 7");
         expect(latestPatch).not.toContain("工作中...");
-      });
+      }, { timeout: 5_000, interval: 10 });
 
       const patchCountBeforePostFinalTimer = sidePatchJson().length;
       await vi.advanceTimersByTimeAsync(10_000);
@@ -13034,7 +13050,10 @@ describe("ConversationManager", () => {
     };
     const manager = createManager({ repository, codex, lark, larkFiles, workspaceRoot, config: cardModeConfig() });
     manager.submitIncoming(message("m1", "first"));
-    await waitForExpect(() => expect(reply).toHaveBeenCalledTimes(1));
+    await waitForExpect(() => {
+      expect(reply).toHaveBeenCalledTimes(1);
+      expect(turns).toHaveLength(1);
+    });
     for (let index = 0; index < 26; index++) {
       await turns[0]!.params.onAgentMessage?.({ id: `history-${index}`, text: `history-${index}-${"h".repeat(1400)}`, phase: "commentary" });
     }
@@ -15530,7 +15549,15 @@ describe("ConversationManager", () => {
   });
 
   it("shows imageGeneration placeholders and appends generated images to final cards", async () => {
-    const generatedPath = path.join(os.tmpdir(), "twinny-generated-image.png");
+    const workspaceRoot = fs.mkdtempSync(path.join(os.tmpdir(), "twinny-generated-images-"));
+    const codexHome = path.join(workspaceRoot, "guest-home");
+    fs.mkdirSync(path.join(workspaceRoot, "p2p_ou_guest"));
+    const generatedPath = path.join(codexHome, "generated_images", "twinny-generated-image.png");
+    const outsidePath = path.join(workspaceRoot, "host-home", "generated_images", "private.png");
+    for (const 文件 of [generatedPath, outsidePath]) {
+      fs.mkdirSync(path.dirname(文件), { recursive: true });
+      fs.writeFileSync(文件, 文件 === generatedPath ? "generated" : "private");
+    }
     const generatedImage = {
       id: "ig_1",
       status: "completed",
@@ -15545,7 +15572,7 @@ describe("ConversationManager", () => {
           turnId: "turn_1",
           text: "",
           status: "completed" as const,
-          generatedImages: [generatedImage]
+          generatedImages: [generatedImage, { ...generatedImage, id: "outside", savedPath: outsidePath }]
         };
       })
     });
@@ -15554,7 +15581,9 @@ describe("ConversationManager", () => {
       downloadMessageResource: vi.fn(),
       uploadImage: vi.fn(async () => ({ imageKey: "img_generated" }))
     };
-    const manager = createManager({ codex, lark, larkFiles, config: cardModeConfig() });
+    const 配置 = cardModeConfig();
+    配置.profiles = { ...配置.profiles, guest: { ...配置.profiles.guest, codexHome } };
+    const manager = createManager({ codex, lark, larkFiles, workspaceRoot, config: 配置 });
 
     manager.submitIncoming(message("m1", "first"));
     await waitForExpect(() =>
@@ -15572,13 +15601,15 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: generatedPath,
+      body: Buffer.from("generated"),
       fileName: "twinny-generated-image.png",
       contentType: "image/png"
     });
-    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${generatedPath}`);
+    expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`[已生成图片] ${generatedPath}`);
+    expect(serialized).toContain(`[已生成图片] ${JSON.stringify(generatedPath).slice(1, -1)}`);
     expect(serialized).toContain("img_generated");
   });
 
@@ -15639,6 +15670,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).toHaveBeenCalledTimes(1);
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: explicitPath,
+      body: Buffer.from("png"),
       fileName: "explicit.png",
       contentType: "image/png"
     });
@@ -15695,6 +15727,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -15757,7 +15790,7 @@ describe("ConversationManager", () => {
     expect(larkFiles.uploadImage).not.toHaveBeenCalled();
     const finalCard = vi.mocked(lark.replyCard).mock.calls.at(-1)![1] as Record<string, unknown>;
     const serialized = JSON.stringify(finalCard);
-    expect(serialized).toContain(`文件 ${outsideImage} 不在工作区内，无法显示图片`);
+    expect(serialized).toContain(`文件 ${JSON.stringify(outsideImage).slice(1, -1)} 不在工作区内，无法显示图片`);
     expect(serialized).toContain(`无法显示远端图片: ${remoteImage}`);
     expect(serialized).not.toContain(`![outside](${outsideImage})`);
     expect(serialized).not.toContain(`![remote](${remoteImage})`);
@@ -17449,6 +17482,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "result.png",
       contentType: "image/png"
     });
@@ -17490,6 +17524,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).toHaveBeenCalledWith({
       filePath: imagePath,
+      body: Buffer.from("png"),
       fileName: "auth.png",
       contentType: "image/png"
     });
@@ -17642,6 +17677,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadFile).toHaveBeenCalledWith({
       filePath,
+      body: Buffer.from("report"),
       fileName: "report.txt",
       fileType: "stream",
       contentType: "text/plain"
@@ -17678,7 +17714,7 @@ describe("ConversationManager", () => {
 
     expect(larkFiles.uploadImage).not.toHaveBeenCalled();
     expect(lark.replyPost).toHaveBeenCalledWith("m1", [
-      [{ tag: "md", text: "❌ 发送图片/视频/附件失败：真实文件不在 workspace 内" }]
+      [{ tag: "md", text: expect.stringContaining("发送图片/视频/附件失败") }]
     ]);
   });
 
@@ -17879,7 +17915,14 @@ describe("ConversationManager", () => {
     });
   });
 
-  it("recovers processing messages with active persisted goal state by resuming the goal", async () => {
+  it.each([
+    [null, []],
+    ["/stop", []],
+    ["/stop all", []],
+    ["/stop all", ["interrupted"]],
+    ["/stop all", ["interrupted", "completed"]],
+    ["/stop all", ["completed", "interrupted"]]
+  ] as const)("恢复已持久化的 Goal 时校验授权等待期间的取消（%s，临时轮次终态 %j）", async (停止命令, 临时轮次终态) => {
     const row = conversationRecord({ codexThreadId: "thread_recovered" });
     const record = larkMessageRecord({
       larkMessageId: "m_goal",
@@ -17902,13 +17945,34 @@ describe("ConversationManager", () => {
         })
       ]
     });
+    const 句柄 = { 发送: vi.fn(), 关闭: vi.fn() };
+    const 待授权 = deferred<typeof 句柄>();
+    const 授权 = vi.fn(async () => 句柄).mockImplementationOnce(() => 待授权.promise);
+    const 临时轮次 = 临时轮次终态.map(() => deferred<CodexTurnResult>());
+    const 临时会话编号 = new Map<string, number>();
     const codex = createCodex({
-      resumeGoal: vi.fn(async () => {
+      forkThread: vi.fn(async ({ threadId: 线程 }) => {
+        const 编号 = 临时会话编号.size;
+        const threadId = `${线程}_fork_${编号}`;
+        临时会话编号.set(threadId, 编号);
+        return { threadId };
+      }),
+      startTurn: vi.fn(async ({ threadId: 线程, onTurnStarted: 轮次开始 }) => {
+        await 轮次开始?.("side_or_next_turn");
+        const 编号 = 临时会话编号.get(线程);
+        return 编号 === undefined ? completed(线程, "side_or_next_turn") : 临时轮次[编号]!.promise;
+      }),
+      resumeGoal: vi.fn(async ({ threadId: 线程, onTurnStarted: 轮次开始 }) => {
+        expect(授权).toHaveBeenCalledTimes(临时轮次.length + 1);
+        if (停止命令 === "/stop all") {
+          await 轮次开始?.("goal_after_attachment_authorization");
+          return completed(线程, "goal_after_attachment_authorization");
+        }
         throw new Error("Goal missed after relaunching");
       })
     });
     const lark = createLarkResponder();
-    const manager = createManager({ repository, codex, lark });
+    const manager = createManager({ repository, codex, lark, 附件授权: 授权, larkFiles: { downloadMessageResource: vi.fn() } });
 
     await manager.recoverUnfinishedMessages();
 
@@ -17921,6 +17985,27 @@ describe("ConversationManager", () => {
       goalStatus: "active",
       goalUpdatedAt: 1
     });
+    await waitForExpect(() => expect(授权).toHaveBeenCalledTimes(1));
+    for (const 编号 of 临时轮次.keys()) {
+      manager.submitIncoming(message(`side_during_attachment_authorization_${编号}`, "/side inspect"));
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(编号 + 1));
+    }
+    if (停止命令) {
+      if (停止命令 === "/stop all") {
+        manager.submitIncoming(message("queued_during_attachment_authorization", "/queue next task"));
+        await waitForExpect(() => expect(manager.queueDepth("p2p_ou_guest")).toBe(1));
+      }
+      manager.submitIncoming(message("stop_during_attachment_authorization", 停止命令));
+      await waitForExpect(() => expect(lark.replyText).toHaveBeenCalledWith(
+        "stop_during_attachment_authorization", expect.stringContaining("尚未提交停止请求")
+      ));
+      expect(codex.pauseThreadGoal).not.toHaveBeenCalled();
+      expect(codex.resumeGoal).not.toHaveBeenCalled();
+      expect(codex.startTurn).toHaveBeenCalledTimes(临时轮次.length);
+      expect(codex.interruptTurn).toHaveBeenCalledTimes(临时轮次.length);
+      expect(repository.markLarkMessagesInterrupted).not.toHaveBeenCalledWith(["m_goal"]);
+    }
+    待授权.resolve(句柄);
     await waitForExpect(() => expect(codex.resumeGoal).toHaveBeenCalledTimes(1));
     expect(codex.resumeGoal).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -17929,10 +18014,30 @@ describe("ConversationManager", () => {
         cwd: "/tmp/twinny/workspaces/p2p_ou_guest"
       })
     );
+    if (停止命令 === "/stop all") {
+      await waitForExpect(() => expect(repository.markLarkMessagesCompleted).toHaveBeenCalledWith(["m_goal"]));
+      if (临时轮次.length > 0) {
+        await waitForDelay();
+      }
+      for (const [编号, 终态] of 临时轮次终态.entries()) {
+        expect(codex.startTurn).toHaveBeenCalledTimes(临时轮次.length);
+        expect(manager.queueDepth("p2p_ou_guest")).toBe(1);
+        临时轮次[编号]!.resolve(completed(`thread_recovered_fork_${编号}`, "side_or_next_turn", 终态));
+        const 保存终态 = 终态 === "interrupted" ? repository.markLarkMessagesInterrupted : repository.markLarkMessagesCompleted;
+        await waitForExpect(() => expect(保存终态).toHaveBeenCalledWith([`side_during_attachment_authorization_${编号}`]));
+      }
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledTimes(临时轮次.length + 1));
+      expect(manager.queueDepth("p2p_ou_guest")).toBe(0);
+      return;
+    }
     expect(codex.startTurn).not.toHaveBeenCalled();
     await waitForExpect(() => expect(repository.markLarkMessagesFailed).toHaveBeenCalledWith(["m_goal"]));
     await waitForExpect(() => expect(JSON.stringify(vi.mocked(lark.patchCard).mock.calls)).toContain("Goal missed after relaunching"));
     expect(lark.replyText).not.toHaveBeenCalledWith("m_goal", "处理失败：Goal missed after relaunching");
+    if (停止命令) {
+      manager.submitIncoming(message("after_attachment_authorization", "next task"));
+      await waitForExpect(() => expect(codex.startTurn).toHaveBeenCalledOnce());
+    }
   });
 
   it("retains a user-paused Goal and its queue after restart without changing native usage", async () => {
@@ -18643,6 +18748,24 @@ describe("ConversationManager", () => {
     expect(saved.card.pendingTerminal).toBeUndefined();
   });
 
+  it.each(["检查工作区", "/side 检查工作区"])("关闭时不派发仍在绑定附件授权的轮次（%s）", async (输入) => {
+    const { repository } = createRepository(conversationRecord({ codexThreadId: "thread_1" }));
+    const codex = createCodex();
+    const 句柄 = { 发送: vi.fn(), 关闭: vi.fn() };
+    const 待授权 = deferred<typeof 句柄>();
+    const 附件授权 = vi.fn(() => 待授权.promise);
+    const manager = createManager({ repository, codex, 附件授权, larkFiles: { downloadMessageResource: vi.fn() } });
+
+    manager.submitIncoming(message("attachment_wait_shutdown", 输入));
+    await waitForExpect(() => expect(附件授权).toHaveBeenCalledOnce());
+    await manager.shutdown();
+    待授权.resolve(句柄);
+
+    await waitForExpect(() => expect(句柄.关闭).toHaveBeenCalledOnce());
+    await waitForDelay();
+    expect(codex.startTurn).not.toHaveBeenCalled();
+  });
+
   it("interrupts running side turns during shutdown and removes the side input", async () => {
     const { repository } = createRepository(conversationRecord());
     const { codex, turns } = createDeferredCodex();
@@ -18787,6 +18910,47 @@ describe("ConversationManager", () => {
     expect(repository.markLarkMessagesCleared).not.toHaveBeenCalled();
   });
 
+  it("附件授权在关停清理队列时返回仍保留待恢复卡片", async () => {
+    const { repository: 仓库 } = createRepository();
+    const codex = createCodex();
+    const lark = createLarkResponder();
+    const 句柄 = { 发送: vi.fn(), 关闭: vi.fn() };
+    const 待授权 = deferred<typeof 句柄>();
+    const 清理队列 = deferred<void>();
+    vi.mocked(lark.removeReaction).mockImplementation(async (反应) => {
+      if (反应.reactionId === "queued_shutdown_queue") await 清理队列.promise;
+    });
+    const manager = createManager({
+      repository: 仓库, codex, lark, config: cardModeConfig(),
+      附件授权: () => 待授权.promise,
+      larkFiles: { downloadMessageResource: vi.fn() }
+    });
+
+    manager.submitIncoming(message("shutdown_active", "检查工作区"));
+    await waitForExpect(() => expect(lark.replyCard).toHaveBeenCalledOnce());
+    manager.submitIncoming(message("shutdown_queue", "/queue 随后运行"));
+    await waitForExpect(() => expect(manager.getRuntimeStats().queuedMessageCount).toBe(1));
+
+    const 关停 = manager.shutdown();
+    try {
+      await waitForExpect(() => expect(lark.removeReaction).toHaveBeenCalledWith(
+        expect.objectContaining({ reactionId: "queued_shutdown_queue" })
+      ));
+      待授权.resolve(句柄);
+      await waitForExpect(() => expect(句柄.关闭).toHaveBeenCalledOnce());
+      await waitForDelay();
+    } finally {
+      清理队列.resolve();
+      await 关停;
+    }
+
+    expect(codex.startTurn).not.toHaveBeenCalled();
+    expect(仓库.markLarkMessagesFailed).not.toHaveBeenCalled();
+    expect(lark.patchCard).toHaveBeenCalledWith("card_shutdown_active_1", expect.objectContaining({
+      header: expect.objectContaining({ title: { tag: "plain_text", content: "工作中断" } })
+    }));
+  });
+
   it("suspends active turns for an exited app-server profile without interrupting or failing messages", async () => {
     const { codex } = createDeferredCodex();
     const lark = createLarkResponder();
@@ -18925,6 +19089,11 @@ describe("ConversationManager", () => {
   });
 });
 
+type LarkFileDownloader = 生产附件端口 & {
+  uploadImage?(params: import("../lark/files.js").UploadLarkImageParams & { body?: Buffer }): Promise<{ imageKey: string; raw?: unknown }>;
+  uploadFile?(params: import("../lark/files.js").UploadLarkImageParams & { body?: Buffer; fileType?: string }): Promise<{ fileKey: string; raw?: unknown }>;
+};
+
 function createManager(options: {
   repository?: ConversationRepository;
   codex?: CodexBridge;
@@ -18932,6 +19101,7 @@ function createManager(options: {
   larkUsers?: LarkUserDirectory;
   larkChats?: LarkChatDirectory;
   larkFiles?: LarkFileDownloader;
+  附件授权?: ConstructorParameters<typeof ConversationManager>[0]["附件授权"];
   larkMessages?: LarkMessageReader;
   larkDocs?: LarkDocResolver;
   larkDocComments?: LarkDocCommentClient;
@@ -18960,6 +19130,20 @@ function createManager(options: {
     larkUsers: options.larkUsers ?? createLarkUserDirectory(),
     larkChats: options.larkChats,
     larkFiles: options.larkFiles,
+    附件授权: options.附件授权 ?? (async (工作区, 配置域) => {
+      const 原生 = process.env.TWINNY_TEST_BRIDGE && await 打开飞书附件授权(process.env.TWINNY_TEST_BRIDGE, 工作区, 配置域);
+      return {
+        关闭: () => { if (原生) 原生.关闭(); },
+        async 发送(filePath, 类型, 生成 = false) {
+          const { body, fileName, contentType, fileType } = 原生 ? await 原生.读取(filePath, 生成) :
+            await 读取测试附件(工作区, filePath, 生成 ? 配置域 : undefined);
+          const 参数 = { filePath, fileName, body, contentType };
+          const 标识 = 类型 === "img" ? (await options.larkFiles!.uploadImage!(参数)).imageKey :
+            (await options.larkFiles!.uploadFile!({ ...参数, fileType: 类型 === "video" ? "mp4" : fileType })).fileKey;
+          return { 标识, 文件名: fileName };
+        }
+      };
+    }),
     larkMessages: options.larkMessages,
     larkDocs: options.larkDocs,
     larkDocComments: options.larkDocComments,
@@ -18971,6 +19155,26 @@ function createManager(options: {
     logger: options.logger,
     nameLookupFailureTtlMs: 60_000
   });
+}
+
+async function 读取测试附件(工作区: string, 文件: string, 配置域?: string): Promise<原生附件> {
+  const 根 = [工作区, ...(配置域 ? [path.join(配置域, "generated_images")] : [])].find(目录 => {
+    const 相对 = path.relative(目录, 文件);
+    return 相对 !== ".." && !相对.startsWith(`..${path.sep}`) && !path.isAbsolute(相对);
+  });
+  if (!根) throw new Error("文件不在授权目录内");
+  const 实际文件 = await fs.promises.realpath(文件);
+  const 相对 = path.relative(await fs.promises.realpath(根), 实际文件);
+  if (相对 === ".." || 相对.startsWith(`..${path.sep}`) || path.isAbsolute(相对)) {
+    throw new Error("文件不在授权目录内");
+  }
+  const 扩展名 = path.extname(文件).toLowerCase();
+  return {
+    body: await fs.promises.readFile(实际文件),
+    fileName: path.basename(文件),
+    fileType: "stream",
+    contentType: 扩展名 === ".png" ? "image/png" : 扩展名 === ".txt" ? "text/plain" : undefined
+  };
 }
 
 function missingFeatureResult(
